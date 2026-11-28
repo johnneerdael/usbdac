@@ -1001,7 +1001,14 @@ mute) keeps the progress made, so a branch the user turned down or silenced is
 not turned back up. Either way the level published is the loudest unit's, from
 a fresh read or, where a unit cannot be read, from what the library last knew,
 counting a write it could not read back at the louder of the level before and
-the level written; `muted` is unknown when the units disagree. A mute or
+the level written; `muted` is unknown when the units disagree. A route with
+one unit stops the same way: its channels are written one at a time, so a raise
+whose second channel fails puts the first back, and a cut whose second channel
+fails keeps the first lowered and reports the louder channel. Channels at
+different levels (that cut, or a knob on the DAC) read as the loudest one, so
+`get()`, `step()` and the next stream open keep working; a step down then
+brings the louder channel down and raises no channel, and `set_db` or
+`set_fraction` puts every channel on the level asked for. A mute or
 unmute whose writes all succeeded but whose read-back fails counts as failed
 part-way: an unmute on several units is muted again, and otherwise the cached
 state is forgotten rather than left saying muted. On a route with one unit, an
@@ -1014,9 +1021,11 @@ where it is when that is quieter, so no unit is raised and a silent unit (CUR
 0x8000) stays silent. A step down moves every unit down to its follow level or leaves it,
 so units out of step after a cut that stopped part-way come down too. `set_mute` needs a
 writable master mute on every unit, and `muted` reads true only when every unit
-is muted. A one-unit route behaves as before, with one exception: from the
-silence code neither a step down nor the bottom of the control writes anything,
-where both used to write MIN and so raise the level.
+is muted. A one-unit route with its channels in step sends the same
+transfers as before, with one exception: from the silence code neither a step
+down nor the bottom of the control writes anything, where both used to write
+MIN and so raise the level. Where a write fails part-way it now reads the unit
+back to publish the true level, and a cut is no longer undone.
 
 ```rust
 volume.range() -> Result<VolumeRange>             // { min_db, max_db, res_db }
@@ -1040,8 +1049,9 @@ volume.hand_back() -> Result<bool>
   `set_fraction` is the exact inverse of the read-back mapping.
 - `step(direction, steps)` moves by `1/steps` of the 0..1 curve and always by at
   least one DAC step. At either end it returns the current level.
-- Writes are verified by reading the level back; a multi-channel write that
-  fails restores the channels already written. A readback equal to the write,
+- Writes are verified by reading the level back, every channel against its
+  own target; a write that fails part-way restores the channels it was
+  raising and keeps the ones it lowered. A readback equal to the write,
   or at most one DAC step below it, is accepted (UAC 1.0 lets a DAC round, and
   some DACs apply a coarser step than their RES: a read-back that is the write
   clipped down to RES doubled, up to 1 dB, is accepted too), and the level
