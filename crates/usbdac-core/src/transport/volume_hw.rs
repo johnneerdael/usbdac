@@ -1211,7 +1211,19 @@ pub(crate) fn write_mute(muted: bool) -> Result<VolumeState, String> {
             };
         }
     }
-    let (snapshot, _) = refresh_route_snapshot(&state.device, &route)?;
+    // Final review, item 2 (hearing safety): every SET above succeeded, so a
+    // failed read-back leaves a mute state nothing verified. An unmute (the
+    // raising direction) on several units is rolled back as a failed write
+    // is; otherwise the cached state is forgotten, so it never keeps saying
+    // muted while the DAC may be playing.
+    let snapshot = match refresh_route_snapshot(&state.device, &route) {
+        Ok((snapshot, _)) => snapshot,
+        Err(error) if multi && !muted => return stop(route.units().len(), error),
+        Err(error) => {
+            publish_or_forget(state.hardware_volume_generation, None);
+            return Err(error);
+        }
+    };
     // Publish the observed state even when mute readback fails or disagrees.
     // Healthy volume must remain usable, and an unknown mute must not stay cached.
     let volume = volume_state_of(&snapshot);

@@ -987,7 +987,10 @@ mute) keeps the progress made, so a branch the user turned down or silenced is
 not turned back up. Either way the level published is the loudest unit's, from
 a fresh read or, where a unit cannot be read, from what the library last knew,
 counting a write it could not read back at the louder of the level before and
-the level written; `muted` is unknown when the units disagree. A level at or
+the level written; `muted` is unknown when the units disagree. A mute or
+unmute whose writes all succeeded but whose read-back fails counts as failed
+part-way: an unmute on several units is muted again, and otherwise the cached
+state is forgotten rather than left saying muted. A level at or
 below `range().min_db` (`set_db(f64::NEG_INFINITY)`, `set_fraction(0.0)`) is
 the bottom of the control: every unit goes to its level at that floor, or stays
 where it is when that is quieter, so no unit is raised and a silent unit (CUR

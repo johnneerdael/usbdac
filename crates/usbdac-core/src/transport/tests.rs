@@ -2543,6 +2543,24 @@ mod hardware_volume_without_a_stream_tests {
         assert!(!SESSION_STATE.lock().as_ref().unwrap().stream_active);
     }
 
+    /// Final review, item 2 (hearing safety): the unmute SET reached the unit
+    /// and its read-back failed, so the DAC may be playing. The cached state
+    /// that said muted is forgotten, not left claiming muted.
+    #[test]
+    fn an_unmute_whose_read_back_fails_forgets_the_muted_state() {
+        let dac = Registered::new(true, true);
+        write_mute(true).unwrap();
+        assert_eq!(cached_volume_state().unwrap().muted, Some(true));
+        {
+            let mut fake = dac.dac.lock().unwrap();
+            fake.wrote = false;
+            fake.reads_fail_after_a_write = true;
+        }
+        assert!(write_mute(false).is_err());
+        assert!(!dac.dac.lock().unwrap().muted, "the unmute took effect");
+        assert_eq!(cached_volume_state(), None);
+    }
+
     #[test]
     fn db_and_step_writes_work_with_the_stream_stopped_and_are_verified() {
         let dac = Registered::new(true, true);
@@ -4442,6 +4460,35 @@ mod volume_unit_set_tests {
             first.is_set() && first.selector == 0x0100,
             "{:?}",
             fake.requests
+        );
+    }
+
+    /// Final review, item 2 (hearing safety): every unit took the unmute, then
+    /// the read-back failed. The unmute is rolled back (the raising direction)
+    /// and the published state never says muted while the branches may play.
+    #[test]
+    fn an_unmute_whose_read_back_fails_is_rolled_back_and_never_reported_muted() {
+        let dac = registered(&[SECOND], 0);
+        open(&dac, &fan_out());
+        write_mute(true).unwrap();
+        assert_eq!(cached_volume_state().unwrap().muted, Some(true));
+        {
+            let mut fake = dac.dac.lock().unwrap();
+            fake.wrote = false;
+            fake.reads_fail_after_a_write = true;
+        }
+        assert!(write_mute(false).is_err());
+        let fake = dac.dac.lock().unwrap();
+        assert!(
+            fake.muted && fake.units[&SECOND].muted,
+            "both units are muted again"
+        );
+        assert_eq!(fake.mute_writes, vec![true, false, true], "unit 5");
+        drop(fake);
+        assert_ne!(
+            cached_volume_state().and_then(|state| state.muted),
+            Some(true),
+            "a mute nothing read back is not published"
         );
     }
 
