@@ -486,6 +486,40 @@ const fn ioctl_nr<T>(read: bool, write: bool, number: u8) -> IoctlRequest {
     }
 }
 
+/// Retries of SET_INTERFACE after a protocol error, as Linux allows.
+pub(super) const SET_INTERFACE_MAX_RETRIES: u32 = 5;
+
+/// Runs `attempt` (one SET_INTERFACE) and retries it while it fails with a
+/// protocol error, at most [`SET_INTERFACE_MAX_RETRIES`] times, sleeping
+/// 5, 10, 20, 40 and 80 ms before the retries. Linux does exactly this for
+/// `-EPROTO` and nothing else (`references/linux/sound/usb/endpoint.c:937-947`,
+/// `endpoint_set_interface`): a transient protocol error on the control pipe,
+/// common right after a rate change or on a marginal cable or hub, is
+/// recovered inside the call. Any other error (a gone device, an unknown
+/// interface or alternate) returns at once.
+pub(super) fn set_interface_retrying<E: std::fmt::Display>(
+    mut attempt: impl FnMut() -> Result<(), E>,
+    is_protocol_error: impl Fn(&E) -> bool,
+    mut sleep: impl FnMut(Duration),
+) -> Result<(), E> {
+    let mut retries = 0;
+    loop {
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(error) if is_protocol_error(&error) && retries < SET_INTERFACE_MAX_RETRIES => {
+                retries += 1;
+                let delay = Duration::from_millis(5 << (retries - 1));
+                log_warn!(
+                    "[USB] SET_INTERFACE protocol error ({error}); retry {retries}/{SET_INTERFACE_MAX_RETRIES} in {} ms",
+                    delay.as_millis()
+                );
+                sleep(delay);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 pub(super) const USBDEVFS_CONTROL: IoctlRequest = ioctl_nr::<UsbfsControlTransfer>(true, true, 0);
 pub(super) const USBDEVFS_SETINTERFACE: IoctlRequest =
     ioctl_nr::<UsbfsSetInterface>(true, false, 4);
@@ -590,15 +624,34 @@ impl ClaimedHandle {
         // Android's fd and our dup share the usbfs claims. libusb's own
         // per-handle claim table does not, so its alt-setting helper refuses
         // these interfaces. Use the same kernel ioctl Android uses instead.
+        // Every SET_INTERFACE goes through here, so each one gets Linux's
+        // -EPROTO retry (`set_interface_retrying`). usbfs reports the kernel
+        // errno itself; libusb (the Darwin source) folds it into
+        // LIBUSB_ERROR_IO.
         if let Some(fd) = self.device_fd.usbfs() {
-            let result = unsafe { libc::ioctl(fd, USBDEVFS_SETINTERFACE, &request) };
-            if result < 0 {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
+            set_interface_retrying(
+                || {
+                    let result = unsafe { libc::ioctl(fd, USBDEVFS_SETINTERFACE, &request) };
+                    if result < 0 {
+                        Err(std::io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                },
+                |error| error.raw_os_error() == Some(libc::EPROTO),
+                thread::sleep,
+            )
+            .map_err(|error| error.to_string())?;
         } else {
-            self.handle
-                .set_alternate_setting(interface_number, alternate_setting)
-                .map_err(|error| error.to_string())?;
+            set_interface_retrying(
+                || {
+                    self.handle
+                        .set_alternate_setting(interface_number, alternate_setting)
+                },
+                |error| *error == rusb::Error::Io,
+                thread::sleep,
+            )
+            .map_err(|error| error.to_string())?;
         }
         let mut active = self.active_interfaces.lock();
         active.retain(|number| *number != interface_number);
@@ -1229,4 +1282,76 @@ pub(crate) fn open_darwin_device(
         device_name: None,
     };
     Ok((device, info))
+}
+
+#[cfg(test)]
+mod set_interface_retry_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn eproto() -> std::io::Error {
+        std::io::Error::from_raw_os_error(libc::EPROTO)
+    }
+
+    fn is_eproto(error: &std::io::Error) -> bool {
+        error.raw_os_error() == Some(libc::EPROTO)
+    }
+
+    /// A fake SET_INTERFACE that answers with `script` in order, then succeeds.
+    fn run(script: Vec<std::io::Error>) -> (Result<(), std::io::Error>, usize, Vec<u64>) {
+        let script = RefCell::new(script.into_iter());
+        let attempts = RefCell::new(0usize);
+        let mut sleeps = Vec::new();
+        let result = set_interface_retrying(
+            || {
+                *attempts.borrow_mut() += 1;
+                script.borrow_mut().next().map_or(Ok(()), Err)
+            },
+            is_eproto,
+            |delay| sleeps.push(delay.as_millis() as u64),
+        );
+        let attempts = *attempts.borrow();
+        (result, attempts, sleeps)
+    }
+
+    // endpoint.c:937-947: -EPROTO is retried after msleep(5 * (1 << (retries - 1))).
+    #[test]
+    fn a_device_that_fails_twice_with_a_protocol_error_is_set_on_the_third_attempt() {
+        let (result, attempts, sleeps) = run(vec![eproto(), eproto()]);
+        assert!(result.is_ok());
+        assert_eq!(attempts, 3);
+        assert_eq!(sleeps, vec![5, 10]);
+    }
+
+    #[test]
+    fn five_retries_with_doubling_backoff_then_the_protocol_error_is_returned() {
+        let (result, attempts, sleeps) = run((0..6).map(|_| eproto()).collect());
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EPROTO));
+        assert_eq!(attempts, 1 + SET_INTERFACE_MAX_RETRIES as usize);
+        assert_eq!(sleeps, vec![5, 10, 20, 40, 80]);
+    }
+
+    #[test]
+    fn a_gone_device_or_unknown_alternate_is_never_retried() {
+        for errno in [
+            libc::ENODEV,
+            libc::EINVAL,
+            libc::ENOENT,
+            libc::EBUSY,
+            libc::ETIMEDOUT,
+        ] {
+            let (result, attempts, sleeps) = run(vec![std::io::Error::from_raw_os_error(errno)]);
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(errno));
+            assert_eq!(attempts, 1, "errno {errno}");
+            assert!(sleeps.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_first_attempt_that_succeeds_sleeps_nothing() {
+        let (result, attempts, sleeps) = run(Vec::new());
+        assert!(result.is_ok());
+        assert_eq!(attempts, 1);
+        assert!(sleeps.is_empty());
+    }
 }

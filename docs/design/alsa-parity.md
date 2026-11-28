@@ -169,6 +169,22 @@ same native library per ABI. The AAR SHA-256 is
 `c81fef47bdda8dc448169f755d82ed50ac10d6a5456308d2f34c51dd53272453`.
 Physical alternate-control validation remains pending.
 
+### SET_INTERFACE retry on a protocol error
+
+Every SET_INTERFACE the library sends goes through one helper
+(`ClaimedHandle::try_set_alternate_setting` in `transport/usbfs.rs`):
+negotiation, stream open, capture, duplex, ADC3, clock recovery and the
+hand-back reset to alternate 0. A protocol error (usbfs `EPROTO`; on the
+Darwin libusb source, `LIBUSB_ERROR_IO`) is retried at most five times,
+after 5, 10, 20, 40 and 80 ms, as Linux does
+([`endpoint.c` 937-947, `endpoint_set_interface`](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/endpoint.c#L920-L955)).
+Any other error, including a gone device (`ENODEV`) or an unknown
+alternate, returns at once. `InterfaceDelayMs` (`IFACE_DELAY`) is applied
+once, after the call succeeds. Each retry is logged as
+`SET_INTERFACE protocol error (...); retry n/5 in m ms`. The Kotlin
+hand-back in `UsbInterfaces.kt` uses Android's `setInterface` and does not
+retry.
+
 ### Full ADC3 alternate selection after clock setup
 
 Read Valid Alternate Settings once the requested clock is configured.
