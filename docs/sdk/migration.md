@@ -6,6 +6,7 @@ What an Android app built against 0.1.10 or later has to check when upgrading. C
 
 These changes are on the development branch and in no published release yet.
 
+- **The ALSA flag table follows the pinned Linux snapshot.** `SOURCE_QUIRKS` and the published flag facts (now `alsa-quirk-flags-7cd8495c.json`, which replaces `alsa-quirk-flags-v7.3.json`) are the `quirk_flags_table` of Linux commit `7cd8495c0f16`: 222 rows, 21 more exact rows than v7.3, among them the TASCAM US-16x08, the Logitech PRO X 2 and four `DSD_RAW` dongles (Fosi Audio DS2, iBasso Macaron, NiceHCK Octave, MOONDROP DAWN PRO2, native DSD under `SOURCE_BACKED`). Every row's `source_line` and `source_url` now refer to that commit.
 - **Rust only: `AlsaQuirkFlag` is `#[non_exhaustive]`.** The enum gained `SWAP_RATES` (NUX NAI-24) and will gain the other flags of newer Linux snapshots. A `match` on `AlsaQuirkFlag` outside the crate needs a wildcard (`_ =>`) arm. Kotlin is unaffected.
 - **A clock that reports itself invalid refuses the stream.** A Clock Validity FALSE after the rate is programmed now ends `negotiate`/`start` with `CLOCK_UNVERIFIED`, where the stream used to open as a fixed clock. A FALSE reading after the alternate switch makes the clock unverified: refused with `CLOCK_UNVERIFIED` under the default `requireVerifiedRate = true` and for DSD, DoP or a multiplied clock, otherwise played rate-unverified; a PCM stream on a device with `SkipClockValidation` keeps ignoring that reading and plays rate-unverified ([clock path](decisions-clock.md#clock-path)).
 

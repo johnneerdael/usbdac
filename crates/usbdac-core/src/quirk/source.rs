@@ -1,6 +1,11 @@
-//! Factual ALSA v7.3 flag metadata; no upstream executable code.
+//! Factual ALSA flag metadata from the pinned Linux snapshot in
+//! `references/linux` (commit 7cd8495c0f16, `sound/usb/quirks.c`
+//! `quirk_flags_table`, lines 2484-2952); no upstream executable code.
 //! Exact rows are selectable; broad/string rows remain reference-only.
 use super::Quirk;
+
+/// The Linux commit every row and line number of [`SOURCE_QUIRKS`] is from.
+pub(crate) const SOURCE_COMMIT: &str = "7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046";
 
 /// Origin of a factual device rule, independent of local hardware evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -135,19 +140,8 @@ impl SourceQuirkEntry {
     pub fn source_url(self) -> String {
         format!(
             "https://github.com/torvalds/linux/blob/{}/sound/usb/quirks.c#L{}",
-            self.source_commit(),
-            self.source_line
+            SOURCE_COMMIT, self.source_line
         )
-    }
-    /// Rows are pinned to Linux v7.3 (c03c1a14), except those added from the
-    /// newer mainline snapshot in `references/linux` (7cd8495c), whose line
-    /// numbers refer to that tree.
-    fn source_commit(self) -> &'static str {
-        if self.flags.contains(&AlsaQuirkFlag::SWAP_RATES) {
-            "7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046"
-        } else {
-            "c03c1a14507dfaf8b856c2608f9ac216021fc222"
-        }
     }
     pub(crate) fn matches(self, vendor: u16, product: u16, revision: u16) -> bool {
         !self.reference_only
@@ -166,7 +160,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
-        source_line: 2228,
+        source_line: 2486,
     },
     SourceQuirkEntry {
         vendor_id: 0x001f,
@@ -175,7 +169,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
-        source_line: 2233,
+        source_line: 2491,
     },
     SourceQuirkEntry {
         vendor_id: 0x001f,
@@ -184,7 +178,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
-        source_line: 2235,
+        source_line: 2493,
     },
     SourceQuirkEntry {
         vendor_id: 0x0020,
@@ -193,7 +187,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
-        source_line: 2237,
+        source_line: 2495,
     },
     SourceQuirkEntry {
         vendor_id: 0x0124,
@@ -202,7 +196,25 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
-        source_line: 2239,
+        source_line: 2497,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x0124,
+        product_id: Some(0x0c36),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
+        source_line: 2499,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x03f0,
+        product_id: Some(0x0c56),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::FIXED_RATE],
+        source_line: 2501,
     },
     SourceQuirkEntry {
         vendor_id: 0x03f0,
@@ -211,7 +223,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE, AlsaQuirkFlag::MIC_RES_16],
-        source_line: 2241,
+        source_line: 2503,
     },
     SourceQuirkEntry {
         vendor_id: 0x041e,
@@ -220,7 +232,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::IGNORE_CTL_ERROR],
-        source_line: 2243,
+        source_line: 2505,
     },
     SourceQuirkEntry {
         vendor_id: 0x041e,
@@ -229,7 +241,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE],
-        source_line: 2245,
+        source_line: 2507,
     },
     SourceQuirkEntry {
         vendor_id: 0x041e,
@@ -238,7 +250,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2247,
+        source_line: 2509,
     },
     SourceQuirkEntry {
         vendor_id: 0x045e,
@@ -251,7 +263,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::CTL_MSG_DELAY,
             AlsaQuirkFlag::DISABLE_AUTOSUSPEND,
         ],
-        source_line: 2249,
+        source_line: 2511,
     },
     SourceQuirkEntry {
         vendor_id: 0x045e,
@@ -260,7 +272,16 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE],
-        source_line: 2252,
+        source_line: 2514,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x046d,
+        product_id: Some(0x0802),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M, AlsaQuirkFlag::MIC_RES_384],
+        source_line: 2516,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -269,7 +290,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M, AlsaQuirkFlag::MIC_RES_384],
-        source_line: 2254,
+        source_line: 2518,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -278,7 +299,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M, AlsaQuirkFlag::MIC_RES_384],
-        source_line: 2256,
+        source_line: 2520,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -287,7 +308,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M, AlsaQuirkFlag::MIC_RES_384],
-        source_line: 2258,
+        source_line: 2522,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -296,7 +317,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M, AlsaQuirkFlag::MIC_RES_384],
-        source_line: 2260,
+        source_line: 2524,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -305,7 +326,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M, AlsaQuirkFlag::MIC_RES_384],
-        source_line: 2262,
+        source_line: 2526,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -314,7 +335,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M, AlsaQuirkFlag::MIC_RES_384],
-        source_line: 2264,
+        source_line: 2528,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -323,7 +344,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M, AlsaQuirkFlag::MIC_RES_384],
-        source_line: 2266,
+        source_line: 2530,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -332,7 +353,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M, AlsaQuirkFlag::MIC_RES_384],
-        source_line: 2268,
+        source_line: 2532,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -344,7 +365,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::GET_SAMPLE_RATE,
             AlsaQuirkFlag::CTL_MSG_DELAY_1M,
         ],
-        source_line: 2270,
+        source_line: 2534,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -353,7 +374,25 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M, AlsaQuirkFlag::MIC_RES_384],
-        source_line: 2272,
+        source_line: 2536,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x046d,
+        product_id: Some(0x08e5),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
+        source_line: 2538,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x046d,
+        product_id: Some(0x094c),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M, AlsaQuirkFlag::MIC_RES_384],
+        source_line: 2540,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -366,7 +405,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::IGNORE_CTL_ERROR,
             AlsaQuirkFlag::MIC_RES_384,
         ],
-        source_line: 2274,
+        source_line: 2542,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -375,7 +414,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M, AlsaQuirkFlag::MIC_RES_384],
-        source_line: 2277,
+        source_line: 2545,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -387,7 +426,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::CTL_MSG_DELAY_1M,
             AlsaQuirkFlag::IGNORE_CTL_ERROR,
         ],
-        source_line: 2279,
+        source_line: 2547,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -399,7 +438,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::CTL_MSG_DELAY_1M,
             AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE,
         ],
-        source_line: 2281,
+        source_line: 2549,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -411,7 +450,20 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::MIXER_GET_CUR_OK,
             AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE,
         ],
-        source_line: 2284,
+        source_line: 2552,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x046d,
+        product_id: Some(0x0af7),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[
+            AlsaQuirkFlag::CTL_MSG_DELAY_1M,
+            AlsaQuirkFlag::SKIP_IFACE_SETUP,
+            AlsaQuirkFlag::IFACE_DELAY,
+        ],
+        source_line: 2555,
     },
     SourceQuirkEntry {
         vendor_id: 0x0499,
@@ -420,7 +472,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
-        source_line: 2287,
+        source_line: 2558,
     },
     SourceQuirkEntry {
         vendor_id: 0x0499,
@@ -429,7 +481,34 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
-        source_line: 2289,
+        source_line: 2560,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x0499,
+        product_id: Some(0x1516),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
+        source_line: 2562,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x0499,
+        product_id: Some(0x1764),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::ALWAYS_SET_RATE],
+        source_line: 2564,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x0499,
+        product_id: Some(0x1773),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::ALWAYS_SET_RATE],
+        source_line: 2566,
     },
     SourceQuirkEntry {
         vendor_id: 0x0499,
@@ -438,7 +517,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2291,
+        source_line: 2568,
     },
     SourceQuirkEntry {
         vendor_id: 0x04d8,
@@ -447,7 +526,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2293,
+        source_line: 2570,
     },
     SourceQuirkEntry {
         vendor_id: 0x04e8,
@@ -459,7 +538,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SKIP_CLOCK_SELECTOR,
             AlsaQuirkFlag::CTL_MSG_DELAY_5M,
         ],
-        source_line: 2295,
+        source_line: 2572,
     },
     SourceQuirkEntry {
         vendor_id: 0x0525,
@@ -468,7 +547,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::IFACE_SKIP_CLOSE],
-        source_line: 2297,
+        source_line: 2574,
     },
     SourceQuirkEntry {
         vendor_id: 0x054c,
@@ -477,7 +556,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::SET_IFACE_FIRST],
-        source_line: 2299,
+        source_line: 2576,
     },
     SourceQuirkEntry {
         vendor_id: 0x0556,
@@ -486,7 +565,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2301,
+        source_line: 2578,
     },
     SourceQuirkEntry {
         vendor_id: 0x0572,
@@ -495,7 +574,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE],
-        source_line: 2303,
+        source_line: 2580,
     },
     SourceQuirkEntry {
         vendor_id: 0x0572,
@@ -504,7 +583,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE],
-        source_line: 2305,
+        source_line: 2582,
     },
     SourceQuirkEntry {
         vendor_id: 0x05a3,
@@ -513,7 +592,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2307,
+        source_line: 2584,
     },
     SourceQuirkEntry {
         vendor_id: 0x05a7,
@@ -522,7 +601,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2309,
+        source_line: 2586,
     },
     SourceQuirkEntry {
         vendor_id: 0x05e1,
@@ -531,7 +610,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::ALIGN_TRANSFER],
-        source_line: 2311,
+        source_line: 2588,
     },
     SourceQuirkEntry {
         vendor_id: 0x05e1,
@@ -543,7 +622,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2313,
+        source_line: 2590,
     },
     SourceQuirkEntry {
         vendor_id: 0x05fc,
@@ -556,7 +635,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::MIXER_CAPTURE_LINEAR_VOL,
             AlsaQuirkFlag::GET_SAMPLE_RATE,
         ],
-        source_line: 2315,
+        source_line: 2592,
     },
     SourceQuirkEntry {
         vendor_id: 0x0624,
@@ -565,7 +644,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
-        source_line: 2318,
+        source_line: 2595,
     },
     SourceQuirkEntry {
         vendor_id: 0x0644,
@@ -578,7 +657,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::CTL_MSG_DELAY,
             AlsaQuirkFlag::IFACE_DELAY,
         ],
-        source_line: 2320,
+        source_line: 2597,
     },
     SourceQuirkEntry {
         vendor_id: 0x0644,
@@ -592,7 +671,20 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::IFACE_DELAY,
             AlsaQuirkFlag::FORCE_IFACE_RESET,
         ],
-        source_line: 2323,
+        source_line: 2600,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x0644,
+        product_id: Some(0x8047),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[
+            AlsaQuirkFlag::CTL_MSG_DELAY,
+            AlsaQuirkFlag::IFACE_DELAY,
+            AlsaQuirkFlag::FORCE_IFACE_RESET,
+        ],
+        source_line: 2603,
     },
     SourceQuirkEntry {
         vendor_id: 0x0644,
@@ -605,7 +697,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::CTL_MSG_DELAY,
             AlsaQuirkFlag::IFACE_DELAY,
         ],
-        source_line: 2326,
+        source_line: 2606,
     },
     SourceQuirkEntry {
         vendor_id: 0x0644,
@@ -614,7 +706,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET],
-        source_line: 2329,
+        source_line: 2609,
     },
     SourceQuirkEntry {
         vendor_id: 0x0644,
@@ -628,7 +720,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::IFACE_DELAY,
             AlsaQuirkFlag::FORCE_IFACE_RESET,
         ],
-        source_line: 2331,
+        source_line: 2611,
     },
     SourceQuirkEntry {
         vendor_id: 0x0644,
@@ -642,7 +734,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::IFACE_DELAY,
             AlsaQuirkFlag::FORCE_IFACE_RESET,
         ],
-        source_line: 2334,
+        source_line: 2614,
     },
     SourceQuirkEntry {
         vendor_id: 0x0644,
@@ -656,7 +748,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::IFACE_DELAY,
             AlsaQuirkFlag::FORCE_IFACE_RESET,
         ],
-        source_line: 2337,
+        source_line: 2617,
     },
     SourceQuirkEntry {
         vendor_id: 0x0661,
@@ -665,7 +757,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2340,
+        source_line: 2620,
     },
     SourceQuirkEntry {
         vendor_id: 0x0666,
@@ -678,7 +770,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::IFACE_DELAY,
             AlsaQuirkFlag::CTL_MSG_DELAY_5M,
         ],
-        source_line: 2342,
+        source_line: 2622,
     },
     SourceQuirkEntry {
         vendor_id: 0x06f8,
@@ -687,7 +779,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::IGNORE_CTL_ERROR],
-        source_line: 2345,
+        source_line: 2625,
     },
     SourceQuirkEntry {
         vendor_id: 0x06f8,
@@ -696,7 +788,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::IGNORE_CTL_ERROR],
-        source_line: 2347,
+        source_line: 2627,
     },
     SourceQuirkEntry {
         vendor_id: 0x0711,
@@ -705,7 +797,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2349,
+        source_line: 2629,
     },
     SourceQuirkEntry {
         vendor_id: 0x074d,
@@ -714,7 +806,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2351,
+        source_line: 2631,
     },
     SourceQuirkEntry {
         vendor_id: 0x0763,
@@ -723,7 +815,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
-        source_line: 2353,
+        source_line: 2633,
     },
     SourceQuirkEntry {
         vendor_id: 0x0763,
@@ -732,7 +824,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
-        source_line: 2355,
+        source_line: 2635,
     },
     SourceQuirkEntry {
         vendor_id: 0x0763,
@@ -741,7 +833,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
-        source_line: 2357,
+        source_line: 2637,
     },
     SourceQuirkEntry {
         vendor_id: 0x0763,
@@ -750,7 +842,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
-        source_line: 2359,
+        source_line: 2639,
     },
     SourceQuirkEntry {
         vendor_id: 0x0763,
@@ -762,7 +854,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::GET_SAMPLE_RATE,
             AlsaQuirkFlag::DISABLE_AUTOSUSPEND,
         ],
-        source_line: 2361,
+        source_line: 2641,
     },
     SourceQuirkEntry {
         vendor_id: 0x07fd,
@@ -771,7 +863,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M],
-        source_line: 2363,
+        source_line: 2643,
     },
     SourceQuirkEntry {
         vendor_id: 0x08bb,
@@ -780,7 +872,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::IGNORE_CTL_ERROR],
-        source_line: 2365,
+        source_line: 2645,
     },
     SourceQuirkEntry {
         vendor_id: 0x0951,
@@ -789,7 +881,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M],
-        source_line: 2367,
+        source_line: 2647,
     },
     SourceQuirkEntry {
         vendor_id: 0x0a73,
@@ -798,7 +890,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::ALWAYS_SET_RATE],
-        source_line: 2369,
+        source_line: 2649,
     },
     SourceQuirkEntry {
         vendor_id: 0x0b05,
@@ -807,7 +899,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DISABLE_AUTOSUSPEND],
-        source_line: 2371,
+        source_line: 2651,
     },
     SourceQuirkEntry {
         vendor_id: 0x0b05,
@@ -816,7 +908,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DISABLE_AUTOSUSPEND],
-        source_line: 2373,
+        source_line: 2653,
     },
     SourceQuirkEntry {
         vendor_id: 0x0b05,
@@ -825,7 +917,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::MIXER_CAPTURE_MIN_MUTE],
-        source_line: 2375,
+        source_line: 2655,
     },
     SourceQuirkEntry {
         vendor_id: 0x0b0e,
@@ -834,7 +926,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M],
-        source_line: 2377,
+        source_line: 2657,
     },
     SourceQuirkEntry {
         vendor_id: 0x0bda,
@@ -846,7 +938,16 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE,
             AlsaQuirkFlag::MIXER_CAPTURE_MIN_MUTE,
         ],
-        source_line: 2379,
+        source_line: 2659,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x0bda,
+        product_id: Some(0x8808),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
+        source_line: 2661,
     },
     SourceQuirkEntry {
         vendor_id: 0x0c45,
@@ -855,7 +956,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2381,
+        source_line: 2663,
     },
     SourceQuirkEntry {
         vendor_id: 0x0c45,
@@ -864,7 +965,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2383,
+        source_line: 2665,
     },
     SourceQuirkEntry {
         vendor_id: 0x0d8c,
@@ -873,7 +974,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE],
-        source_line: 2385,
+        source_line: 2667,
     },
     SourceQuirkEntry {
         vendor_id: 0x0d8c,
@@ -882,7 +983,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE],
-        source_line: 2387,
+        source_line: 2669,
     },
     SourceQuirkEntry {
         vendor_id: 0x0d8c,
@@ -894,7 +995,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::CTL_MSG_DELAY_1M,
             AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE,
         ],
-        source_line: 2389,
+        source_line: 2671,
     },
     SourceQuirkEntry {
         vendor_id: 0x0d8c,
@@ -903,7 +1004,16 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2391,
+        source_line: 2673,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x0db0,
+        product_id: Some(0xa073),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::SKIP_IFACE_SETUP],
+        source_line: 2675,
     },
     SourceQuirkEntry {
         vendor_id: 0x0e0b,
@@ -915,7 +1025,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::GET_SAMPLE_RATE,
             AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE,
         ],
-        source_line: 2393,
+        source_line: 2677,
     },
     SourceQuirkEntry {
         vendor_id: 0x0ecb,
@@ -924,7 +1034,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FIXED_RATE],
-        source_line: 2395,
+        source_line: 2679,
     },
     SourceQuirkEntry {
         vendor_id: 0x0ecb,
@@ -933,7 +1043,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FIXED_RATE],
-        source_line: 2397,
+        source_line: 2681,
     },
     SourceQuirkEntry {
         vendor_id: 0x0ecb,
@@ -942,7 +1052,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FIXED_RATE],
-        source_line: 2399,
+        source_line: 2683,
     },
     SourceQuirkEntry {
         vendor_id: 0x0fd9,
@@ -954,7 +1064,25 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2401,
+        source_line: 2685,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x0fd9,
+        product_id: Some(0x0070),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
+        source_line: 2687,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x0fd9,
+        product_id: Some(0x00a6),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
+        source_line: 2689,
     },
     SourceQuirkEntry {
         vendor_id: 0x1038,
@@ -963,7 +1091,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE],
-        source_line: 2403,
+        source_line: 2691,
     },
     SourceQuirkEntry {
         vendor_id: 0x1101,
@@ -972,7 +1100,16 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2405,
+        source_line: 2693,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x1237,
+        product_id: Some(0x17b8),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
+        source_line: 2695,
     },
     SourceQuirkEntry {
         vendor_id: 0x12d1,
@@ -986,7 +1123,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::FORCE_IFACE_RESET,
             AlsaQuirkFlag::IFACE_DELAY,
         ],
-        source_line: 2407,
+        source_line: 2697,
     },
     SourceQuirkEntry {
         vendor_id: 0x1224,
@@ -995,7 +1132,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE, AlsaQuirkFlag::MIC_RES_16],
-        source_line: 2410,
+        source_line: 2700,
     },
     SourceQuirkEntry {
         vendor_id: 0x1395,
@@ -1004,7 +1141,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2412,
+        source_line: 2702,
     },
     SourceQuirkEntry {
         vendor_id: 0x1397,
@@ -1016,7 +1153,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::PLAYBACK_FIRST,
             AlsaQuirkFlag::GENERIC_IMPLICIT_FB,
         ],
-        source_line: 2414,
+        source_line: 2704,
     },
     SourceQuirkEntry {
         vendor_id: 0x1397,
@@ -1028,7 +1165,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::PLAYBACK_FIRST,
             AlsaQuirkFlag::GENERIC_IMPLICIT_FB,
         ],
-        source_line: 2416,
+        source_line: 2706,
     },
     SourceQuirkEntry {
         vendor_id: 0x1397,
@@ -1040,7 +1177,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::PLAYBACK_FIRST,
             AlsaQuirkFlag::GENERIC_IMPLICIT_FB,
         ],
-        source_line: 2418,
+        source_line: 2708,
     },
     SourceQuirkEntry {
         vendor_id: 0x1397,
@@ -1049,7 +1186,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::IFB_SILENCE_ON_EMPTY],
-        source_line: 2420,
+        source_line: 2710,
     },
     SourceQuirkEntry {
         vendor_id: 0x1397,
@@ -1061,7 +1198,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::PLAYBACK_FIRST,
             AlsaQuirkFlag::GENERIC_IMPLICIT_FB,
         ],
-        source_line: 2422,
+        source_line: 2712,
     },
     SourceQuirkEntry {
         vendor_id: 0x13e5,
@@ -1070,7 +1207,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::IGNORE_CTL_ERROR],
-        source_line: 2424,
+        source_line: 2714,
     },
     SourceQuirkEntry {
         vendor_id: 0x152a,
@@ -1083,7 +1220,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::DISABLE_AUTOSUSPEND,
             AlsaQuirkFlag::SKIP_IFACE_SETUP,
         ],
-        source_line: 2426,
+        source_line: 2716,
     },
     SourceQuirkEntry {
         vendor_id: 0x152a,
@@ -1092,7 +1229,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[],
-        source_line: 2429,
+        source_line: 2719,
     },
     SourceQuirkEntry {
         vendor_id: 0x1532,
@@ -1101,7 +1238,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE],
-        source_line: 2431,
+        source_line: 2721,
     },
     SourceQuirkEntry {
         vendor_id: 0x154e,
@@ -1110,7 +1247,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::ITF_USB_DSD_DAC, AlsaQuirkFlag::CTL_MSG_DELAY],
-        source_line: 2433,
+        source_line: 2723,
     },
     SourceQuirkEntry {
         vendor_id: 0x154e,
@@ -1119,7 +1256,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::ITF_USB_DSD_DAC, AlsaQuirkFlag::CTL_MSG_DELAY],
-        source_line: 2435,
+        source_line: 2725,
     },
     SourceQuirkEntry {
         vendor_id: 0x154e,
@@ -1128,7 +1265,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::ITF_USB_DSD_DAC, AlsaQuirkFlag::CTL_MSG_DELAY],
-        source_line: 2437,
+        source_line: 2727,
     },
     SourceQuirkEntry {
         vendor_id: 0x154e,
@@ -1137,7 +1274,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::ITF_USB_DSD_DAC, AlsaQuirkFlag::CTL_MSG_DELAY],
-        source_line: 2439,
+        source_line: 2729,
     },
     SourceQuirkEntry {
         vendor_id: 0x154e,
@@ -1146,7 +1283,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2441,
+        source_line: 2731,
     },
     SourceQuirkEntry {
         vendor_id: 0x154e,
@@ -1155,7 +1292,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::IGNORE_CLOCK_SOURCE],
-        source_line: 2443,
+        source_line: 2733,
     },
     SourceQuirkEntry {
         vendor_id: 0x1686,
@@ -1164,7 +1301,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::TX_LENGTH, AlsaQuirkFlag::CTL_MSG_DELAY_1M],
-        source_line: 2445,
+        source_line: 2735,
     },
     SourceQuirkEntry {
         vendor_id: 0x16d0,
@@ -1173,7 +1310,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2447,
+        source_line: 2737,
     },
     SourceQuirkEntry {
         vendor_id: 0x16d0,
@@ -1182,7 +1319,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2449,
+        source_line: 2739,
     },
     SourceQuirkEntry {
         vendor_id: 0x17aa,
@@ -1191,7 +1328,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DISABLE_AUTOSUSPEND],
-        source_line: 2451,
+        source_line: 2741,
     },
     SourceQuirkEntry {
         vendor_id: 0x17aa,
@@ -1200,7 +1337,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DISABLE_AUTOSUSPEND],
-        source_line: 2453,
+        source_line: 2743,
     },
     SourceQuirkEntry {
         vendor_id: 0x17ef,
@@ -1209,7 +1346,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2455,
+        source_line: 2745,
     },
     SourceQuirkEntry {
         vendor_id: 0x1852,
@@ -1218,7 +1355,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::ITF_USB_DSD_DAC, AlsaQuirkFlag::CTL_MSG_DELAY],
-        source_line: 2457,
+        source_line: 2747,
     },
     SourceQuirkEntry {
         vendor_id: 0x1852,
@@ -1227,7 +1364,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::ITF_USB_DSD_DAC, AlsaQuirkFlag::CTL_MSG_DELAY],
-        source_line: 2459,
+        source_line: 2749,
     },
     SourceQuirkEntry {
         vendor_id: 0x1901,
@@ -1236,7 +1373,16 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2461,
+        source_line: 2751,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x194f,
+        product_id: Some(0x0301),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
+        source_line: 2753,
     },
     SourceQuirkEntry {
         vendor_id: 0x19f7,
@@ -1245,7 +1391,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE],
-        source_line: 2463,
+        source_line: 2755,
     },
     SourceQuirkEntry {
         vendor_id: 0x19f7,
@@ -1254,7 +1400,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2465,
+        source_line: 2757,
     },
     SourceQuirkEntry {
         vendor_id: 0x1bcf,
@@ -1263,7 +1409,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE, AlsaQuirkFlag::MIC_RES_16],
-        source_line: 2467,
+        source_line: 2759,
     },
     SourceQuirkEntry {
         vendor_id: 0x1bcf,
@@ -1272,7 +1418,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE, AlsaQuirkFlag::MIC_RES_16],
-        source_line: 2469,
+        source_line: 2761,
     },
     SourceQuirkEntry {
         vendor_id: 0x1e0b,
@@ -1281,7 +1427,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::PLAYBACK_URB_FIXUP],
-        source_line: 2471,
+        source_line: 2763,
     },
     SourceQuirkEntry {
         vendor_id: 0x1ff7,
@@ -1290,7 +1436,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2473,
+        source_line: 2765,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1302,7 +1448,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2475,
+        source_line: 2767,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1314,7 +1460,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2477,
+        source_line: 2769,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1326,7 +1472,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2479,
+        source_line: 2771,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1338,7 +1484,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2481,
+        source_line: 2773,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1350,7 +1496,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2483,
+        source_line: 2775,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1362,7 +1508,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2485,
+        source_line: 2777,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1374,7 +1520,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2487,
+        source_line: 2779,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1386,7 +1532,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2489,
+        source_line: 2781,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1398,7 +1544,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2491,
+        source_line: 2783,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1410,7 +1556,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2493,
+        source_line: 2785,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1422,7 +1568,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2495,
+        source_line: 2787,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1434,7 +1580,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2497,
+        source_line: 2789,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1446,7 +1592,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2499,
+        source_line: 2791,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1458,7 +1604,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2501,
+        source_line: 2793,
     },
     SourceQuirkEntry {
         vendor_id: 0x20b1,
@@ -1467,7 +1613,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::SKIP_IMPLICIT_FB, AlsaQuirkFlag::DSD_RAW],
-        source_line: 2503,
+        source_line: 2795,
     },
     SourceQuirkEntry {
         vendor_id: 0x2040,
@@ -1479,7 +1625,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SHARE_MEDIA_DEVICE,
             AlsaQuirkFlag::ALIGN_TRANSFER,
         ],
-        source_line: 2505,
+        source_line: 2797,
     },
     SourceQuirkEntry {
         vendor_id: 0x21b4,
@@ -1488,7 +1634,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2507,
+        source_line: 2799,
     },
     SourceQuirkEntry {
         vendor_id: 0x21b4,
@@ -1497,7 +1643,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2509,
+        source_line: 2801,
     },
     SourceQuirkEntry {
         vendor_id: 0x21b4,
@@ -1506,7 +1652,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2511,
+        source_line: 2803,
     },
     SourceQuirkEntry {
         vendor_id: 0x22e8,
@@ -1515,7 +1661,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2513,
+        source_line: 2805,
     },
     SourceQuirkEntry {
         vendor_id: 0x2522,
@@ -1524,7 +1670,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::SET_IFACE_FIRST],
-        source_line: 2515,
+        source_line: 2807,
     },
     SourceQuirkEntry {
         vendor_id: 0x25aa,
@@ -1533,7 +1679,16 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
-        source_line: 2517,
+        source_line: 2809,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x262a,
+        product_id: Some(0x0001),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::DSD_RAW],
+        source_line: 2811,
     },
     SourceQuirkEntry {
         vendor_id: 0x262a,
@@ -1542,7 +1697,16 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2519,
+        source_line: 2813,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x262a,
+        product_id: Some(0x1a0b),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::DSD_RAW],
+        source_line: 2815,
     },
     SourceQuirkEntry {
         vendor_id: 0x2772,
@@ -1551,7 +1715,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[],
-        source_line: 2521,
+        source_line: 2817,
     },
     SourceQuirkEntry {
         vendor_id: 0x2912,
@@ -1560,7 +1724,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2523,
+        source_line: 2819,
     },
     SourceQuirkEntry {
         vendor_id: 0x2a70,
@@ -1572,7 +1736,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE,
             AlsaQuirkFlag::MIXER_CAPTURE_MIN_MUTE,
         ],
-        source_line: 2525,
+        source_line: 2821,
     },
     SourceQuirkEntry {
         vendor_id: 0x2b53,
@@ -1581,7 +1745,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
-        source_line: 2527,
+        source_line: 2823,
     },
     SourceQuirkEntry {
         vendor_id: 0x2b53,
@@ -1590,7 +1754,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
-        source_line: 2529,
+        source_line: 2825,
     },
     SourceQuirkEntry {
         vendor_id: 0x2b53,
@@ -1599,7 +1763,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
-        source_line: 2531,
+        source_line: 2827,
     },
     SourceQuirkEntry {
         vendor_id: 0x2b73,
@@ -1611,7 +1775,16 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::PLAYBACK_FIRST,
             AlsaQuirkFlag::GENERIC_IMPLICIT_FB,
         ],
-        source_line: 2533,
+        source_line: 2829,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x2bdf,
+        product_id: Some(0x0280),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M],
+        source_line: 2831,
     },
     SourceQuirkEntry {
         vendor_id: 0x2d95,
@@ -1620,7 +1793,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M],
-        source_line: 2535,
+        source_line: 2833,
     },
     SourceQuirkEntry {
         vendor_id: 0x2d95,
@@ -1629,7 +1802,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M],
-        source_line: 2537,
+        source_line: 2835,
     },
     SourceQuirkEntry {
         vendor_id: 0x2d99,
@@ -1638,7 +1811,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE],
-        source_line: 2539,
+        source_line: 2837,
     },
     SourceQuirkEntry {
         vendor_id: 0x2fc6,
@@ -1647,7 +1820,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY],
-        source_line: 2541,
+        source_line: 2839,
     },
     SourceQuirkEntry {
         vendor_id: 0x2fc6,
@@ -1656,7 +1829,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M],
-        source_line: 2543,
+        source_line: 2841,
     },
     SourceQuirkEntry {
         vendor_id: 0x2fc6,
@@ -1665,7 +1838,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M],
-        source_line: 2545,
+        source_line: 2843,
     },
     SourceQuirkEntry {
         vendor_id: 0x30be,
@@ -1674,7 +1847,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::IGNORE_CTL_ERROR],
-        source_line: 2547,
+        source_line: 2845,
     },
     SourceQuirkEntry {
         vendor_id: 0x3255,
@@ -1683,7 +1856,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::ITF_USB_DSD_DAC, AlsaQuirkFlag::CTL_MSG_DELAY],
-        source_line: 2549,
+        source_line: 2847,
     },
     SourceQuirkEntry {
         vendor_id: 0x32bb,
@@ -1692,7 +1865,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2551,
+        source_line: 2849,
     },
     SourceQuirkEntry {
         vendor_id: 0x3302,
@@ -1701,7 +1874,16 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
-        source_line: 2553,
+        source_line: 2851,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x3302,
+        product_id: Some(0x39c3),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::DSD_RAW],
+        source_line: 2853,
     },
     SourceQuirkEntry {
         vendor_id: 0x339b,
@@ -1710,7 +1892,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::MIXER_PLAYBACK_MIN_MUTE],
-        source_line: 2555,
+        source_line: 2855,
     },
     SourceQuirkEntry {
         vendor_id: 0x3443,
@@ -1719,7 +1901,16 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE, AlsaQuirkFlag::MIC_RES_16],
-        source_line: 2557,
+        source_line: 2857,
+    },
+    SourceQuirkEntry {
+        vendor_id: 0x35d8,
+        product_id: Some(0x011d),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::DSD_RAW],
+        source_line: 2859,
     },
     SourceQuirkEntry {
         vendor_id: 0x36f9,
@@ -1728,10 +1919,8 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
-        source_line: 2559,
+        source_line: 2861,
     },
-    // NUX NAI-24. Pinned mainline snapshot 7cd8495c, quirks.c:2863-2864;
-    // not in v7.3.
     SourceQuirkEntry {
         vendor_id: 0x3703,
         product_id: Some(0x2000),
@@ -1748,7 +1937,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
-        source_line: 2561,
+        source_line: 2865,
     },
     SourceQuirkEntry {
         vendor_id: 0x413c,
@@ -1757,7 +1946,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2563,
+        source_line: 2867,
     },
     SourceQuirkEntry {
         vendor_id: 0x534d,
@@ -1766,7 +1955,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::ALIGN_TRANSFER],
-        source_line: 2565,
+        source_line: 2869,
     },
     SourceQuirkEntry {
         vendor_id: 0x534d,
@@ -1775,7 +1964,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::ALIGN_TRANSFER],
-        source_line: 2567,
+        source_line: 2871,
     },
     SourceQuirkEntry {
         vendor_id: 0x84ef,
@@ -1784,7 +1973,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[AlsaQuirkFlag::GENERIC_IMPLICIT_FB],
-        source_line: 2569,
+        source_line: 2873,
     },
     SourceQuirkEntry {
         vendor_id: 0x84ef,
@@ -1796,7 +1985,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::MIXER_PLAYBACK_LINEAR_VOL,
             AlsaQuirkFlag::MIXER_CAPTURE_LINEAR_VOL,
         ],
-        source_line: 2571,
+        source_line: 2875,
     },
     SourceQuirkEntry {
         vendor_id: 0x1235,
@@ -1805,7 +1994,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[],
-        source_line: 2575,
+        source_line: 2879,
     },
     SourceQuirkEntry {
         vendor_id: 0x045e,
@@ -1814,7 +2003,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2580,
+        source_line: 2884,
     },
     SourceQuirkEntry {
         vendor_id: 0x046d,
@@ -1823,7 +2012,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY_1M],
-        source_line: 2582,
+        source_line: 2886,
     },
     SourceQuirkEntry {
         vendor_id: 0x047f,
@@ -1832,7 +2021,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE, AlsaQuirkFlag::CTL_MSG_DELAY],
-        source_line: 2584,
+        source_line: 2888,
     },
     SourceQuirkEntry {
         vendor_id: 0x0644,
@@ -1841,7 +2030,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::CTL_MSG_DELAY, AlsaQuirkFlag::IFACE_DELAY],
-        source_line: 2586,
+        source_line: 2890,
     },
     SourceQuirkEntry {
         vendor_id: 0x07fd,
@@ -1850,7 +2039,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::VALIDATE_RATES],
-        source_line: 2588,
+        source_line: 2892,
     },
     SourceQuirkEntry {
         vendor_id: 0x1235,
@@ -1859,7 +2048,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[],
-        source_line: 2590,
+        source_line: 2894,
     },
     SourceQuirkEntry {
         vendor_id: 0x1235,
@@ -1868,7 +2057,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[],
-        source_line: 2591,
+        source_line: 2895,
     },
     SourceQuirkEntry {
         vendor_id: 0x1235,
@@ -1877,7 +2066,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[],
-        source_line: 2592,
+        source_line: 2896,
     },
     SourceQuirkEntry {
         vendor_id: 0x1235,
@@ -1886,7 +2075,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[],
-        source_line: 2593,
+        source_line: 2897,
     },
     SourceQuirkEntry {
         vendor_id: 0x1235,
@@ -1895,7 +2084,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: false,
         flags: &[],
-        source_line: 2594,
+        source_line: 2898,
     },
     SourceQuirkEntry {
         vendor_id: 0x1235,
@@ -1907,7 +2096,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::SKIP_CLOCK_SELECTOR,
             AlsaQuirkFlag::SKIP_IFACE_SETUP,
         ],
-        source_line: 2595,
+        source_line: 2899,
     },
     SourceQuirkEntry {
         vendor_id: 0x1511,
@@ -1916,7 +2105,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2598,
+        source_line: 2902,
     },
     SourceQuirkEntry {
         vendor_id: 0x152a,
@@ -1925,7 +2114,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2600,
+        source_line: 2904,
     },
     SourceQuirkEntry {
         vendor_id: 0x18d1,
@@ -1934,7 +2123,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2602,
+        source_line: 2906,
     },
     SourceQuirkEntry {
         vendor_id: 0x1de7,
@@ -1943,7 +2132,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::GET_SAMPLE_RATE],
-        source_line: 2604,
+        source_line: 2908,
     },
     SourceQuirkEntry {
         vendor_id: 0x20b1,
@@ -1952,7 +2141,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2606,
+        source_line: 2910,
     },
     SourceQuirkEntry {
         vendor_id: 0x21ed,
@@ -1961,7 +2150,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2608,
+        source_line: 2912,
     },
     SourceQuirkEntry {
         vendor_id: 0x22d9,
@@ -1970,7 +2159,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2610,
+        source_line: 2914,
     },
     SourceQuirkEntry {
         vendor_id: 0x23ba,
@@ -1983,7 +2172,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
             AlsaQuirkFlag::IFACE_DELAY,
             AlsaQuirkFlag::DSD_RAW,
         ],
-        source_line: 2612,
+        source_line: 2916,
     },
     SourceQuirkEntry {
         vendor_id: 0x25ce,
@@ -1992,7 +2181,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2615,
+        source_line: 2919,
     },
     SourceQuirkEntry {
         vendor_id: 0x2622,
@@ -2001,7 +2190,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2617,
+        source_line: 2921,
     },
     SourceQuirkEntry {
         vendor_id: 0x2708,
@@ -2010,7 +2199,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::IGNORE_CTL_ERROR],
-        source_line: 2619,
+        source_line: 2923,
     },
     SourceQuirkEntry {
         vendor_id: 0x2772,
@@ -2019,7 +2208,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2621,
+        source_line: 2925,
     },
     SourceQuirkEntry {
         vendor_id: 0x278b,
@@ -2028,7 +2217,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2623,
+        source_line: 2927,
     },
     SourceQuirkEntry {
         vendor_id: 0x292b,
@@ -2037,7 +2226,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2625,
+        source_line: 2929,
     },
     SourceQuirkEntry {
         vendor_id: 0x2972,
@@ -2046,7 +2235,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2627,
+        source_line: 2931,
     },
     SourceQuirkEntry {
         vendor_id: 0x2ab6,
@@ -2055,7 +2244,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2629,
+        source_line: 2933,
     },
     SourceQuirkEntry {
         vendor_id: 0x2afd,
@@ -2064,7 +2253,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2631,
+        source_line: 2935,
     },
     SourceQuirkEntry {
         vendor_id: 0x2d87,
@@ -2073,7 +2262,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2633,
+        source_line: 2937,
     },
     SourceQuirkEntry {
         vendor_id: 0x2fc6,
@@ -2082,7 +2271,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2635,
+        source_line: 2939,
     },
     SourceQuirkEntry {
         vendor_id: 0x3336,
@@ -2091,7 +2280,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2637,
+        source_line: 2941,
     },
     SourceQuirkEntry {
         vendor_id: 0x3353,
@@ -2100,7 +2289,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2639,
+        source_line: 2943,
     },
     SourceQuirkEntry {
         vendor_id: 0x35f4,
@@ -2109,7 +2298,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2641,
+        source_line: 2945,
     },
     SourceQuirkEntry {
         vendor_id: 0x3842,
@@ -2118,7 +2307,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2643,
+        source_line: 2947,
     },
     SourceQuirkEntry {
         vendor_id: 0xc502,
@@ -2127,7 +2316,7 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         bcd_device_max: None,
         reference_only: true,
         flags: &[AlsaQuirkFlag::DSD_RAW],
-        source_line: 2645,
+        source_line: 2949,
     },
 ];
 
@@ -2145,7 +2334,7 @@ mod tests {
     use super::*;
     #[test]
     fn exact_rows_have_pinned_sources_and_vendor_rows_never_activate() {
-        assert_eq!(SOURCE_QUIRKS.len(), 201);
+        assert_eq!(SOURCE_QUIRKS.len(), 222);
         assert!(SOURCE_QUIRKS.iter().all(|row| row.source_line > 2200));
         assert!(resolve(0x046d, 0xffff, 0x0100).is_empty());
         assert!(resolve(0x05ac, 0x110b, 0x0100).is_empty()); // manufacturer disambiguation required
@@ -2187,7 +2376,7 @@ mod tests {
         }
     }
 
-    // quirks.c (v7.3) rows with QUIRK_FLAG_FORCE_IFACE_RESET, usbaudio.h:215-217.
+    // quirks.c rows with QUIRK_FLAG_FORCE_IFACE_RESET, usbaudio.h:215-217.
     #[test]
     fn force_iface_reset_rows_reset_the_interface_around_a_restart() {
         assert_eq!(
@@ -2228,6 +2417,214 @@ mod tests {
         assert!(row
             .source_url()
             .contains("7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2863"));
+    }
+
+    /// One `quirk_flags_table` row of the pinned snapshot
+    /// (references/linux/sound/usb/quirks.c:2484-2952).
+    struct PinnedRow {
+        name: String,
+        vendor: u16,
+        product: Option<u16>,
+        flags: Vec<String>,
+        line: u32,
+    }
+
+    /// Blanks C comments, keeping every newline so line numbers survive.
+    fn strip_comments(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find("/*") {
+            out.push_str(&rest[..start]);
+            let end = rest[start..]
+                .find("*/")
+                .map_or(rest.len(), |end| start + end + 2);
+            out.extend(
+                rest[start..end]
+                    .chars()
+                    .map(|c| if c == '\n' { c } else { ' ' }),
+            );
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// The DEVICE_FLG, VENDOR_FLG and string rows of the pinned table, in
+    /// order, each with the line its macro starts on. `None` when the crate
+    /// is built outside the repository (no `references/`).
+    fn pinned_table() -> Option<Vec<PinnedRow>> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../references/linux/sound/usb/quirks.c"
+        );
+        let text = std::fs::read_to_string(path).ok()?;
+        let start = text.find("quirk_flags_table[] = {")?;
+        let end = start + text[start..].find("{} /* terminator */")?;
+        let body = strip_comments(&text[..end]);
+        let hex = |s: &str| u16::from_str_radix(s.trim_start_matches("0x"), 16).unwrap();
+        let mut rows = Vec::new();
+        let mut pos = start;
+        while let Some(found) = body[pos..].find("_FLG(") {
+            let name_end = pos + found + "_FLG".len();
+            let name_start = body[..name_end]
+                .rfind(|c: char| !(c.is_ascii_uppercase() || c == '_'))
+                .map_or(0, |i| i + 1);
+            let open = name_end + 1;
+            let mut depth = 1;
+            let mut close = open;
+            for (i, c) in body[open..].char_indices() {
+                depth += match c {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                if depth == 0 {
+                    close = open + i;
+                    break;
+                }
+            }
+            let args: Vec<&str> = body[open..close].split(',').map(str::trim).collect();
+            let name = body[name_start..name_end].to_string();
+            rows.push(PinnedRow {
+                vendor: hex(args[0]),
+                product: name.starts_with("DEVICE").then(|| hex(args[1])),
+                flags: args[args.len() - 1]
+                    .split('|')
+                    .map(|flag| flag.trim().trim_start_matches("QUIRK_FLAG_").to_string())
+                    .filter(|flag| flag != "0")
+                    .collect(),
+                line: body[..name_start].matches('\n').count() as u32 + 1,
+                name,
+            });
+            pos = close;
+        }
+        Some(rows)
+    }
+
+    // LIFE-6: the table is quirks.c's quirk_flags_table at the pinned commit,
+    // row for row, in order (first match wins, quirks.c:3033-3053).
+    #[test]
+    fn table_is_the_pinned_quirks_c_table_row_for_row() {
+        let Some(pinned) = pinned_table() else {
+            eprintln!("references/linux not present; table check skipped");
+            return;
+        };
+        assert_eq!(pinned.len(), 222);
+        assert_eq!(SOURCE_QUIRKS.len(), pinned.len());
+        for (row, entry) in pinned.iter().zip(SOURCE_QUIRKS) {
+            let flags: Vec<String> = entry.flags.iter().map(|f| format!("{f:?}")).collect();
+            assert_eq!(
+                (
+                    entry.vendor_id,
+                    entry.product_id,
+                    entry.reference_only,
+                    flags,
+                    entry.source_line
+                ),
+                (
+                    row.vendor,
+                    row.product,
+                    row.name != "DEVICE_FLG",
+                    row.flags.clone(),
+                    row.line
+                ),
+                "quirks.c:{} {}",
+                row.line,
+                row.name
+            );
+            assert!(entry.bcd_device_min.is_none() && entry.bcd_device_max.is_none());
+            assert!(entry.source_url().starts_with(
+                "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L"
+            ));
+        }
+    }
+
+    // The published flag facts (docs/alsa-quirk-flags-7cd8495c.json) are the
+    // same table, so the docs cannot drift from the code.
+    #[test]
+    fn published_flag_facts_match_the_table() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/alsa-quirk-flags-7cd8495c.json"
+        );
+        let Ok(text) = std::fs::read_to_string(path) else {
+            eprintln!("docs not present; published facts check skipped");
+            return;
+        };
+        let facts: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(facts["source_commit"], SOURCE_COMMIT);
+        let entries = facts["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), SOURCE_QUIRKS.len());
+        for (fact, entry) in entries.iter().zip(SOURCE_QUIRKS) {
+            let flags: Vec<String> = entry.flags.iter().map(|f| format!("{f:?}")).collect();
+            let device = matches!(
+                fact["match"].as_str(),
+                Some("DEVICE_FLG" | "DEVICE_STRING_FLG")
+            );
+            assert_eq!(fact["vendor_id"], u64::from(entry.vendor_id));
+            assert_eq!(fact["product_id"].as_u64(), entry.product_id.map(u64::from));
+            assert_eq!(device, entry.product_id.is_some());
+            assert_eq!(fact["flags"], serde_json::json!(flags));
+            assert_eq!(fact["source_line"], u64::from(entry.source_line));
+            assert_eq!(fact["source_url"], entry.source_url());
+        }
+    }
+
+    // LIFE-6 / FMT-4: the 21 exact rows v7.3 lacked, at their pinned lines.
+    #[test]
+    fn rows_added_after_v7_3_are_present() {
+        use AlsaQuirkFlag::*;
+        let rows: [(u16, u16, &[AlsaQuirkFlag], u32); 21] = [
+            (0x0124, 0x0c36, &[FORCE_IFACE_RESET, IFACE_DELAY], 2499),
+            (0x03f0, 0x0c56, &[FIXED_RATE], 2501),
+            (0x046d, 0x0802, &[CTL_MSG_DELAY_1M, MIC_RES_384], 2516),
+            (0x046d, 0x08e5, &[GET_SAMPLE_RATE], 2538),
+            (0x046d, 0x094c, &[CTL_MSG_DELAY_1M, MIC_RES_384], 2540),
+            (
+                0x046d,
+                0x0af7,
+                &[CTL_MSG_DELAY_1M, SKIP_IFACE_SETUP, IFACE_DELAY],
+                2555,
+            ),
+            (0x0499, 0x1516, &[GENERIC_IMPLICIT_FB], 2562),
+            (0x0499, 0x1764, &[ALWAYS_SET_RATE], 2564),
+            (0x0499, 0x1773, &[ALWAYS_SET_RATE], 2566),
+            (
+                0x0644,
+                0x8047,
+                &[CTL_MSG_DELAY, IFACE_DELAY, FORCE_IFACE_RESET],
+                2603,
+            ),
+            (0x0bda, 0x8808, &[FORCE_IFACE_RESET, IFACE_DELAY], 2661),
+            (0x0db0, 0xa073, &[SKIP_IFACE_SETUP], 2675),
+            (0x0fd9, 0x0070, &[GENERIC_IMPLICIT_FB], 2687),
+            (0x0fd9, 0x00a6, &[GENERIC_IMPLICIT_FB], 2689),
+            (0x1237, 0x17b8, &[FORCE_IFACE_RESET, IFACE_DELAY], 2695),
+            (0x194f, 0x0301, &[GET_SAMPLE_RATE], 2753),
+            (0x262a, 0x0001, &[DSD_RAW], 2811),
+            (0x262a, 0x1a0b, &[DSD_RAW], 2815),
+            (0x2bdf, 0x0280, &[CTL_MSG_DELAY_1M], 2831),
+            (0x3302, 0x39c3, &[DSD_RAW], 2853),
+            (0x35d8, 0x011d, &[DSD_RAW], 2859),
+        ];
+        for (vendor, product, flags, line) in rows {
+            let row = SOURCE_QUIRKS
+                .iter()
+                .find(|row| row.vendor_id == vendor && row.product_id == Some(product))
+                .unwrap_or_else(|| panic!("{vendor:04x}:{product:04x} missing"));
+            assert_eq!(row.flags, flags, "{vendor:04x}:{product:04x}");
+            assert_eq!(row.source_line, line, "{vendor:04x}:{product:04x}");
+            assert!(!row.reference_only);
+        }
+        // FMT-4: the four DSD_RAW dongles get the RAW_DATA word order.
+        for (vendor, product) in [
+            (0x262a, 0x0001),
+            (0x262a, 0x1a0b),
+            (0x3302, 0x39c3),
+            (0x35d8, 0x011d),
+        ] {
+            assert_eq!(resolve(vendor, product, 0x0100), vec![Quirk::RawDsd32Be]);
+        }
     }
 
     #[test]
