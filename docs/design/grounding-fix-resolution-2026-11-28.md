@@ -3,7 +3,7 @@
 **Date:** 2026-11-28 · **Branch:** `fix/grounding-findings` (local, not pushed) · **Range:** `3025f25..4258a7b` (76 commits, plus this record)
 **Report this resolves:** [`grounding-validation-2026-11-28.md`](grounding-validation-2026-11-28.md) · **Plan:** [`grounding-fix-plan-2026-11-28.md`](grounding-fix-plan-2026-11-28.md)
 
-All 30 Critical, High and Medium findings are fixed: 1 Critical, 8 High and 21 Medium rows. Each fix follows the pinned ALSA source (`references/linux/`, mainline `7cd8495c0f16`) or the USB-IF spec text (`references/usb-if/`). Each was test-first, then reviewed for spec compliance and code quality, and taken through fix rounds until approved. A final whole-branch review and one fix wave followed, then the two follow-ups F1 and F2 that the last re-review found, then four of the residual items (R1-R4 below), one follow-up to R1 (`1fb799a`) and four minor follow-ups (M1-M4 below). **Nothing has been tested on hardware.**
+All 30 Critical, High and Medium findings are fixed: 1 Critical, 8 High and 21 Medium rows. Each fix follows the pinned ALSA source (`references/linux/`, mainline `7cd8495c0f16`) or the USB-IF spec text (`references/usb-if/`). Each was test-first, then reviewed for spec compliance and code quality, and taken through fix rounds until approved. A final whole-branch review and one fix wave followed, then the two follow-ups F1 and F2 that the last re-review found, then four of the residual items (R1-R4 below), one follow-up to R1 (`1fb799a`) and four minor follow-ups (M1-M4 below). The branch was then validated on one physical DAC (iBasso DC04 Ultra on macOS) and in the Linux USB/IP lifecycle harness; see [On-device and kernel-level validation](#on-device-and-kernel-level-validation). The other device classes listed under follow-ups are still untested on hardware.
 
 ## Verification at head `4258a7b`
 
@@ -16,6 +16,43 @@ All 30 Critical, High and Medium findings are fixed: 1 Critical, 8 High and 21 M
 | Trial merge with `origin/main` (PR #25, Topping D10) | textually clean; usbdac-core tests pass on the merge (final review, `7501e66`; not repeated for R1-R4 or M1-M4) |
 
 The fmt, clippy and test rows were run in a clean worktree of `4258a7b`, because the main working tree held another session's uncommitted edits.
+
+## On-device and kernel-level validation
+
+**iBasso DC04 Ultra (`0661:0883`, bcdDevice `0x0001`, high speed), macOS 27.2.1 arm64, 28 Nov 2026.**
+- **Build:** the macOS validator built from `c0da617`. The commits after it change only the NAI-24 duplex source path, tests and docs.
+- **Run conditions:** administrator-approved whole-device capture (macOS denied the ordinary claim, as in the baseline), `SourceBacked` policy.
+- **Archive:** `report.json` SHA-256 `1dd33d3bc5ffe1a55a29717ebb6cfd0fd24d8009ef37e71569dbfb57daab55c4`, kept outside the repository because it holds debug logs.
+
+| Evidence | This run | 27 Nov baseline (v0.1.11, same host class) |
+|---|---|---|
+| Exact playback cases | 50/50 `passed_usb` (30 PCM, 8 native DSD, 12 DoP) | 50/50 |
+| Per-leg flags | `bit_perfect`, `clock_verified`, `feedback_locked`, `payload_verified` true on all 50 | — |
+| Lost frames, short packets, underruns, URB timeouts | 0 on every leg | — |
+| Exact admission probes | 188/188 `expected_rejected` | 188/188 |
+| Converted fallbacks | 200/200 `passed_usb` | 41 `passed_usb`, 159 `no_fallback` |
+| Session close | `closed` on all 50 legs; run `completed`, not cancelled | `Ok(())` |
+| Warnings in `debug.jsonl` | 1: the expected ordinary-claim `AccessDenied` before whole-device capture | — |
+
+What the run exercises from this branch:
+- **ISO-1:** the feedback request size was `min(wMaxPacketSize 4, 4)` = 4 bytes.
+- **Feedback:** lock was reached on every leg.
+- **CLK-2 (post-switch validity check):** it ran on 250 opens and always read `Valid`, so no stream was downgraded.
+- **VOL-2:** route discovery found one Feature Unit per open (UAC2, two channels, mute), recorded the original level, and applied the validator's `Keep` start-up setting.
+- **LIFE-6 table:** the refreshed table selected the `DSD_RAW` row for this device under `SourceBacked`.
+
+The fallback difference is not caused by this branch. Between 0.1.11 and 0.1.20, main changed the converted-fallback plan itself: the DoP and DSD sources now target native DSD and channel expansion instead of PCM. Only 24 of the 200 fallback request pairs are the same in both runs, and all 24 pass in both.
+
+This device does not exercise ISO-1's 3-byte full-speed case, CLK-1, VOL-1, the multi-unit volume routes, LIFE-1, CAP-1, FMT-1 (a seek during DoP) or LIFE-2. Those stay under "Hardware validation still needed".
+
+**Linux USB/IP lifecycle harness** (`.github/usb-lifecycle/run.sh build` then `run`), 28 Nov 2026.
+- **Build and guest:** source `3461e05` (clean tree; manifest `source_diff_sha256` is the empty digest), Rust 1.91.1, Alpine 3.22.1 / Linux 6.12.119 guest under QEMU with no network.
+- **Result:** all 20 modes print `USBIP_MODE_PASS`, with `USBIP_AGGREGATE failures=0` and guest poweroff. `serial.log` SHA-256 `5dd6e3d79e0751256fb9b410b7146bc1ad1b7c1450ac46bb0492ec787aaedcb7`.
+- **Path:** the production driver goes through real Linux usbfs and kernel isochronous submission, completion and cancellation against a synthetic UAC2/UAC3 device.
+- **Modes:** `normal`, `bad-cur`, `stale-cur`, `badd`, `full-uac3`, `full-uac3-clock`, `full-uac3-clock-bad`, `full-uac3-clock-stale`, `full-uac3-nearest`, `full-uac3-volatile`, `selector`, `zero-res`, `refuse-set`, `reconfigure`, `duplex`, `retire` and `jni-retire`, plus the three DoP carrier modes.
+- **Fault cases:** the bad or stale clock read-backs refuse with `ClockUnverified`, as required.
+
+This covers the capture, duplex and retirement call sites end to end at the kernel boundary. Unit tests could not reach them (see the test-depth note under "Later"). It is synthetic: it does not establish physical-device or Android behaviour.
 
 Two failures exist outside this change and were already present: clippy on the local stable toolchain (1.100) at `playback.rs:300`, and Android-target-only clippy at `crates/usbdac-jni/src/aaudio/ffi.rs:143`. CI runs neither.
 
