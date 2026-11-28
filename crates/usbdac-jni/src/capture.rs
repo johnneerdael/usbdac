@@ -15,12 +15,13 @@ pub fn dac_capture_preflight<'l>(
 ) -> JString<'l> {
     run(&mut env, |env| {
         let info = json::parse_device_info(&string_of(env, &info)?)?;
-        let (configuration_id, control_interfaces, input_interfaces) =
-            Dac::capture_preflight(fd, &info)?;
+        let (configuration_id, control_interfaces, input_interfaces, function_interfaces) =
+            Dac::capture_function_preflight(fd, &info)?;
         java_string(
             env,
             &serde_json::json!({ "configuration_id": configuration_id,
-            "control_interfaces": control_interfaces, "input_interfaces": input_interfaces }),
+            "control_interfaces": control_interfaces, "input_interfaces": input_interfaces,
+            "function_interfaces": function_interfaces }),
         )
     })
 }

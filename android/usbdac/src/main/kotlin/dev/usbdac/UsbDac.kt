@@ -26,6 +26,8 @@ import dev.usbdac.internal.deviceInfoJson
 import dev.usbdac.internal.hasPlayback
 import dev.usbdac.internal.hasCapture
 import dev.usbdac.internal.planCaptureClaims
+import dev.usbdac.internal.planCaptureFunctionClaims
+import dev.usbdac.internal.parseInterfaceDriver
 import dev.usbdac.internal.planClaims
 import dev.usbdac.internal.toInfo
 import dev.usbdac.internal.toNativeJson
@@ -219,10 +221,13 @@ public object UsbDac {
      * blanket microphone permission gate and requests no permissions automatically.
      * Pass an advertised `configurationId` to select it explicitly before claims; null keeps
      * the active configuration. Selection and restoration require GET_CONFIGURATION readback.
-     * Native descriptor preflight claims only supported PCM IN interfaces and their owning
-     * AudioControl interfaces in the active configuration. Claiming AudioControl takes the whole
-     * USB audio function away from Android, playback and MIDI included, until close, which hands
-     * every audio interface of the function back. Call off the main thread.
+     * Native descriptor preflight claims the supported PCM IN interfaces and their owning
+     * AudioControl interfaces in the active configuration, and, where they can be taken, the other
+     * streaming and MIDI interfaces of a UAC 2.0 input's audio function, so the session can set a
+     * clock that function shares with its output (an interface another connection holds is left
+     * alone; capture then runs only at the clock's current rate). Claiming AudioControl already
+     * takes the whole USB audio function away from Android, playback and MIDI included, until
+     * close, which hands every audio interface of the function back. Call off the main thread.
      */
     public fun openCapture(context: Context, device: DacDeviceInfo, config: DacConfig = DacConfig()): DacCaptureSession =
         openCapture(context, device, config, configurationId = null)
@@ -277,6 +282,18 @@ public object UsbDac {
             val owned = ClaimedInterfaces.claim(opened, interfaces,
                 dev.usbdac.internal.ClaimPlan(plan.controlIds + listOfNotNull(vendorInterface), plan.streamingIds), device.productName)
             claims = owned
+            // CAP2-1: own the whole audio function, so the session may change a clock it shares
+            // with the output side. Optional; an older native library sends no list.
+            val functionIds = preflight.optJSONArray("function_interfaces")?.let { array ->
+                (0 until array.length()).map(array::getInt)
+            }.orEmpty()
+            val functionClaims = planCaptureFunctionClaims(interfaces.map { it.toInfo() }, functionIds, owned.ids) { id ->
+                parseInterfaceDriver(Native.usbInterfaceDriver(fd, id))
+            }
+            val unclaimed = owned.claimFunctionInterfaces(interfaces, functionClaims) + (functionIds - functionClaims.toSet() - owned.ids.toSet())
+            if (unclaimed.isNotEmpty()) {
+                logWarning("capture left USB interfaces $unclaimed of its audio function unclaimed; its clock keeps its current rate")
+            }
             if (device.device.activeConfiguration(opened).id != configuration) {
                 throw DacException(DacErrorCode.CLAIM, "active configuration changed while claiming capture")
             }

@@ -955,7 +955,9 @@ the implicit source and specific vendor controls. Add an explicit duplex
 registration entry point that proves capture claim IDs against the existing
 capture preflight for the same configuration. It must retain all base
 playback claims and authorize only capture IN interfaces and their owning
-AudioControl functions. Keep the existing playback registration policy for
+AudioControl functions. (A standalone capture registration also admits the
+other streaming and MIDI interfaces of a UAC2 input's audio function, so it
+can own a clock that function shares; CAP2-1.) Keep the existing playback registration policy for
 callers who request only playback.
 
 The Android pair entry point should perform one permission check, one config

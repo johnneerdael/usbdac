@@ -1439,6 +1439,47 @@ fn adc3_capture_endpoint(
     })
 }
 
+/// The interfaces an explicit capture registration may claim in `raw`, and
+/// whether `ids` holds a capture input: every claimable PCM IN interface
+/// with its owning AudioControl interface.
+fn capture_claim_allowance(
+    raw: &[u8],
+    interfaces: &[RawInterface<'_>],
+    speed: Speed,
+    ids: &HashSet<u8>,
+) -> Result<(HashSet<u8>, bool), String> {
+    let mut allowed = HashSet::new();
+    let mut claimed_inputs = Vec::new();
+    for interface in interfaces {
+        if interface.class != USB_CLASS_AUDIO
+            || interface.subclass != USB_SUBCLASS_AUDIOSTREAMING
+            || !matches!(interface.protocol, 0 | 0x20 | 0x30)
+        {
+            continue;
+        }
+        let Some(control) = capture_control(raw, interfaces, interface) else {
+            continue;
+        };
+        if claimable_capture_input(interface, speed) {
+            allowed.insert(interface.number);
+            allowed.insert(control.number);
+            if ids.contains(&interface.number) {
+                if !ids.contains(&control.number) {
+                    return Err("capture's owning AudioControl interface is not claimed".into());
+                }
+                claimed_inputs.push(interface.number);
+            }
+        }
+    }
+    // The other interfaces of a claimed input's audio function (CAP2-1).
+    allowed.extend(capture_function_interfaces(
+        raw,
+        interfaces,
+        &claimed_inputs,
+    ));
+    Ok((allowed, !claimed_inputs.is_empty()))
+}
+
 /// Explicit capture registration has its own narrow claim policy. Playback's
 /// optional-feedback claims remain unchanged. Exact vendor pairs can require OUT.
 pub(super) fn validate_capture_registration(
@@ -1483,29 +1524,7 @@ pub(super) fn validate_capture_registration(
     if ids.len() != device.claimed_interfaces.len() || ids.is_empty() {
         return Err("capture claims are empty or contain duplicates".into());
     }
-    let mut allowed = HashSet::new();
-    let mut has_input = false;
-    for interface in &interfaces {
-        if interface.class != USB_CLASS_AUDIO
-            || interface.subclass != USB_SUBCLASS_AUDIOSTREAMING
-            || !matches!(interface.protocol, 0 | 0x20 | 0x30)
-        {
-            continue;
-        }
-        let Some(control) = capture_control(&raw, &interfaces, interface) else {
-            continue;
-        };
-        if claimable_capture_input(interface, speed) {
-            allowed.insert(interface.number);
-            allowed.insert(control.number);
-            if ids.contains(&interface.number) {
-                if !ids.contains(&control.number) {
-                    return Err("capture's owning AudioControl interface is not claimed".into());
-                }
-                has_input = true;
-            }
-        }
-    }
+    let (mut allowed, has_input) = capture_claim_allowance(&raw, &interfaces, speed, &ids)?;
     // Explicit host opt-in may add only this exact actual-device vendor interface.
     // It never substitutes for a PCM IN interface and its owning AudioControl.
     let identity = claimed
@@ -1524,16 +1543,29 @@ pub(super) fn validate_capture_registration(
         allowed.insert(interface);
     }
     if !has_input || !ids.is_subset(&allowed) {
-        return Err("capture claims must contain only explicit IN interfaces and their owning AudioControl interfaces".into());
+        return Err("capture claims must contain only explicit IN interfaces, their owning AudioControl interfaces and the other interfaces of their audio function".into());
     }
     Ok(())
 }
+
+/// `(controls, inputs, function)`: see [`capture_function_preflight`].
+type CaptureClaimSets = (Vec<u8>, Vec<u8>, Vec<u8>);
 
 /// Standard descriptor requests only: resolve the explicit capture claim set
 /// before Android detaches any interface. No stream or class write is started.
 pub(crate) fn capture_claim_preflight(
     device: &UsbDevice,
 ) -> Result<(u8, Vec<u8>, Vec<u8>), String> {
+    capture_function_preflight(device)
+        .map(|(configuration, controls, inputs, _)| (configuration, controls, inputs))
+}
+
+/// [`capture_claim_preflight`] plus the other interfaces of each UAC2 audio
+/// function that owns a capture input: `(configuration, controls, inputs,
+/// function)`.
+pub(crate) fn capture_function_preflight(
+    device: &UsbDevice,
+) -> Result<crate::CaptureFunctionPreflight, String> {
     let claimed = wrap_android_usb_handle(device)?;
     let config = claimed
         .handle
@@ -1550,12 +1582,19 @@ pub(crate) fn capture_claim_preflight(
             config.number(),
             vec![],
             vec![profile.input_interface_number],
+            vec![],
         ));
     }
     let raw = read_active_configuration_bytes(&claimed.handle, &config)
         .ok_or("cannot read active capture configuration")?;
-    let interfaces = raw_interfaces(&raw)?;
-    let speed = resolve_device_speed(&claimed.handle.device());
+    let (controls, inputs, function) =
+        capture_claim_sets(&raw, resolve_device_speed(&claimed.handle.device()))?;
+    Ok((config.number(), controls, inputs, function))
+}
+
+/// The explicit capture claim sets of an active configuration's raw bytes.
+fn capture_claim_sets(raw: &[u8], speed: Speed) -> Result<CaptureClaimSets, String> {
+    let interfaces = raw_interfaces(raw)?;
     let mut controls = Vec::new();
     let mut inputs = Vec::new();
     for interface in &interfaces {
@@ -1566,7 +1605,7 @@ pub(crate) fn capture_claim_preflight(
         {
             continue;
         }
-        let Some(control) = capture_control(&raw, &interfaces, interface) else {
+        let Some(control) = capture_control(raw, &interfaces, interface) else {
             continue;
         };
         let probe_rate =
@@ -1595,7 +1634,44 @@ pub(crate) fn capture_claim_preflight(
     if inputs.is_empty() {
         return Err("active configuration has no supported PCM capture interface".into());
     }
-    Ok((config.number(), controls, inputs))
+    let function = capture_function_interfaces(raw, &interfaces, &inputs);
+    Ok((controls, inputs, function))
+}
+
+/// The other interfaces of each UAC2 audio function (its IAD, which UAC2
+/// §4.6 requires; `audio_functions`) that owns one of `inputs` (CAP2-1).
+/// Only those snd-usb-audio binds to its card as secondaries when it probes
+/// the AudioControl interface: AUDIO or vendor class, AudioStreaming or
+/// MIDIStreaming subclass (references/linux/sound/usb/card.c:287-322,
+/// `snd_usb_create_stream`). A capture clock change is made only when the
+/// session owns every interface of the function
+/// (`clock::stop_complete_capture_clock_function`), as Linux programs a
+/// capture-only clock that no other open endpoint holds
+/// (references/linux/sound/usb/endpoint.c:1335-1355, 1438-1460). On Android
+/// the AudioControl claim already tore the whole card down, these interfaces
+/// included (card.c:1112-1119), so claiming them takes nothing more from
+/// Android; the host claims them as optional.
+fn capture_function_interfaces(
+    raw: &[u8],
+    interfaces: &[RawInterface<'_>],
+    inputs: &[u8],
+) -> Vec<u8> {
+    let functions = audio_functions(raw);
+    let mut members: Vec<u8> = interfaces
+        .iter()
+        .filter(|interface| {
+            matches!(interface.class, USB_CLASS_AUDIO | 0xff)
+                && matches!(interface.subclass, USB_SUBCLASS_AUDIOSTREAMING | 3)
+                && !inputs.contains(&interface.number)
+                && functions.iter().any(|(_, ids)| {
+                    ids.contains(&interface.number) && inputs.iter().any(|id| ids.contains(id))
+                })
+        })
+        .map(|interface| interface.number)
+        .collect();
+    members.sort_unstable();
+    members.dedup();
+    members
 }
 
 struct CaptureUsbOwner {
@@ -5645,6 +5721,69 @@ pub(super) mod tests {
         float_raw[offset + 6] = 4;
         assert!(capture_candidates(&float_raw, 1, Speed::Full, 48_000, None)
             .unwrap()
+            .is_empty());
+    }
+
+    /// `configuration(0x20)` with the IAD widened to an OUT AudioStreaming
+    /// interface 2 and a MIDIStreaming interface 3, plus a HID interface 4
+    /// outside the function.
+    fn in_out_function_configuration() -> Vec<u8> {
+        let mut raw = configuration(0x20);
+        raw[9 + 3] = 4; // IAD: interfaces 0..=3.
+        raw[4] = 5;
+        raw.extend_from_slice(&[9, 4, 2, 0, 0, 1, 2, 0x20, 0]);
+        raw.extend_from_slice(&[9, 4, 2, 1, 1, 1, 2, 0x20, 0]);
+        raw.extend_from_slice(&[16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0]);
+        raw.extend_from_slice(&[6, 0x24, 2, 1, 4, 24]);
+        raw.extend_from_slice(&[7, 5, 0x01, 5, 0, 2, 1]);
+        raw.extend_from_slice(&[8, 0x25, 1, 0, 0, 0, 0, 0]);
+        raw.extend_from_slice(&[9, 4, 3, 0, 0, 1, 3, 0, 0]);
+        raw.extend_from_slice(&[9, 4, 4, 0, 0, 3, 0, 0, 0]);
+        update_configuration_length(&mut raw);
+        raw
+    }
+
+    // CAP2-1: Linux programs a capture-only stream's clock whenever no other
+    // open endpoint holds it at another rate (references/linux/sound/usb/
+    // endpoint.c:1335-1355 update_clock_ref_rate, 1438-1460 init_sample_rate).
+    // The capture route transaction changes a clock only when the session
+    // owns the whole audio function (`owns_complete_audio_function`), so a
+    // standalone capture must be offered the function's other interfaces.
+    #[test]
+    fn standalone_capture_claims_the_whole_uac2_function() {
+        use super::super::clock::owns_complete_audio_function;
+        let raw = in_out_function_configuration();
+        let (controls, inputs, function) = capture_claim_sets(&raw, Speed::Full).unwrap();
+        assert_eq!(controls, vec![0]);
+        assert_eq!(inputs, vec![1]);
+        // The OUT and MIDI interfaces of the IAD; never the HID outside it.
+        assert_eq!(function, vec![2, 3]);
+        let functions = audio_functions(&raw);
+        // The claim set before CAP2-1 cannot change the clock; the full one can.
+        assert!(!owns_complete_audio_function(&functions, 1, &[0, 1]));
+        assert!(!owns_complete_audio_function(&functions, 1, &[0, 1, 2]));
+        assert!(owns_complete_audio_function(&functions, 1, &[0, 1, 2, 3]));
+        // Registration admits exactly that set.
+        let interfaces = raw_interfaces(&raw).unwrap();
+        let ids = |ids: &[u8]| ids.iter().copied().collect::<HashSet<u8>>();
+        let allowance = |claimed: &[u8]| {
+            capture_claim_allowance(&raw, &interfaces, Speed::Full, &ids(claimed)).unwrap()
+        };
+        let (allowed, has_input) = allowance(&[0, 1, 2, 3]);
+        assert!(has_input && ids(&[0, 1, 2, 3]).is_subset(&allowed));
+        let (allowed, _) = allowance(&[0, 1, 2, 3, 4]);
+        assert!(!ids(&[0, 1, 2, 3, 4]).is_subset(&allowed));
+        // Function interfaces are allowed only beside a claimed input.
+        let (allowed, has_input) = allowance(&[0, 2, 3]);
+        assert!(!has_input && !ids(&[2, 3]).is_subset(&allowed));
+        // A function with nothing else to claim, and UAC1 (no IAD), add none.
+        assert!(capture_claim_sets(&configuration(0x20), Speed::Full)
+            .unwrap()
+            .2
+            .is_empty());
+        assert!(capture_claim_sets(&configuration(0), Speed::Full)
+            .unwrap()
+            .2
             .is_empty());
     }
 

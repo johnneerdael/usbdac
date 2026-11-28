@@ -3134,6 +3134,9 @@ pub(super) fn select_capture_clock_route(
                 continue;
             }
             if !stop_complete_capture_clock_function(claimed, streaming)? {
+                // Say why, rather than "no capture source serves the exact
+                // requested rate" (CAP2-1).
+                last = CAPTURE_FUNCTION_NOT_OWNED.into();
                 continue;
             }
         }
@@ -3223,20 +3226,37 @@ pub(super) fn stop_complete_capture_clock_function(
         .map_err(|e| e.to_string())?;
     let raw = read_active_configuration_bytes(&claimed.handle, &config)
         .ok_or("cannot re-read capture function")?;
-    let functions = audio_functions(&raw);
-    let mut owners = functions.iter().filter(|(_, ids)| ids.contains(&streaming));
-    let Some((_, ids)) = owners.next() else {
-        return Ok(false);
-    };
-    if owners.next().is_some()
-        || ids
-            .iter()
-            .any(|id| !claimed.claimed_interfaces.contains(id))
-    {
+    if !owns_complete_audio_function(
+        &audio_functions(&raw),
+        streaming,
+        &claimed.claimed_interfaces,
+    ) {
         return Ok(false);
     }
     stop_owned_clock_alternates(claimed, streaming)
 }
+
+/// Whether `claimed` holds every interface of the one UAC2 audio function
+/// (IAD) that contains `streaming`, so no interface outside the session can
+/// consume a clock the session changes.
+pub(super) fn owns_complete_audio_function(
+    functions: &[(u8, Vec<u8>)],
+    streaming: u8,
+    claimed: &[u8],
+) -> bool {
+    let mut owners = functions.iter().filter(|(_, ids)| ids.contains(&streaming));
+    match (owners.next(), owners.next()) {
+        (Some((_, ids)), None) => ids.iter().all(|id| claimed.contains(id)),
+        _ => false,
+    }
+}
+
+/// Why a capture clock change is refused when the session does not own the
+/// whole audio function (CAP2-1). On Android a standalone capture session
+/// claims the function's other card interfaces too (`capture_function_preflight`),
+/// so this is reached only when one of them could not be claimed.
+pub(super) const CAPTURE_FUNCTION_NOT_OWNED: &str =
+    "capture clock change needs the whole audio function claimed: an interface sharing this clock is not owned by this session";
 pub(super) fn restore_capture_clock_route(
     claimed: &ClaimedHandle,
     saved: &CaptureClockRoute,
