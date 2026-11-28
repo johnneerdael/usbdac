@@ -605,7 +605,7 @@ pub(crate) fn open_stream(format: &StreamFormat, events: EventSink) -> Result<St
     start_stream(events, format)
 }
 
-pub(crate) fn volume_route_signature() -> Option<HardwareVolumeControl> {
+pub(crate) fn volume_route_signature() -> Option<HardwareVolumeRoute> {
     SESSION_STATE
         .lock()
         .as_ref()
@@ -708,7 +708,8 @@ pub(crate) fn capabilities() -> Result<Capabilities, Error> {
     } else {
         UacVersion::Unknown
     };
-    let control = state.hardware_volume_control.as_ref();
+    let route = state.hardware_volume_control.as_ref();
+    let control = route.map(HardwareVolumeRoute::primary);
     Ok(Capabilities {
         exclusion_snapshot_complete: model.exclusion_snapshot_complete,
         native_only_aliases: model.native_only_aliases.clone(),
@@ -742,7 +743,7 @@ pub(crate) fn capabilities() -> Result<Capabilities, Error> {
             res_db: crate::volume::raw_to_db(control.resolution_raw.max(1)),
         }),
         has_hardware_volume: control.is_some(),
-        has_mute: control.is_some_and(|control| control.mute_channel.is_some()),
+        has_mute: route.is_some_and(HardwareVolumeRoute::has_mute),
     })
 }
 

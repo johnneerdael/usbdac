@@ -431,17 +431,29 @@ pub(super) fn build_hardware_volume_control_from_feature_unit(
     }))
 }
 
-pub(super) fn discover_hardware_volume_control_for_terminal(
+/// The Feature Units on a path from the USB streaming Input Terminal
+/// `terminal_link` to an Output Terminal that is not a USB streaming terminal,
+/// in the order the walk meets them, without the units an exact-ID rule keeps
+/// out of the volume (quirk/mixer_units.rs). Descriptors only: no control
+/// transfer is sent. Every unit is listed, usable or not; whether one has a
+/// usable volume is for [`build_hardware_volume_control_from_feature_unit`].
+///
+/// ALSA builds a control for every Feature Unit reachable from every Output
+/// Terminal (references/linux/sound/usb/mixer.c:3183-3241 parse_audio_unit,
+/// 2221-2353 parse_audio_feature_unit), so a terminal that fans out to two
+/// outputs has two volumes (the KTMicro map, mixer_maps.c:396-401, names a
+/// "Speaker Playback" and a "Headphone Playback" unit). A Volume Control is
+/// addressed per unit (UAC2 §5.2.5.7.2); nothing ties a stream to one unit.
+pub(super) fn volume_unit_candidates<'a>(
     device: &UsbDevice,
-    topology: &AudioControlTopology,
+    topology: &'a AudioControlTopology,
     terminal_link: u8,
-    channels: u16,
-) -> Result<Option<HardwareVolumeControl>, String> {
+) -> Vec<&'a FeatureUnit> {
     // An OUT streaming terminal must be a USB input terminal, not capture.
     if !topology.input_terminals.iter().any(|terminal| {
         terminal.b_terminal_id == terminal_link && terminal.w_terminal_type == 0x0101
     }) {
-        return Ok(None);
+        return Vec::new();
     }
     let mut ancestors = HashSet::new();
     let mut pending: Vec<u8> = topology
@@ -459,6 +471,7 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
     }
     let mut pending = vec![terminal_link];
     let mut visited = HashSet::new();
+    let mut candidates = Vec::new();
 
     while let Some(entity_id) = pending.pop() {
         if !visited.insert(entity_id) {
@@ -469,42 +482,27 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
             .feature_units
             .iter()
             .find(|feature_unit| feature_unit.b_unit_id == entity_id)
+            .filter(|_| ancestors.contains(&entity_id))
         {
-            let rule = crate::quirk::feature_unit_rule(
+            match crate::quirk::feature_unit_rule(
                 device.vendor_id,
                 device.product_id,
                 feature_unit.b_unit_id,
-            );
-            if let Some(rule) = rule.filter(|_| ancestors.contains(&entity_id)) {
-                // mixer_maps.c rows (quirk/mixer_units.rs): no request reaches the
-                // unit; the walk goes on past it.
-                log_info!(
+            ) {
+                // mixer_maps.c rows (quirk/mixer_units.rs): no request reaches
+                // the unit; the walk goes on past it.
+                Some(rule) => log_info!(
                     "[USB] Feature unit {} of {:04x}:{:04x} skipped for volume: {rule:?} (mixer_maps.c)",
                     feature_unit.b_unit_id,
                     device.vendor_id,
                     device.product_id
-                );
-            } else if ancestors.contains(&entity_id) {
-                match build_hardware_volume_control_from_feature_unit(
-                    device,
-                    topology,
-                    feature_unit,
-                    channels,
-                ) {
-                    Ok(Some(control)) => return Ok(Some(control)),
-                    Ok(None) => (),
-                    Err(error)
-                        if settings().has(crate::Quirk::IgnoreOptionalControlErrors)
-                            && !crate::error::is_device_gone(&error) =>
-                    {
-                        log_warn!("[USB] Optional mixer unit {} unavailable: {}; startup attenuation and mandatory control failures remain strict",
-                            feature_unit.b_unit_id,error);
-                    }
-                    Err(error) => return Err(error),
-                }
+                ),
+                None => candidates.push(feature_unit),
             }
         }
 
+        // Past a usable unit too: a unit in series behind it, or on another
+        // branch, is part of the route as well.
         for (id, sources) in &topology.sources {
             if sources.contains(&entity_id) && ancestors.contains(id) {
                 pending.push(*id);
@@ -512,7 +510,39 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
         }
     }
 
-    Ok(None)
+    candidates
+}
+
+/// The volume route of `terminal_link`: every candidate unit
+/// ([`volume_unit_candidates`]) that has a usable volume control. The first is
+/// the route's primary, the unit a single-unit walk found.
+pub(super) fn discover_hardware_volume_control_for_terminal(
+    device: &UsbDevice,
+    topology: &AudioControlTopology,
+    terminal_link: u8,
+    channels: u16,
+) -> Result<Option<HardwareVolumeRoute>, String> {
+    let mut units = Vec::new();
+    for feature_unit in volume_unit_candidates(device, topology, terminal_link) {
+        match build_hardware_volume_control_from_feature_unit(
+            device,
+            topology,
+            feature_unit,
+            channels,
+        ) {
+            Ok(Some(control)) => units.push(control),
+            Ok(None) => (),
+            Err(error)
+                if settings().has(crate::Quirk::IgnoreOptionalControlErrors)
+                    && !crate::error::is_device_gone(&error) =>
+            {
+                log_warn!("[USB] Optional mixer unit {} unavailable: {}; startup attenuation and mandatory control failures remain strict",
+                    feature_unit.b_unit_id,error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(HardwareVolumeRoute::new(units))
 }
 
 pub(super) fn discover_android_usb_hardware_volume_control(
@@ -522,7 +552,7 @@ pub(super) fn discover_android_usb_hardware_volume_control(
     interface_number: u8,
     channels: u16,
     clock_interface: Option<u8>,
-) -> Result<Option<HardwareVolumeControl>, String> {
+) -> Result<Option<HardwareVolumeRoute>, String> {
     let terminal =
         terminal_link.ok_or_else(|| "no playback terminal link for USB volume".to_string())?;
     let config = descriptors
@@ -647,6 +677,93 @@ impl HardwareVolumeControl {
     }
 }
 
+impl From<HardwareVolumeControl> for HardwareVolumeRoute {
+    fn from(unit: HardwareVolumeControl) -> Self {
+        Self { units: vec![unit] }
+    }
+}
+
+impl HardwareVolumeRoute {
+    /// `None` for no units: the route has no hardware volume.
+    pub(super) fn new(units: Vec<HardwareVolumeControl>) -> Option<Self> {
+        (!units.is_empty()).then_some(Self { units })
+    }
+
+    /// The unit whose range is the control's range and whose level is reported.
+    pub(super) fn primary(&self) -> &HardwareVolumeControl {
+        &self.units[0]
+    }
+
+    pub(super) fn units(&self) -> &[HardwareVolumeControl] {
+        &self.units
+    }
+
+    /// Whether `other` drives the same units, in the same order, the same way.
+    pub(super) fn same_route(&self, other: &HardwareVolumeRoute) -> bool {
+        self.units.len() == other.units.len()
+            && self
+                .units
+                .iter()
+                .zip(&other.units)
+                .all(|(unit, other)| unit.same_route(other))
+    }
+
+    /// Every unit has a writable master mute: muting the route mutes every
+    /// branch, so a route with one unit that cannot mute has no mute.
+    pub(super) fn has_mute(&self) -> bool {
+        self.units.iter().all(|unit| unit.mute_channel.is_some())
+    }
+
+    /// The raw level of every unit, in unit order, when the primary is set to
+    /// `primary_raw`. A unit with the primary's ranges takes the same value, so
+    /// units that match move in step. A unit with other ranges takes the
+    /// primary's level in dB, rounded down on its own lattice and clamped to its
+    /// own range ([`VolumeCurve::follow_db`]).
+    pub(super) fn targets(&self, primary_raw: i16, curve: VolumeCurve) -> Vec<i16> {
+        let primary = self.primary();
+        let db = curve.db(primary_raw, &primary.ranges);
+        self.units
+            .iter()
+            .map(|unit| {
+                if unit.ranges == primary.ranges {
+                    primary_raw
+                } else {
+                    curve.follow_db(db, &unit.ranges)
+                }
+            })
+            .collect()
+    }
+}
+
+impl SameRoute for HardwareVolumeRoute {
+    fn same_route(&self, other: &Self) -> bool {
+        HardwareVolumeRoute::same_route(self, other)
+    }
+}
+
+/// The primary unit's snapshot, with the route's mute (muted only when every
+/// unit reads muted), and the level each unit reads, in unit order.
+pub(super) fn refresh_route_snapshot(
+    device: &UsbDevice,
+    route: &HardwareVolumeRoute,
+) -> Result<(HardwareVolumeSnapshot, Vec<i16>), String> {
+    let mut snapshots = route
+        .units()
+        .iter()
+        .map(|unit| refresh_android_usb_hardware_volume_snapshot(device, unit))
+        .collect::<Result<Vec<_>, _>>()?;
+    let raws = snapshots.iter().map(|snapshot| snapshot.raw).collect();
+    let mutes: Vec<_> = snapshots.iter().map(|snapshot| snapshot.muted).collect();
+    let mut primary = snapshots.swap_remove(0);
+    if mutes.len() > 1 {
+        primary.muted = match mutes.first().copied().flatten() {
+            Some(first) if mutes.iter().all(|muted| *muted == Some(first)) => Some(first),
+            _ => None,
+        };
+    }
+    Ok((primary, raws))
+}
+
 pub(super) fn volume_state_of(snapshot: &HardwareVolumeSnapshot) -> VolumeState {
     VolumeState {
         db: snapshot.db,
@@ -655,92 +772,97 @@ pub(super) fn volume_state_of(snapshot: &HardwareVolumeSnapshot) -> VolumeState 
     }
 }
 
-/// Reads the level every channel holds and writes `target_raw` to each, with
-/// best-effort rollback of the channels already written if one write fails, then
-/// verifies by reading the level back. Caller holds HARDWARE_VOLUME_MUTEX.
+/// Reads the level every channel of every unit holds and writes each unit's
+/// target (`targets`, in unit order) to its channels, with best-effort rollback
+/// of everything already written if one write fails, then verifies by reading
+/// every unit back. Caller holds HARDWARE_VOLUME_MUTEX.
 pub(super) fn apply_android_usb_hardware_volume(
     device: &UsbDevice,
-    control: &HardwareVolumeControl,
+    route: &HardwareVolumeRoute,
     generation: u64,
-    target_raw: i16,
+    targets: &[i16],
 ) -> Result<HardwareVolumeSnapshot, String> {
+    let primary = route.primary();
     dev_eprintln!(
-        "[VolFlow] min={} max={} res={} -> raw={target_raw}",
-        control.min_volume_raw,
-        control.max_volume_raw,
-        control.resolution_raw
+        "[VolFlow] min={} max={} res={} -> raw={targets:?}",
+        primary.min_volume_raw,
+        primary.max_volume_raw,
+        primary.resolution_raw
     );
     // Snapshot every channel before a grouped write, for best-effort rollback.
-    let previous = control
-        .volume_channels
+    let previous = route
+        .units()
         .iter()
-        .map(|&channel| {
-            read_feature_unit_i16_control(
-                device,
-                control.interface_number,
-                control.feature_unit_id,
-                channel,
-                control.protocol.current_request(),
-                UAC2_FEATURE_UNIT_VOLUME_CONTROL,
-            )
-        })
+        .map(|unit| read_channel_volumes(device, unit))
         .collect::<Result<Vec<_>, _>>()?;
-    for (index, &channel) in control.volume_channels.iter().enumerate() {
-        let unchanged = SESSION_STATE
-            .lock()
-            .as_ref()
-            .is_some_and(|current| current.hardware_volume_generation == generation);
-        if !unchanged {
-            return Err("USB volume route changed before write".to_string());
-        }
-        if let Err(error) = write_feature_unit_i16_control(
-            device,
-            control.interface_number,
-            control.feature_unit_id,
-            channel,
-            UAC2_FEATURE_UNIT_VOLUME_CONTROL,
-            target_raw,
-        ) {
-            for (&channel, &raw) in control.volume_channels[..=index].iter().zip(&previous) {
-                let _ = write_feature_unit_i16_control(
-                    device,
-                    control.interface_number,
-                    control.feature_unit_id,
-                    channel,
-                    UAC2_FEATURE_UNIT_VOLUME_CONTROL,
-                    raw,
-                );
+    let mut written: Vec<(&HardwareVolumeControl, u16, i16)> = Vec::new();
+    for ((unit, &target), before) in route.units().iter().zip(targets).zip(&previous) {
+        for (&channel, &raw) in unit.volume_channels.iter().zip(before) {
+            let unchanged = SESSION_STATE
+                .lock()
+                .as_ref()
+                .is_some_and(|current| current.hardware_volume_generation == generation);
+            if !unchanged {
+                return Err("USB volume route changed before write".to_string());
             }
-            return Err(error);
+            // Recorded before the write: a write that fails may still have
+            // reached the DAC.
+            written.push((unit, channel, raw));
+            if let Err(error) = write_feature_unit_i16_control(
+                device,
+                unit.interface_number,
+                unit.feature_unit_id,
+                channel,
+                UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+                target,
+            ) {
+                for &(unit, channel, raw) in &written {
+                    let _ = write_feature_unit_i16_control(
+                        device,
+                        unit.interface_number,
+                        unit.feature_unit_id,
+                        channel,
+                        UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+                        raw,
+                    );
+                }
+                return Err(error);
+            }
         }
     }
 
-    let snapshot = refresh_android_usb_hardware_volume_snapshot(device, control)?;
-    if snapshot.raw != target_raw {
-        dev_eprintln!(
-            "[VolFlow] post-SET_CUR volume mismatch: expected raw {target_raw} got {}",
-            snapshot.raw
-        );
-        return Err(format!(
-            "volume verification failed: wrote raw {target_raw}, the DAC reads {}",
-            snapshot.raw
-        ));
+    let (snapshot, raws) = refresh_route_snapshot(device, route)?;
+    for ((unit, &target), raw) in route.units().iter().zip(targets).zip(raws) {
+        if raw != target {
+            dev_eprintln!(
+                "[VolFlow] post-SET_CUR volume mismatch on unit {}: expected raw {target} got {raw}",
+                unit.feature_unit_id
+            );
+            return Err(if route.units().len() == 1 {
+                format!("volume verification failed: wrote raw {target}, the DAC reads {raw}")
+            } else {
+                format!(
+                    "volume verification failed on feature unit {}: wrote raw {target}, the DAC reads {raw}",
+                    unit.feature_unit_id
+                )
+            });
+        }
     }
     Ok(snapshot)
 }
 
 /// The route the next write or read applies to.
-fn volume_route() -> Result<(SessionState, HardwareVolumeControl), String> {
+fn volume_route() -> Result<(SessionState, HardwareVolumeRoute), String> {
     let state = SESSION_STATE
         .lock()
         .as_ref()
         .cloned()
         .ok_or_else(|| "no DAC is open".to_string())?;
-    let control = state
+    let route = state
         .hardware_volume_control
         .clone()
         .ok_or_else(|| "the DAC has no usable hardware volume control".to_string())?;
-    Ok((state, control))
+    Ok((state, route))
 }
 
 /// Whether the DAC has a usable hardware volume control right now.
@@ -753,7 +875,7 @@ pub(crate) fn has_hardware_volume() -> bool {
 
 pub(crate) fn hardware_volume_range() -> Option<PublicVolumeRange> {
     let guard = SESSION_STATE.lock();
-    let control = guard.as_ref()?.hardware_volume_control.as_ref()?;
+    let control = guard.as_ref()?.hardware_volume_control.as_ref()?.primary();
     Some(PublicVolumeRange {
         min_db: playback_volume_curve().range_db(control.min_volume_raw, &control.ranges),
         max_db: playback_volume_curve().range_db(control.max_volume_raw, &control.ranges),
@@ -773,25 +895,27 @@ pub(crate) fn cached_volume_state() -> Option<VolumeState> {
 /// Reads the live level from the DAC.
 pub(crate) fn read_volume_state() -> Result<VolumeState, String> {
     let _hold = HARDWARE_VOLUME_MUTEX.lock();
-    let (state, control) = volume_route()?;
-    let snapshot = refresh_android_usb_hardware_volume_snapshot(&state.device, &control)
+    let (state, route) = volume_route()?;
+    let (snapshot, _) = refresh_route_snapshot(&state.device, &route)
         .inspect_err(|e| set_hardware_volume_error(Some(e.clone())))?;
     let volume = volume_state_of(&snapshot);
     publish_hardware_volume_snapshot(state.hardware_volume_generation, volume)?;
     Ok(volume)
 }
 
-/// Writes a raw level. Caller holds HARDWARE_VOLUME_MUTEX.
+/// Sets the primary unit to `target_raw` and every other unit to follow it.
+/// Caller holds HARDWARE_VOLUME_MUTEX.
 fn write_volume_raw_locked(
     state: &SessionState,
-    control: &HardwareVolumeControl,
+    route: &HardwareVolumeRoute,
     target_raw: i16,
 ) -> Result<VolumeState, String> {
+    let targets = route.targets(target_raw, playback_volume_curve());
     let snapshot = apply_android_usb_hardware_volume(
         &state.device,
-        control,
+        route,
         state.hardware_volume_generation,
-        target_raw,
+        &targets,
     )
     .inspect_err(|e| {
         dev_eprintln!("[VolFlow] SET_CUR failed: {e}");
@@ -805,16 +929,16 @@ fn write_volume_raw_locked(
 
 pub(crate) fn write_volume_db(db: f64) -> Result<VolumeState, String> {
     let _hold = HARDWARE_VOLUME_MUTEX.lock();
-    let (state, control) = volume_route()?;
-    let target_raw = playback_volume_curve().target_db(db, &control.ranges);
-    write_volume_raw_locked(&state, &control, target_raw)
+    let (state, route) = volume_route()?;
+    let target_raw = playback_volume_curve().target_db(db, &route.primary().ranges);
+    write_volume_raw_locked(&state, &route, target_raw)
 }
 
 pub(crate) fn write_volume_fraction(fraction: f64) -> Result<VolumeState, String> {
     let _hold = HARDWARE_VOLUME_MUTEX.lock();
-    let (state, control) = volume_route()?;
-    let target_raw = playback_volume_curve().target_fraction(fraction, &control.ranges);
-    write_volume_raw_locked(&state, &control, target_raw)
+    let (state, route) = volume_route()?;
+    let target_raw = playback_volume_curve().target_fraction(fraction, &route.primary().ranges);
+    write_volume_raw_locked(&state, &route, target_raw)
 }
 
 /// Moves the level by `1/steps` of the 0..1 curve, and by at least one DAC
@@ -822,62 +946,62 @@ pub(crate) fn write_volume_fraction(fraction: f64) -> Result<VolumeState, String
 /// reads and returns the current level.
 pub(crate) fn step_volume(direction: i8, steps: u8) -> Result<VolumeState, String> {
     let _hold = HARDWARE_VOLUME_MUTEX.lock();
-    let (state, control) = volume_route()?;
-    let snapshot = refresh_android_usb_hardware_volume_snapshot(&state.device, &control)
+    let (state, route) = volume_route()?;
+    let (snapshot, _) = refresh_route_snapshot(&state.device, &route)
         .inspect_err(|e| set_hardware_volume_error(Some(e.clone())))?;
     if direction == 0 {
         let volume = volume_state_of(&snapshot);
         publish_hardware_volume_snapshot(state.hardware_volume_generation, volume)?;
         return Ok(volume);
     }
+    let ranges = &route.primary().ranges;
     let target_raw = if playback_volume_curve() == VolumeCurve::LinearAmplitude {
         let target = playback_volume_curve().target_fraction(
             snapshot.volume + f64::from(direction.signum()) / f64::from(steps.max(1)),
-            &control.ranges,
+            ranges,
         );
         if target == snapshot.raw {
-            crate::volume_control::adjacent_raw(snapshot.raw, direction, &control.ranges)
+            crate::volume_control::adjacent_raw(snapshot.raw, direction, ranges)
         } else {
             target
         }
     } else {
-        step_target_raw(
-            snapshot.raw,
-            snapshot.volume,
-            direction,
-            steps,
-            &control.ranges,
-        )
+        step_target_raw(snapshot.raw, snapshot.volume, direction, steps, ranges)
     };
     if target_raw == snapshot.raw {
         let volume = volume_state_of(&snapshot);
         publish_hardware_volume_snapshot(state.hardware_volume_generation, volume)?;
         return Ok(volume);
     }
-    write_volume_raw_locked(&state, &control, target_raw)
+    write_volume_raw_locked(&state, &route, target_raw)
 }
 
-/// Sets the master mute and verifies it by reading it back.
+/// Sets the master mute of every unit and verifies it by reading it back.
 pub(crate) fn write_mute(muted: bool) -> Result<VolumeState, String> {
     let _hold = HARDWARE_VOLUME_MUTEX.lock();
-    let (state, control) = volume_route()?;
-    let mute_channel = control
-        .mute_channel
-        .ok_or_else(|| "the DAC has no writable mute".to_string())?;
-    if !SESSION_STATE.lock().as_ref().is_some_and(|current| {
-        current.hardware_volume_generation == state.hardware_volume_generation
-    }) {
-        return Err("USB mute route changed before write".to_string());
+    let (state, route) = volume_route()?;
+    if !route.has_mute() {
+        return Err("the DAC has no writable mute".to_string());
     }
-    write_feature_unit_bool_control(
-        &state.device,
-        control.interface_number,
-        control.feature_unit_id,
-        mute_channel,
-        UAC2_FEATURE_UNIT_MUTE_CONTROL,
-        muted,
-    )?;
-    let snapshot = refresh_android_usb_hardware_volume_snapshot(&state.device, &control)?;
+    for unit in route.units() {
+        let mute_channel = unit
+            .mute_channel
+            .ok_or_else(|| "the DAC has no writable mute".to_string())?;
+        if !SESSION_STATE.lock().as_ref().is_some_and(|current| {
+            current.hardware_volume_generation == state.hardware_volume_generation
+        }) {
+            return Err("USB mute route changed before write".to_string());
+        }
+        write_feature_unit_bool_control(
+            &state.device,
+            unit.interface_number,
+            unit.feature_unit_id,
+            mute_channel,
+            UAC2_FEATURE_UNIT_MUTE_CONTROL,
+            muted,
+        )?;
+    }
+    let (snapshot, _) = refresh_route_snapshot(&state.device, &route)?;
     // Publish the observed state even when mute readback fails or disagrees.
     // Healthy volume must remain usable, and an unknown mute must not stay cached.
     let volume = volume_state_of(&snapshot);
@@ -890,7 +1014,7 @@ pub(crate) fn write_mute(muted: bool) -> Result<VolumeState, String> {
 
 /// Installs `control` as the route volume calls use, unless it is the route
 /// already installed (then nothing changes, in-flight writes stay valid).
-pub(super) fn install_volume_control(control: Option<HardwareVolumeControl>) {
+pub(super) fn install_volume_control(control: Option<HardwareVolumeRoute>) {
     let mut guard = SESSION_STATE.lock();
     let Some(state) = guard.as_mut() else {
         return;
@@ -949,34 +1073,37 @@ pub(super) fn refresh_stream_volume_control(
     adopt_volume_control(device, control);
 }
 
-/// Installs what discovery found as the route volume calls use, records its
-/// original level and runs the start-up step before anything can play through
-/// it, then caches the level. A control whose start-up step fails is not
-/// offered. Caller holds HARDWARE_VOLUME_MUTEX.
-pub(super) fn adopt_volume_control(device: &UsbDevice, control: Option<HardwareVolumeControl>) {
-    install_volume_control(control.clone());
-    let Some(control) = control else {
+/// Installs what discovery found as the route volume calls use, records the
+/// original level of every unit and runs the start-up step on every unit before
+/// anything can play through it, then caches the level. A route whose start-up
+/// step fails on any unit is not offered: the branch behind that unit would
+/// play at whatever the DAC had. Caller holds HARDWARE_VOLUME_MUTEX.
+pub(super) fn adopt_volume_control(device: &UsbDevice, route: Option<HardwareVolumeRoute>) {
+    install_volume_control(route.clone());
+    let Some(route) = route else {
         log_info!("[USB] No hardware volume control discovered");
         return;
     };
-    // Before any write of this library's own.
-    note_original_hardware_volume(device, &control);
-    log_info!(
-        "[USB] Hardware volume control found: feature_unit={}, interface={}, min={}, max={}, res={}, protocol={:?}, channels={:?}, mute_channel={:?}",
-        control.feature_unit_id,
-        control.interface_number,
-        control.min_volume_raw,
-        control.max_volume_raw,
-        control.resolution_raw,
-        control.protocol,
-        control.volume_channels,
-        control.mute_channel
-    );
+    for control in route.units() {
+        // Before any write of this library's own.
+        note_original_hardware_volume(device, control);
+        log_info!(
+            "[USB] Hardware volume control found: feature_unit={}, interface={}, min={}, max={}, res={}, protocol={:?}, channels={:?}, mute_channel={:?}",
+            control.feature_unit_id,
+            control.interface_number,
+            control.min_volume_raw,
+            control.max_volume_raw,
+            control.resolution_raw,
+            control.protocol,
+            control.volume_channels,
+            control.mute_channel
+        );
+    }
     // The start-up step, once per route and session, before anything can be
     // played through it. A route that comes back (the stream's terminal is the
     // one found at open) keeps the level the host has set since.
-    if startup_volume_pending(&control) {
-        match run_startup_volume(device, &control) {
+    if startup_volume_pending(&route) {
+        match run_startup_volume(device, &route) {
             Ok(status) => {
                 log_info!(
                     "[USB] Start-up volume: original {:?} dB, now {:?} dB, limit {:.2} dB{}",
@@ -1008,8 +1135,8 @@ pub(super) fn adopt_volume_control(device: &UsbDevice, control: Option<HardwareV
         .as_ref()
         .map(|state| state.hardware_volume_generation)
         .unwrap_or_default();
-    match refresh_android_usb_hardware_volume_snapshot(device, &control) {
-        Ok(snapshot) => {
+    match refresh_route_snapshot(device, &route) {
+        Ok((snapshot, _)) => {
             let volume = volume_state_of(&snapshot);
             log_info!(
                 "[USB] Hardware volume initial: {:.2} dB (raw {}), muted={:?}",
@@ -1022,8 +1149,8 @@ pub(super) fn adopt_volume_control(device: &UsbDevice, control: Option<HardwareV
         Err(error) => {
             log_error!(
                 "[USB] Failed to read the hardware volume of feature unit {} on interface {}: {}",
-                control.feature_unit_id,
-                control.interface_number,
+                route.primary().feature_unit_id,
+                route.primary().interface_number,
                 error
             );
             install_volume_control(None);
@@ -1132,13 +1259,14 @@ pub(crate) fn set_original_volume_action(action: u32) -> bool {
     true
 }
 
-/// The recorded original level in dB, if every channel of the current control
-/// had the same one.
+/// The recorded original level in dB of the route's primary unit, if every
+/// channel of it had the same one. Hand-back restores every unit's own record.
 pub(crate) fn original_volume_db() -> Option<f64> {
     let (device, control) = {
         let guard = SESSION_STATE.lock();
         let state = guard.as_ref()?;
-        (state.device.clone(), state.hardware_volume_control.clone()?)
+        let route = state.hardware_volume_control.as_ref()?;
+        (state.device.clone(), route.primary().clone())
     };
     ORIGINAL_HARDWARE_VOLUME
         .lock()
@@ -1240,7 +1368,7 @@ pub(super) fn restore_original_hardware_volume(
 /// What the start-up step left behind for one route.
 #[derive(Debug, Clone)]
 pub(super) struct StartupVolumeStatus {
-    pub(super) route: HardwareVolumeControl,
+    pub(super) route: HardwareVolumeRoute,
     pub(super) report: StartupVolumeReport,
     /// This open wrote to the DAC (an earlier attenuation that a `Keep` hand-back
     /// left in place is not this open's change).
@@ -1248,7 +1376,7 @@ pub(super) struct StartupVolumeStatus {
 }
 
 /// Whether the start-up step has yet to run for `control` in this session.
-pub(super) fn startup_volume_pending(control: &HardwareVolumeControl) -> bool {
+pub(super) fn startup_volume_pending(control: &HardwareVolumeRoute) -> bool {
     SESSION_STATE.lock().as_ref().is_some_and(|state| {
         !state
             .startup_volume
@@ -1263,14 +1391,52 @@ fn set_startup_volume(status: StartupVolumeStatus) {
     }
 }
 
-/// Runs the configured start-up step on `control`: reads every channel, lowers
-/// what is louder than the ceiling and verifies the result by reading it back.
-/// The originals must be recorded first (they are the report's `original_db` and
-/// what hand-back restores). Caller holds HARDWARE_VOLUME_MUTEX.
+/// Runs the configured start-up step on every unit of `route`: reads every
+/// channel, lowers what is louder than the ceiling and verifies the result by
+/// reading it back. Any unit that fails fails the route. The originals must be
+/// recorded first (they are the report's `original_db` and what hand-back
+/// restores). Caller holds HARDWARE_VOLUME_MUTEX.
+///
+/// The report is the primary unit's (its channels are the ones the control
+/// shows), except that `clamped_to_minimum` is set when any unit was clamped
+/// (that branch is above the ceiling) and `limit_db` is the quietest original
+/// channel of any unit.
 pub(super) fn run_startup_volume(
     device: &UsbDevice,
-    control: &HardwareVolumeControl,
+    route: &HardwareVolumeRoute,
 ) -> Result<StartupVolumeStatus, String> {
+    let multi = route.units().len() > 1;
+    let mut combined: Option<(StartupVolumeReport, bool)> = None;
+    for control in route.units() {
+        let (report, lowered) = run_unit_startup_volume(device, control).map_err(|error| {
+            if multi {
+                format!("feature unit {}: {error}", control.feature_unit_id)
+            } else {
+                error
+            }
+        })?;
+        combined = Some(match combined {
+            None => (report, lowered),
+            Some((mut primary, any_lowered)) => {
+                primary.clamped_to_minimum |= report.clamped_to_minimum;
+                primary.limit_db = primary.limit_db.min(report.limit_db);
+                (primary, any_lowered || lowered)
+            }
+        });
+    }
+    let (report, lowered) = combined.ok_or_else(|| "the route has no units".to_string())?;
+    Ok(StartupVolumeStatus {
+        route: route.clone(),
+        report,
+        lowered,
+    })
+}
+
+/// The start-up step on one unit. Caller holds HARDWARE_VOLUME_MUTEX.
+fn run_unit_startup_volume(
+    device: &UsbDevice,
+    control: &HardwareVolumeControl,
+) -> Result<(StartupVolumeReport, bool), String> {
     let startup = settings().config.startup_volume;
     let current = read_channel_volumes(device, control)?;
     let originals = ORIGINAL_HARDWARE_VOLUME
@@ -1296,11 +1462,6 @@ pub(super) fn run_startup_volume(
         },
         || read_channel_volumes(device, control),
     )
-    .map(|(report, lowered)| StartupVolumeStatus {
-        route: control.clone(),
-        report,
-        lowered,
-    })
 }
 
 /// The start-up step against any DAC that can write and read a channel. Returns

@@ -94,7 +94,7 @@ pub(super) struct SessionState {
     /// feedback endpoint (`DacConfig::allow_unsynchronized_async`): host-paced
     /// at the nominal rate, never bit-perfect.
     pub(super) unsynchronized_async: bool,
-    pub(super) hardware_volume_control: Option<HardwareVolumeControl>,
+    pub(super) hardware_volume_control: Option<HardwareVolumeRoute>,
     pub(super) hardware_volume_generation: u64,
     pub(super) hardware_volume_error: Option<String>,
     /// The last level read from or written to the DAC.
@@ -155,6 +155,21 @@ pub(super) struct ClockApplyOutcome {
     pub(super) message: Option<String>,
 }
 
+/// The Feature Units one playback route drives together: every unit with a
+/// usable volume on a path from the stream's USB Input Terminal to a non-USB
+/// Output Terminal (VOL-2 of the 2026-11-28 grounding review). The start-up
+/// step, the original-level record, hand-back, writes and mute cover all of
+/// them; the route counts as controlled only if all of them were made safe.
+///
+/// Never empty. The first unit is the primary: its range is the control's range
+/// and its level is the level the volume state reports. The others follow it in
+/// dB (see `HardwareVolumeRoute::targets`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HardwareVolumeRoute {
+    pub(super) units: Vec<HardwareVolumeControl>,
+}
+
+/// One Feature Unit of a [`HardwareVolumeRoute`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HardwareVolumeControl {
     pub(super) interface_number: u8,

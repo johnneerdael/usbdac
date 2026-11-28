@@ -298,7 +298,7 @@ pub(super) fn state(stream_active: bool, control: Option<HardwareVolumeControl>)
         fraction: normalize_volume(START_RAW, &control.ranges),
         muted: Some(false),
     });
-    state.hardware_volume_control = control;
+    state.hardware_volume_control = control.map(Into::into);
     state.hardware_volume_generation = HARDWARE_VOLUME_GENERATION.fetch_add(1, Ordering::Relaxed);
     state
 }

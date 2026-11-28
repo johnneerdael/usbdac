@@ -872,8 +872,9 @@ means volume must be the DAC's hardware control, not software gain.
 
 ## 8. Volume
 
-`dac.volume()` returns a `VolumeControl` when the DAC's Feature Unit has a
-writable volume (UAC 1.0, 2.0 or 3.0, master control or all channels). It works with
+`dac.volume()` returns a `VolumeControl` when the stream's route has a Feature
+Unit with a writable volume (UAC 1.0, 2.0 or 3.0, master control or all
+channels). It works with
 or without a stream, as long as the `Dac` is open: closing a stream, or a stream
 that failed, leaves the control, its ranges and the cached level and mute in
 place, and a write that is in flight is not failed by the stream stopping. The
@@ -881,6 +882,20 @@ route changes only when a later stream plays through another Feature Unit (the
 cached level is then read again) or when the `Dac` closes. The control is found through
 the first PCM playback terminal at open and looked up again if a stream plays
 through another terminal.
+
+The route is every Feature Unit with a usable volume on any path from the
+stream's USB Input Terminal to an output that is not a USB streaming terminal,
+as Linux builds a control for each of them (`mixer.c` `parse_audio_unit`). A
+terminal that feeds a headphone and a speaker output through a unit each has a
+route of two units. The first unit the topology walk meets is the primary: its
+range is `range()` and its level is what `get()` reports. Writes drive every
+unit: a unit with the primary's ranges takes the same raw value; a unit with
+other ranges takes the primary's level in dB, rounded down to its own step and
+clamped to its own range, so it is never louder than the level reported. Units
+in series on one path are each driven too, so the output there is quieter than
+the reported level (their dB add up). `set_mute` needs a writable master mute on
+every unit, and `muted` reads true only when every unit is muted. A one-unit
+route behaves exactly as before.
 
 ```rust
 volume.range() -> Result<VolumeRange>             // { min_db, max_db, res_db }
@@ -924,8 +939,9 @@ therefore protects the first audio. With the default
 `StartupVolume::Attenuate { max_db: -40.0 }`, once the hardware volume control
 is found:
 
-1. each controlled channel's level is read and recorded first, as the original
-   (what `hand_back` and a `RestoreOriginal` close restore);
+1. each controlled channel's level, on every unit of the route, is read and
+   recorded first, as the original (what `hand_back` and a `RestoreOriginal`
+   close restore);
 2. each channel is lowered to `min(its level, max_db)` and every channel is read
    back and compared with what was meant, all before `open` returns and so
    before any stream can be opened;
@@ -943,18 +959,19 @@ host sets afterwards is never pulled back, a stream that opens later does not
 repeat it, and a stream that plays through another Feature Unit gets the same
 protection for that unit, with its own recorded original.
 
-If a write or the read-back fails, the attenuation is not verified: the control
-is treated as **unusable**. `dac.volume()` is `None`,
+If a write or the read-back fails, on any unit of the route, the attenuation is
+not verified: the control is treated as **unusable** (the branch behind that
+unit would play at whatever level the DAC had). `dac.volume()` is `None`,
 `Capabilities::has_hardware_volume` is false, the failure is logged, and what the
 library may have changed stays on record for hand-back.
 
 ```rust
 StartupVolumeReport {
-    original_db: Vec<f64>,   // per channel, before the library touched it
-    applied_db: Vec<f64>,    // per channel, now
-    limit_db: f64,           // the quietest original channel
+    original_db: Vec<f64>,   // per channel of the primary unit, before the library touched it
+    applied_db: Vec<f64>,    // per channel of the primary unit, now
+    limit_db: f64,           // the quietest original channel of any unit
     attenuated: bool,        // applied is below original on some channel
-    clamped_to_minimum: bool,
+    clamped_to_minimum: bool, // on any unit
     max_db: Option<f64>,     // the ceiling asked for; None for Keep
 }
 ```

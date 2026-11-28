@@ -1306,6 +1306,17 @@ impl VolumeCurve {
             Self::LinearAmplitude => self.floor_db(db, ranges).unwrap_or(min),
         }
     }
+    /// The level a unit of a multi-unit route takes when the route's primary
+    /// unit is at `db`: the highest step of its own lattice at or below `db`,
+    /// clamped to its range (its minimum below it). Rounding down keeps such a
+    /// unit from ever being louder than the level the control reports.
+    pub(crate) fn follow_db(self, db: f64, ranges: &[RawRange]) -> i16 {
+        let min = volume_bounds(ranges).0;
+        if db == f64::NEG_INFINITY {
+            return min;
+        }
+        self.floor_db(db, ranges).unwrap_or(min)
+    }
     pub(crate) fn target_fraction(self, fraction: f64, ranges: &[RawRange]) -> i16 {
         match self {
             Self::Decibels { .. } => quantize_volume(fraction, ranges),
@@ -1320,6 +1331,32 @@ impl VolumeCurve {
 #[cfg(test)]
 mod curve_tests {
     use super::*;
+
+    #[test]
+    fn a_following_unit_rounds_down_and_stays_in_its_range() {
+        let coarse = [RawRange {
+            min: -60 * 256,
+            max: -6 * 256,
+            resolution: 3 * 256,
+        }];
+        let db = VolumeCurve::Decibels {
+            minimum_is_mute: false,
+        };
+        // -60, -57, ... -9, -6.
+        assert_eq!(db.follow_db(-20.0, &coarse), -21 * 256);
+        assert_eq!(db.follow_db(-21.0, &coarse), -21 * 256);
+        assert_eq!(
+            db.follow_db(0.0, &coarse),
+            -6 * 256,
+            "capped at its maximum"
+        );
+        assert_eq!(
+            db.follow_db(-70.0, &coarse),
+            -60 * 256,
+            "its minimum below it"
+        );
+        assert_eq!(db.follow_db(f64::NEG_INFINITY, &coarse), -60 * 256);
+    }
     #[test]
     fn linear_amplitude_never_treats_raw_units_as_decibels_or_raises_safety_ceiling() {
         let ranges = [RawRange {

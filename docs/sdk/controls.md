@@ -208,19 +208,21 @@ For a DAC whose Clock Selector has the second of two inputs active, that prints 
 
 | Control | Type | Effect | Bit-perfect impact |
 |---|---|---|---|
-| `range` | `VolumeRange` | The DAC's minimum, maximum and resolution in dB | None |
+| `range` | `VolumeRange` | The DAC's minimum, maximum and resolution in dB (of the primary unit when the route has several, see below) | None |
 | `state` | `StateFlow<VolumeState>` | Level in dB, position on the 0..1 curve, mute (`null` when the DAC has no readable mute). Follows this library's writes and `refresh()`; a physical knob is noticed only by `refresh()`. A level of `Double.NEGATIVE_INFINITY` is silence (see below) | None |
 | `setDb(db)` | `Double` | Clamped to the range and snapped to the nearest step the DAC supports (a tie goes to the quieter step). Returns at once | None: the DAC scales the audio, the stream stays bit-perfect |
 | `setFraction(f)` | `Double` (0..1) | Position on the curve. 0 is the DAC's minimum; above 0 the curve spans the larger of the minimum and -80 dB to the maximum, linearly in dB, so a DAC whose minimum is -127 dB does not waste most of a slider on inaudible levels. Returns at once | None |
 | `step(direction, steps)` | `Int, Int = 16` | Moves by 1/`steps` of the curve and by at least one DAC step; at either end the level stays. `steps` of 0 or less means 16. Returns at once | None |
 | `setMute(muted)` | `Boolean` | Mutes or unmutes. Needs `hasMute`; otherwise the write fails and is reported | None |
-| `hasMute` | `Boolean` | The DAC has a writable mute | None |
+| `hasMute` | `Boolean` | The DAC has a writable mute (on every unit of the route) | None |
 | `refresh()` | `VolumeState` | Reads the level from the DAC (blocking) and updates `state` | None |
 | `startup` | `StartupVolumeReport` | What the library did to the level when the session opened: `originalDb` and `appliedDb` per channel, `limitDb`, `attenuated`, `clampedToMinimum`, `maxDb`. See [start-up volume protection](#start-up-volume-protection) | None |
-| `originalDb` | `Double?` | The level the DAC had before the library first changed it, if every channel agreed | None |
+| `originalDb` | `Double?` | The level the DAC had before the library first changed it, if every channel of the primary unit agreed | None |
 | `handBack()` | `Boolean` | Writes the original level back (blocking) and forgets it. Pending writes are dropped first | None |
 
 A Feature Unit volume CUR of 0x8000 is the UAC silence code ([UAC1 §5.2.2.4.3.2](references.md#ref-uac1), [UAC2 §5.2.5.7.2](references.md#ref-uac2)): `state.db` reads it as negative infinity, with `fraction` 0, and a read-back accepts it even though it lies below the DAC's minimum. Format a level before showing it: `"%.1f dB"` prints `-Infinity dB`. The range stays numeric: the specifications forbid a MIN of 0x8000, and a DAC that reports one anyway gets a `range.minDb` of -128 dB.
+
+**A route with several Feature Units.** The volume covers every Feature Unit with a usable volume on a path from the stream's USB input to an output that is not a USB streaming terminal: a DAC whose USB input feeds a headphone and a speaker output through a unit each has two. The first unit the descriptor walk meets is the primary, whose range is `range` and whose level is `state`. A write drives every unit: one with the primary's ranges takes the same value, one with other ranges takes the primary's level in dB rounded down to its own step and clamped to its range, so no branch is louder than `state` says. Units in series on one path are each driven, so the output there is quieter than `state` (their levels add). `muted` is `true` only when every unit is muted. A route with one unit works exactly as before.
 
 The setters queue their writes on a library thread, one at a time. A burst of absolute values (`setDb`, `setFraction`) collapses to the last one, which is always applied; identical `step` calls merge into a count (at most 32 wait); a mute request replaces a pending one. A write that fails is reported as `DacEvent.VolumeWriteFailed` on `session.events`, because the call that asked has already returned. Writes are verified by reading the level back.
 
@@ -231,7 +233,7 @@ A DAC keeps the level it had, and many come up at full scale, so the first audio
 - A channel is **never raised**. One that is already quieter, or at the DAC's silent value, is left alone.
 - `maxDb` is rounded **down** to a step the DAC supports. If the DAC's minimum is above `maxDb` the channels go to the minimum and `clampedToMinimum` says so.
 - Channels that come out at different levels (one was already below the ceiling) are brought to the quietest, because the control reads and writes one level. Each channel's own original is still what hand-back restores.
-- If a write or the read-back fails, the attenuation is not verified and the control is treated as **unusable**: `session.volume` is `null`, `capabilities.hasHardwareVolume` is false, and `openStream` fails as described below.
+- Every unit of the route is lowered and verified, with its own original recorded first. If a write or the read-back fails on any of them, the attenuation is not verified and the control is treated as **unusable**: `session.volume` is `null`, `capabilities.hasHardwareVolume` is false, and `openStream` fails as described below.
 - `StartupVolume.Keep` leaves the level alone (the original is still recorded for hand-back).
 - The level the DAC had is recorded **first**, so [hand-back](#hand-back) with `RESTORE_ORIGINAL` restores the true original, not the attenuated level. If the DAC is opened again in the same process after a session that kept the level, the record is the first one, and `startup.originalDb` still names it.
 - The step runs once per `UsbDac.open`. A level the app sets afterwards is never pulled back, and a stream that opens later does not repeat it.

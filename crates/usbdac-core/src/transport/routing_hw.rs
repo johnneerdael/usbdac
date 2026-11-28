@@ -4007,7 +4007,7 @@ mod tests {
             (false, true, false),
             (false, true, true),
         ] {
-            install_volume_control(Some(fake_dac::control()));
+            install_volume_control(Some(fake_dac::control().into()));
             {
                 let mut guard = SESSION_STATE.lock();
                 let state = guard.as_mut().unwrap();
@@ -4257,7 +4257,7 @@ mod tests {
         let owner = context::SessionContext::unregistered();
         let _scope = owner.enter();
         let _session = session::TestSession::install();
-        install_volume_control(Some(fake_dac::control()));
+        install_volume_control(Some(fake_dac::control().into()));
         {
             let guard = SESSION_STATE.lock();
             let state = guard.as_ref().unwrap();

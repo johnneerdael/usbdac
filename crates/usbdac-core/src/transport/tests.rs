@@ -2608,7 +2608,7 @@ mod hardware_volume_without_a_stream_tests {
 
         // Discovery at the next stream start finds the same Feature Unit: the
         // route is the same route, so a write that is in flight stays valid.
-        install_volume_control(Some(control()));
+        install_volume_control(Some(control().into()));
         assert_eq!(dac.generation(), generation);
         assert_eq!(cached_volume_state(), level);
         assert!(has_hardware_volume());
@@ -2616,7 +2616,7 @@ mod hardware_volume_without_a_stream_tests {
         // A stream on another terminal finds another unit: a new route, read again.
         let mut other = control();
         other.feature_unit_id += 1;
-        install_volume_control(Some(other));
+        install_volume_control(Some(other.into()));
         assert_ne!(dac.generation(), generation);
         assert_eq!(cached_volume_state(), None, "read again, not carried over");
         assert!(has_hardware_volume());
@@ -2705,7 +2705,7 @@ mod startup_volume_tests {
     fn open_with(dac: &Registered, config: DacConfig, control: HardwareVolumeControl) {
         dac.configure(config);
         let _hold = HARDWARE_VOLUME_MUTEX.lock();
-        adopt_volume_control(&device(), Some(control));
+        adopt_volume_control(&device(), Some(control.into()));
     }
 
     fn report() -> crate::volume::StartupVolumeReport {
@@ -3014,7 +3014,7 @@ mod startup_volume_tests {
         // step has run for it, so the host's -20 dB is not pulled back to -40.
         {
             let _hold = HARDWARE_VOLUME_MUTEX.lock();
-            adopt_volume_control(&device(), Some(control()));
+            adopt_volume_control(&device(), Some(control().into()));
         }
         assert_eq!(dac.raw(), vec![db(-20), db(-20)]);
         assert_eq!(dac.dac.lock().unwrap().volume_writes.len(), writes);
@@ -3028,11 +3028,11 @@ mod startup_volume_tests {
         let dac = Registered::new(false, false);
         dac.set_levels(db(0), db(0));
         open_with(&dac, attenuate(-40.0), control());
-        assert!(!startup_volume_pending(&control()));
+        assert!(!startup_volume_pending(&control().into()));
         let mut other = control();
         other.feature_unit_id += 1;
         assert!(
-            startup_volume_pending(&other),
+            startup_volume_pending(&other.into()),
             "its level was never lowered"
         );
     }
@@ -3860,5 +3860,263 @@ mod volume_unit_rule_tests {
         );
         discover_and_adopt(&dac, &device_with_id(0x27ac, 0x1000), &only_fu_10, 2);
         assert_untouched(&dac, 10);
+    }
+}
+
+/// VOL-2: every Feature Unit with a usable volume on a path from the stream's
+/// USB Input Terminal to a non-USB Output Terminal is part of the route. The
+/// start-up step, the original record, hand-back and the volume control cover
+/// them all, and a route one of whose units cannot be made safe is refused.
+#[cfg(test)]
+mod volume_unit_set_tests {
+    use super::fake_dac::{Registered, UNIT};
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    const DB: i16 = 256;
+    const SECOND: u8 = 6;
+
+    /// IT -> FU 5 -> OT headphones, IT -> FU 6 -> OT speaker (the shape of the
+    /// KTMicro map, mixer_maps.c:396-401).
+    fn fan_out() -> AudioControlTopology {
+        topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (UNIT, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (SECOND, USB_IT, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(10, UNIT, 0x0302), (11, SECOND, 0x0301)],
+        )
+    }
+
+    fn open(dac: &Registered, topology: &AudioControlTopology) {
+        discover_and_adopt(dac, &fake_dac::device(), topology, 2);
+    }
+
+    fn levels(dac: &Registered) -> (i16, i16) {
+        let fake = dac.dac.lock().unwrap();
+        (fake.volume[0], fake.units[&SECOND].volume[0])
+    }
+
+    #[test]
+    fn a_fan_out_attenuates_both_units_before_any_stream() {
+        let dac = registered(&[SECOND], 0);
+        open(&dac, &fan_out());
+        assert_eq!(levels(&dac), (-40 * DB, -40 * DB));
+        assert!(has_hardware_volume());
+        let report = startup_report().unwrap();
+        assert!(report.attenuated);
+        assert_eq!(report.applied_db, vec![-40.0]);
+    }
+
+    #[test]
+    fn both_originals_are_recorded_and_handed_back() {
+        let dac = registered(&[SECOND], 0);
+        dac.dac
+            .lock()
+            .unwrap()
+            .units
+            .get_mut(&SECOND)
+            .unwrap()
+            .volume = [-6 * DB; 3];
+        open(&dac, &fan_out());
+        assert_eq!(levels(&dac), (-40 * DB, -40 * DB));
+        assert_eq!(hand_back_original_volume(), Ok(true));
+        assert_eq!(
+            levels(&dac),
+            (0, -6 * DB),
+            "each unit gets its own original"
+        );
+    }
+
+    #[test]
+    fn the_volume_control_drives_both_units_in_step() {
+        let dac = registered(&[SECOND], 0);
+        open(&dac, &fan_out());
+        let state = write_volume_db(-20.0).unwrap();
+        assert_eq!(state.db, -20.0);
+        assert_eq!(levels(&dac), (-20 * DB, -20 * DB));
+        write_volume_fraction(1.0).unwrap();
+        assert_eq!(levels(&dac), (0, 0));
+        step_volume(-1, 16).unwrap();
+        let (first, second) = levels(&dac);
+        assert!(first < 0 && first == second, "{first} {second}");
+        assert_eq!(write_mute(true).unwrap().muted, Some(true));
+        let fake = dac.dac.lock().unwrap();
+        assert!(fake.muted && fake.units[&SECOND].muted, "both are muted");
+    }
+
+    #[test]
+    fn units_with_different_ranges_follow_in_db_rounded_down_on_their_own_lattice() {
+        let dac = registered(&[SECOND], 0);
+        dac.dac.lock().unwrap().range = Some(RawRange {
+            min: -60 * DB,
+            max: 0,
+            resolution: 3 * DB,
+        });
+        open(&dac, &fan_out());
+        // The primary is the unit the walk meets first, FU 6 here (the one a
+        // single-unit walk returned); FU 5 follows it.
+        let route = crate::transport::api::volume_route_signature().unwrap();
+        assert_eq!(route.primary().feature_unit_id, SECOND);
+        // -40 dB on -60, -57, ... -42, -39: the step below.
+        assert_eq!(levels(&dac), (-42 * DB, -40 * DB));
+        assert_eq!(write_volume_db(-20.0).unwrap().db, -20.0);
+        assert_eq!(levels(&dac), (-21 * DB, -20 * DB));
+        // Below FU 5's range: it stays at its minimum.
+        write_volume_db(-70.0).unwrap();
+        assert_eq!(levels(&dac), (-60 * DB, -70 * DB));
+        // Each unit is read back against its own target.
+        assert_eq!(read_volume_state().unwrap().db, -70.0);
+    }
+
+    #[test]
+    fn a_route_with_a_unit_that_cannot_be_attenuated_is_not_controlled() {
+        // The unit the walk finds first, then the other one.
+        for stuck in [SECOND, UNIT] {
+            a_route_with_a_stuck_unit_is_not_controlled(stuck);
+        }
+    }
+
+    fn a_route_with_a_stuck_unit_is_not_controlled(stuck: u8) {
+        let dac = registered(&[SECOND], 0);
+        {
+            let mut fake = dac.dac.lock().unwrap();
+            match fake.units.get_mut(&stuck) {
+                Some(unit) => unit.ignore_volume_writes = true,
+                None => fake.ignore_volume_writes = true,
+            }
+        }
+        open(&dac, &fan_out());
+        assert!(
+            !has_hardware_volume(),
+            "the speaker branch would play at 0 dB"
+        );
+        assert_eq!(
+            ensure_volume_if_required(true),
+            Err(crate::Error::VolumeUnavailable)
+        );
+        let reason = SESSION_STATE
+            .lock()
+            .as_ref()
+            .and_then(|state| state.hardware_volume_error.clone())
+            .unwrap();
+        assert!(
+            reason.contains("start-up volume protection failed"),
+            "{reason}"
+        );
+    }
+
+    /// The control transfers of a one-unit route: open, set in dB, step, mute,
+    /// read, hand back. Recorded on the code before the unit set (07a54c1); a
+    /// single-unit route must send exactly these.
+    #[test]
+    fn a_single_unit_route_sends_the_same_transfers_as_before() {
+        const IN: u8 = 0xa1;
+        const OUT: u8 = 0x21;
+        const VOL: u16 = 0x0200;
+        const MUTE: u16 = 0x0100;
+        let single = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(10, UNIT, 0x0302)],
+        );
+        let dac = registered(&[], 0);
+        open(&dac, &single);
+        write_volume_db(-20.0).unwrap();
+        step_volume(1, 16).unwrap();
+        write_mute(true).unwrap();
+        read_volume_state().unwrap();
+        hand_back_original_volume().unwrap();
+        let fake = dac.dac.lock().unwrap();
+        let transcript: Vec<_> = fake
+            .requests
+            .iter()
+            .map(|r| (r.request_type, r.request, r.unit, r.selector, r.channel))
+            .collect();
+        let (get, set, range) = (1, 1, 2);
+        #[rustfmt::skip]
+        let before = vec![
+            // Discovery: RANGE count, RANGE.
+            (IN, range, UNIT, VOL, 0), (IN, range, UNIT, VOL, 0),
+            // Original record, start-up read, write, read-back.
+            (IN, get, UNIT, VOL, 0), (IN, get, UNIT, VOL, 0), (OUT, set, UNIT, VOL, 0),
+            (IN, get, UNIT, VOL, 0),
+            // Initial snapshot.
+            (IN, get, UNIT, VOL, 0), (IN, get, UNIT, MUTE, 0),
+            // set_db: rollback snapshot, write, verify.
+            (IN, get, UNIT, VOL, 0), (OUT, set, UNIT, VOL, 0), (IN, get, UNIT, VOL, 0),
+            (IN, get, UNIT, MUTE, 0),
+            // step: snapshot, rollback snapshot, write, verify.
+            (IN, get, UNIT, VOL, 0), (IN, get, UNIT, MUTE, 0), (IN, get, UNIT, VOL, 0),
+            (OUT, set, UNIT, VOL, 0), (IN, get, UNIT, VOL, 0), (IN, get, UNIT, MUTE, 0),
+            // mute, read-back.
+            (OUT, set, UNIT, MUTE, 0), (IN, get, UNIT, VOL, 0), (IN, get, UNIT, MUTE, 0),
+            // read.
+            (IN, get, UNIT, VOL, 0), (IN, get, UNIT, MUTE, 0),
+            // hand-back: read, write, read-back.
+            (IN, get, UNIT, VOL, 0), (OUT, set, UNIT, VOL, 0), (IN, get, UNIT, VOL, 0),
+        ];
+        assert_eq!(transcript, before);
+        assert_eq!(
+            fake.volume_writes,
+            vec![(0, -40 * DB), (0, -20 * DB), (0, -15 * DB), (0, 0)]
+        );
+        assert_eq!(fake.mute_writes, vec![true]);
+    }
+
+    #[test]
+    fn a_route_has_a_mute_only_if_every_unit_can_mute() {
+        let mixed = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (UNIT, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (SECOND, USB_IT, &[0b1100]),
+            ],
+            &[(10, UNIT, 0x0302), (11, SECOND, 0x0301)],
+        );
+        let dac = registered(&[SECOND], 0);
+        open(&dac, &mixed);
+        assert!(has_hardware_volume());
+        assert!(
+            write_mute(true).is_err(),
+            "the speaker branch cannot be muted"
+        );
+        let fake = dac.dac.lock().unwrap();
+        assert!(fake.mute_writes.is_empty() && !fake.units[&SECOND].muted);
+        drop(fake);
+        assert_eq!(cached_volume_state().unwrap().muted, None);
+    }
+
+    #[test]
+    fn units_in_series_on_one_path_are_all_attenuated() {
+        let series = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (UNIT, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (SECOND, UNIT, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(10, SECOND, 0x0302)],
+        );
+        let dac = registered(&[SECOND], 0);
+        open(&dac, &series);
+        assert_eq!(levels(&dac), (-40 * DB, -40 * DB));
+    }
+
+    #[test]
+    fn a_unit_only_on_a_path_to_a_usb_terminal_is_not_part_of_the_route() {
+        // FU 6 feeds a USB streaming OT (a loop-back to the host), not an output.
+        let to_host = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (UNIT, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (SECOND, USB_IT, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(10, UNIT, 0x0302), (11, SECOND, 0x0101)],
+        );
+        let dac = registered(&[SECOND], 0);
+        open(&dac, &to_host);
+        assert_eq!(levels(&dac), (-40 * DB, 0));
+        assert!(dac.dac.lock().unwrap().requests_to(SECOND).is_empty());
     }
 }
