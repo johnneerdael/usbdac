@@ -17,6 +17,8 @@ All 30 Critical, High and Medium findings are fixed: 1 Critical, 8 High and 21 M
 
 The fmt, clippy and test rows were run in a clean worktree of `4258a7b`, because the main working tree held another session's uncommitted edits.
 
+At `bbe1c65` (the USB/IP grounding modes and the FMT-1 cancel-order fix `a9ed290`, below), again in a clean worktree: `cargo fmt --all -- --check` clean, `cargo +1.91.1 clippy --workspace --all-targets --locked -- -D warnings` clean, `cargo test --workspace --locked` 1401 passed, 0 failed.
+
 ## On-device and kernel-level validation
 
 **iBasso DC04 Ultra (`0661:0883`, bcdDevice `0x0001`, high speed), macOS 27.2.1 arm64, 28 Nov 2026.**
@@ -43,7 +45,7 @@ What the run exercises from this branch:
 
 The fallback difference is not caused by this branch. Between 0.1.11 and 0.1.20, main changed the converted-fallback plan itself: the DoP and DSD sources now target native DSD and channel expansion instead of PCM. Only 24 of the 200 fallback request pairs are the same in both runs, and all 24 pass in both.
 
-This device does not exercise ISO-1's 3-byte full-speed case, CLK-1, VOL-1, the multi-unit volume routes, LIFE-1, CAP-1, FMT-1 (a seek during DoP) or LIFE-2. Those stay under "Hardware validation still needed".
+This device does not exercise ISO-1's 3-byte full-speed case, CLK-1, VOL-1, the multi-unit volume routes, LIFE-1, CAP-1, FMT-1 (a seek during DoP) or LIFE-2. The USB/IP grounding modes below now cover most of them against synthetic devices; LIFE-2 and the rest of the list stay under "Hardware validation still needed".
 
 **Linux USB/IP lifecycle harness** (`.github/usb-lifecycle/run.sh build` then `run`), 28 Nov 2026.
 - **Build and guest:** source `3461e05` (clean tree; manifest `source_diff_sha256` is the empty digest), Rust 1.91.1, Alpine 3.22.1 / Linux 6.12.119 guest under QEMU with no network.
@@ -53,6 +55,29 @@ This device does not exercise ISO-1's 3-byte full-speed case, CLK-1, VOL-1, the 
 - **Fault cases:** the bad or stale clock read-backs refuse with `ClockUnverified`, as required.
 
 This covers the capture, duplex and retirement call sites end to end at the kernel boundary. Unit tests could not reach them (see the test-depth note under "Later"). It is synthetic: it does not establish physical-device or Android behaviour.
+
+**USB/IP grounding-fix modes** (`.github/usb-lifecycle/README.md`, "Grounding-fix modes"), 29 Nov 2026.
+- **Build and guest:** source `bbe1c65`, a clean worktree (manifest `source_diff_sha256` is the empty digest). Rust 1.91.1, the same Alpine 3.22.1 / Linux 6.12.119 guest under QEMU with no network.
+- **Result:** all 28 modes print `USBIP_MODE_PASS`: the 20 earlier modes, unchanged, and 8 new ones. The run ends with `USBIP_AGGREGATE failures=0` and guest poweroff. `serial.log` SHA-256 `13baaf5fab4ba5c1416aeff07e7b35ed6649f5ec38e2349155725f9437d120b1`.
+- **Identities:** the vendor VID:PIDs below exist only inside the disposable guest, on a loopback-only virtual host controller.
+- **Revert check:** each new check fails when its fix is reverted. One build at `bbe1c65` with all of these reverts failed all 8 new modes: ISO-1 back to `max(4)`, the CLK-1 read-only branch skipped, the PCM2702 rule removed, VOL-2 cut to one unit with no listener refusal, `GET_SAMPLE_RATE` back to `SourceBacked`, no DoP rewind, and no M-Audio swap. CAP-1 alone was not reverted; `LIFE-1` stands in for that path.
+
+| Mode | Finding | Synthetic device | Result at the fixture |
+|---|---|---|---|
+| `fs-uac1-async-fb3` | ISO-1 | Full-speed (`USB_SPEED_FULL`) UAC1 async sink, 48 kHz; feedback `0x81` with `wMaxPacketSize` 3 returning 10.14 | 112 of 112 feedback packets requested 3 bytes, so the kernel accepted every URB. Playback ran, and feedback locked at 48000 Hz after 10 reports. Reverted, the feedback URB is refused and playback never starts. |
+| `uac2-fixed-clock` | CLK-1 | Clock 16 internal fixed, SAM_FREQ read-only (`bmControls` `0b0101`), reads 48 kHz | 48 kHz plays verified by read-back. 96 kHz is outside the single-rate RANGE (`Unsupported`). After the RANGE lists 96 kHz and the device reopens, 96 kHz is refused as `ClockUnverified { requested 96000, reported 48000 }`. The fixture saw zero SAM_FREQ SET_CUR. |
+| `pcm2702-volume` | VOL-1 | UAC1 `08bb:2702`, FU 3 with master mute+volume (master volume ignored) and per-channel volume | Start-up writes went to channel 1 and channel 2 at -40 dB, none to channel 0. The reported -40.0 dB equals both channels. Close restored both to 0 dB. |
+| `fanout-volume` | VOL-2 | UAC2 IT → FU 5 → headphones `0x0302`, IT → FU 6 → speaker `0x0301`; FU 5 at 0 dB, FU 6 at -6 dB | Both units went to -40 dB, and the reported -40.0 dB is at least each unit's level. Close restored FU 5 to 0 dB and FU 6 to -6 dB. |
+| `bare-listener-volume` | VOL-2 / F2 | IT → FU 5 → line `0x0603`, IT → headphones `0x0302` with no unit | No volume route was found, and `open_stream` returned `VolumeUnavailable`. There were no volume or mute writes. |
+| `uac1-capture-no-rate-get` | CAP-1, LIFE-1 | UAC1 `046d:08e5` (exact `GET_SAMPLE_RATE` row, `quirks.c:2538-2539`), mono capture at 16/32/48 kHz; endpoint GET_CUR stalls | Under the default `DacConfig`, capture opened with `rate_verified` false and delivered 4800 frames of the fixture's samples. There was one 48 kHz SET_CUR and zero GET_CUR. |
+| `dop-seek` | FMT-1 | The `dop-carrier32` device; each OUT URB plays after its bus time, and an unlink reaching it first removes it (`-ECONNRESET`) | 6 seeks, 29 URBs cancelled before they played. All 6 restarts follow `phase_after_flush` given the fates Linux reported. 95254 frames, no invalid marker, and 1 repeated marker, which is the documented residual (below). |
+| `maudio-be` | FMT-2 | UAC1 `0763:2003`, stereo 16-bit (alt 1) and 24-bit (alt 2) | Every frame on the wire was the test signal byte-swapped: 8064 frames at 16-bit and 9600 at 24-bit, with no little-endian or other frames. |
+
+**Driver bug found by `dop-seek`, fixed in `a9ed290`.** Before the fix the mode failed. Each run had one marker repeat on the wire outside every restart. usbfs cancels one URB at a time and waits for it: `USBDEVFS_DISCARDURB` is `proc_unlinkurb` calling `usb_kill_urb` (Linux v6.12 `drivers/usb/core/devio.c:2005-2026`). The controller keeps playing the other URBs meanwhile; xHCI turns a cancelled TD into No-op TRBs and restarts the ring (`xhci-ring.c:1083-1091, 1179-1185`). The flush cancelled in slot order. It could therefore cut a transfer out of the middle of the queue while a later one still played, and that later transfer's first frame repeated the marker. The flush now cancels newest first (`flush_cancel::newest_first`, with a unit test). What plays is then a prefix of the queue, as `phase_after_flush` assumes. Three single-mode runs and the full run after the fix showed no repeat outside the residual.
+
+**Residual observed.** In the full run, one marker repeated at a restart. The URB before it was consumed by the device, but its unlink still reached Linux first. Linux then gives the URB back unlinked (`usb_hcd_giveback_urb` keeps `urb->unlinked`, `drivers/usb/core/hcd.c:1724-1731`), so the driver counts it as not played, and the restart repeats its last marker. This is the accepted FMT-1 residual of ruling 20. Here the whole transfer had been sent, not just part of it. Closing the residual needs the per-packet results of the cancelled transfer.
+
+**What these modes do not establish.** They use synthetic descriptors, and the vhci host controller has no real frame clock: the `dop-seek` pacing is the fixture's own. They establish nothing about physical devices, Android, the TEAC/Denon delay rows or an implicit-feedback DoP seek.
 
 Two failures exist outside this change and were already present: clippy on the local stable toolchain (1.100) at `playback.rs:300`, and Android-target-only clippy at `crates/usbdac-jni/src/aaudio/ffi.rs:143`. CI runs neither.
 
@@ -75,7 +100,7 @@ Two failures exist outside this change and were already present: clippy on the l
 | CLK-5 (in LIFE-6) | Medium | `SWAP_RATES` and NUX NAI-24 `3703:2000`, SourceBacked. Playback is never reported verified. UAC2 capture and duplex open rate-unverified (R1): one swapped SET, no read-back proof, originals restored raw. | `e76a650` `e8aafdf` `5a9929f` `9f1caa8` `cfe5c74` | UAC3 capture on that device is still refused (the ADC3 writer does not swap). Playback route transactions still do not program the frequency there. |
 | ISO-7 (in LIFE-6) | Medium | Mayflower ARC AMP `0493:4170` snaps implausible feedback to nominal, SourceBacked. | `6e824c0` `893d971` | Logged only, not in diagnostics. |
 | FMT-4 / LIFE-6 | Medium | `quirk/source.rs` and the published flag JSON are regenerated from the pinned `quirk_flags_table`: 222 rows, 21 of them new. The provenance is explicit, and a test compares the table with `quirks.c`. | `b04cda0` | The JSON was renamed to `alsa-quirk-flags-7cd8495c.json` (site build and migration notes updated). |
-| FMT-1 | Medium | The DoP marker phase after a cancelling flush continues from the last frame that reached the bus (`transport/dop_phase.rs`). Implicit DoP no longer fails with an xrun on a seek. | `01a20a1` `620319f` | A partly sent cancelled transfer can still repeat one marker. |
+| FMT-1 | Medium | The DoP marker phase after a cancelling flush continues from the last frame that reached the bus (`transport/dop_phase.rs`). Implicit DoP no longer fails with an xrun on a seek. The flush cancels newest first, so no transfer is cut out of the middle of the queue (found by the USB/IP `dop-seek` mode). | `01a20a1` `620319f` `a9ed290` | A cancelled transfer that was partly or wholly sent can still repeat one marker (seen once in the USB/IP run). |
 | DESC-1 / FMT-3 | Medium | UAC2 `bmFormats == 0` and UAC1 `wFormatTag` 0 or ≥ 64 play as PCM. RAW_DATA stays non-PCM. | `c3d1e59` `c997a60` | |
 | DESC-2 | Medium | The container is sized from `bSubslotSize`. Non-standard resolutions are packed left-justified. Resolution > slot is clamped. | `a0a561a` | A 20-bit alternate is never claimed bit-perfect. |
 | LIFE-3 / DESC-4 | Medium | The Valid/Active Alternate Setting controls are advisory. The diagnostic Active read-back after SET_INTERFACE was removed. The status monitor's Active read after an interrupt or during revalidation is advisory too (R4). | `e3a7808` `94a86da` | Only a well-formed reply naming another alternate stops the stream. |
@@ -151,14 +176,18 @@ Later:
 - Test depth: a full fake-device open for the default `GET_SAMPLE_RATE` path; a `fake_dac` duplex test for an unreadable original. The `SWAP_RATES` capture tests drive the seams the call sites use (`swap_rates_capture_preflight`, `activate_swap_capture`, `program_swap_duplex_source`, `program_swap_route_source`, the swapped hand-back) and, since M4, the duplex source call site itself (`configure_swap_capture_source_with`). No test opens `open_capture` or `duplex::prepare_endpoint` end to end, since no test can construct a `ClaimedHandle`. A seam confined to those two functions cannot pin what matters there: the swapped SET and the absence of a raw-equality skip on capture happen inside `clock::select_capture_clock_route` (its `CaptureClockIo` frequency step) and `configure_capture_endpoint_guarded`, and the UAC1 `GET_SAMPLE_RATE` skip of GET_CUR happens inside `clock::get_uac1_sampling_frequency`. Pinning those at the call sites needs a control-transfer-level trait (SAM_FREQ GET/SET_CUR and GET_RANGE, Clock Validity, selector pins, multiplier controls, UAC1 endpoint SET/GET_CUR, SET_INTERFACE and alternate availability, the raw configuration bytes and claimed interfaces) threaded through `select_capture_clock_route`, `restore_capture_clock_route`, `prove_uac2_clock_choice`, `verify_uac2_clock_factors`, `get_wire_frequency`, `strict_implicit_clock`, `owning_clock_graph`, `stop_complete_capture_clock_function`, `verify_standard_capture`, `configure_capture_endpoint_guarded` and the UAC1 rate helpers, plus a split of `open_capture` into device setup (session, claim, discovery, worker) and the sequence after the endpoint is chosen, and a fake that models a UAC2 clock graph. That restructuring was not done. `prepare_endpoint` itself sends no clock write: its only `SWAP_RATES` decision is the preflight it runs first.
 - **After rebasing onto main (PR #25):** run one test of the feedback-period cap on a usage-00 feedback endpoint (ISO-5 finds more feedback endpoints now). Re-run `pin_release_adapter.py` / `generate_evidence.py` for `release_adapters.json` and `docs/sdk/status.md`.
 
-Hardware validation still needed:
+Validated against synthetic devices over USB/IP; physical confirmation still recommended (see [the grounding-fix modes](#on-device-and-kernel-level-validation)):
 - a full-speed UAC1 asynchronous DAC with 3-byte feedback (ISO-1);
 - a fixed-rate UAC2 DAC (CLK-1);
 - a PCM2702 DAC (VOL-1);
-- a fan-out device such as KTMicro (VOL-2);
-- one TEAC/Denon delay row and one `GET_SAMPLE_RATE` row (LIFE-1);
-- a webcam with `GET_SAMPLE_RATE` (CAP-1);
-- a DoP DAC seek, explicit and implicit (FMT-1);
+- a fan-out device such as KTMicro, and a unit-free headphone path (VOL-2);
+- one `GET_SAMPLE_RATE` row (LIFE-1), as a webcam capture (CAP-1);
+- a DoP DAC seek with explicit or no feedback (FMT-1);
+- an M-Audio big-endian alternate (FMT-2).
+
+Hardware validation still needed:
+- one TEAC/Denon delay row (LIFE-1; the delays are not observable over USB/IP);
+- a DoP seek on an implicit-feedback DAC (FMT-1);
 - an Android microphone and MIDI hand-back on two phones, checking logcat for `left USB interface N alone` (LIFE-2);
 - NUX NAI-24 capture and duplex under `SourceBacked`: the swapped SET, the recorded rate and the raw hand-back (R1);
 - a Focusrite or PreSonus Studio capture at a rate one alternate excludes, under `SourceBacked` (R2);
