@@ -2197,9 +2197,13 @@ mod active_validity_tests {
 
     // Linux validates only while programming, before SET_INTERFACE
     // (clock.c:690-694, endpoint.c:1525-1531): after the switch a FALSE
-    // reading downgrades the stream to rate-unverified instead of refusing.
+    // reading withdraws the rate proof (never verified) and names the reason.
+    // Whether that stream is then refused or admitted rate-unverified is
+    // `clock_admission`'s call (refused under the default
+    // require_verified_rate, for DSD/DoP, multiplied clocks and the
+    // RequireVerifiedRate quirk; see the admission tests above).
     #[test]
-    fn invalid_clock_after_the_switch_downgrades_instead_of_refusing() {
+    fn invalid_clock_after_the_switch_withdraws_the_rate_proof() {
         assert_eq!(
             active_validity_evidence(&ProgrammedClockValidity::Invalid, true),
             (false, Some(INVALID_AFTER_SWITCH_REASON))

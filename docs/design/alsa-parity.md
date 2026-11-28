@@ -1998,8 +1998,11 @@ applies) such a flush (`transport/iface_reset.rs`,
    alternate, and reads it back when the open proved the rate that way: a
    different positive rate fails the stream; a failed or zero read-back goes
    through the open's clock gate (`rate_gate`): PCM after an acknowledged SET
-   with no verified rate required continues rate-unverified, anything else
-   (DSD, DoP, a failed SET, a required verified rate) fails;
+   continues rate-unverified where the open would admit it
+   (`require_verified_rate` off, or on with `SkipClockValidation`,
+   `ALLOW_UNUSABLE_AFTER_SUCCESSFUL_SET` or the UAC1 `GET_SAMPLE_RATE` rule);
+   DSD, DoP, a failed SET, any other device under `require_verified_rate` and
+   every stream of a device with the `RequireVerifiedRate` quirk fail;
 5. restarts the feedback polls with a fresh lease (the deadline measured from
    the restart, lock withheld until a new report), and lets the output loop
    retire the cancelled transfers and refill them.

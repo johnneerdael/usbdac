@@ -286,8 +286,12 @@ until the ring holds the start threshold again.
   deadline restarts as at stream start. A UAC 1.0 rate that the open proved and
   that reads back differently afterwards fails the stream; one that can no
   longer be read continues rate-unverified only where the open's clock gate
-  would admit it (PCM, an acknowledged SET, no verified rate required) and
-  fails it otherwise (DSD and DoP always). A stream with implicit feedback, a duplex capture,
+  would admit it: PCM after an acknowledged SET, with `require_verified_rate`
+  off or, with it on (the default), under `Quirk::SkipClockValidation`,
+  `ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet` or the UAC1
+  `GET_SAMPLE_RATE` rule. It fails the stream otherwise: DSD and DoP always,
+  a failed SET, and every stream of a device with `Quirk::RequireVerifiedRate`.
+  A stream with implicit feedback, a duplex capture,
   a playback-first bootstrap or a vendor PCM profile is not stopped on such a
   device: its queue plays out, as with `cancel_in_flight_on_flush = false`.
 - A DAC may notice the short gap in the isochronous stream a cancel makes. DoP

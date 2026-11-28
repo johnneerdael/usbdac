@@ -231,9 +231,13 @@ pub(super) fn reset_interface(
 /// A reset whose UAC1 rate can no longer be read back may continue only in
 /// the unverified-rate tier the open would admit it to: the same gate
 /// (`stream_open::rate_gate`) decides, on the evidence the replay left. It
-/// refuses DSD and DoP, a failed SET with no proof, and any stream when a
-/// verified rate is required (`DacConfig::require_verified_rate`, the
-/// default, or `Quirk::RequireVerifiedRate`).
+/// refuses DSD and DoP, a failed SET with no proof, and every stream of a
+/// device with `Quirk::RequireVerifiedRate`. Under
+/// `DacConfig::require_verified_rate` (the default) it admits an acknowledged
+/// SET only where `Settings::allow_unusable_clock_readback` does:
+/// `Quirk::SkipClockValidation`, `ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet`
+/// or the UAC1 `GET_SAMPLE_RATE` rule (`Quirk::SkipSampleRateReadback`); with
+/// it off, every acknowledged PCM SET.
 pub(super) fn admit_unverified_after_reset(
     proof: &LostRateProof,
     requested: u32,
