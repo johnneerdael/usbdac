@@ -1746,11 +1746,8 @@ pub(super) fn run_usb_output_loop(
                 break;
             }
             if let Some(health) = feedback_health {
-                let (locked, stale, terminal) = health.state(
-                    Instant::now(),
-                    stream_started_at,
-                    feedback_counters.last_report_at,
-                );
+                let (locked, stale, terminal) =
+                    health.counters_state(Instant::now(), stream_started_at, &feedback_counters);
                 let old_lock = runtime_stats.feedback_locked.swap(locked, Ordering::AcqRel);
                 let old_stale = runtime_stats.feedback_stale.swap(stale, Ordering::AcqRel);
                 if old_lock != locked || old_stale != stale {

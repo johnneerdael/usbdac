@@ -585,9 +585,13 @@ Full-speed feedback uses frames per USB frame and high-speed feedback uses
 frames per USB microframe. The driver scales the rate to the OUT service
 interval and checks that the largest packet needed by fractional scheduling fits
 the endpoint. It uses the newest valid report in each batch. Empty or rejected
-reports do not extend the feedback deadline. A stale explicit source clears
-live lock and emits `FeedbackStale`. Playback can hold the last valid rate
-until a timely report restores lock or the stream fails with `Error::Transfer`.
+and malformed reports do not extend the feedback deadline. A stale explicit
+source clears live lock and emits `FeedbackStale`. Playback can hold the last
+valid rate until a timely report restores lock or the stream fails with
+`Error::Transfer`. A well-formed report inside Linux's 7/8 to 3/2 window that
+cannot be applied (it exceeds packet capacity or the unverified-clock window)
+extends only the deadline: the stream stays stale and unlocked at the held
+rate instead of failing.
 [Timing thresholds](https://johnneerdael.github.io/usbdac/decisions-clock.html#feedback)
 
 For four-byte high-speed reports, the driver first tests the USB microframe

@@ -1109,6 +1109,9 @@ impl FeedbackTransferSlot {
         transfer_status: i32,
         compatibility: &mut FeedbackCompatibility,
     ) -> Option<(f64, f64)> {
+        // No report of this completion has proved the pipe alive yet, even if
+        // the descriptors below cannot be read at all.
+        counters.alive_report = false;
         // SAFETY: called for a completion already taken from this slot, so libusb
         // has returned the transfer and no longer writes the buffer or the
         // descriptors; both live until Drop.
@@ -1225,6 +1228,14 @@ pub(super) struct FeedbackCounters {
     pub(super) errors: u64,
     pub(super) rejected: u64,
     pub(super) last_report_at: Option<Instant>,
+    /// Newest completion whose report decoded in an accepted encoding and
+    /// lay in ALSA's rate window but was not adopted (packet capacity, the
+    /// narrower unverified-clock window, or a pending timebase confirmation).
+    /// It proves the pipe is alive, so it renews only the terminal lease.
+    pub(super) last_alive_at: Option<Instant>,
+    /// Set by the intake when the transfer just inspected held such a report.
+    alive_report: bool,
+    alive_only_completions: u64,
     pub(super) last_frames_per_packet: Option<f64>,
     pub(super) last_estimated_sample_rate: Option<f64>,
     pub(super) empty_polls: u64,
@@ -1278,6 +1289,29 @@ fn alsa_feedback_shift(frames: f64, nominal: f64) -> Option<i32> {
     Some(shift)
 }
 
+/// Shifts whose result names a defined feedback encoding. 0 is the plain
+/// decode; PADDED_Q10_14_SHIFT is Q10.14 carried in a Q16.16 slot.
+fn accepted_feedback_shift(shift: i32, shift_eligible: bool) -> bool {
+    shift == 0 || (shift_eligible && shift == PADDED_Q10_14_SHIFT)
+}
+
+/// ISO-2: whether a report rejected by our window is still a real rate
+/// report. ALSA (references/linux/sound/usb/endpoint.c:1894-1908, 1930-1943)
+/// shifts the value by a power of two into -25%..+50% of nominal and accepts
+/// it when it lies within freqn - freqn/8 .. 1.5 freqn; a rejected report
+/// leaves the previous rate in force and never stops the stream. Here the
+/// report counts as alive only when that shift is one of ours and the
+/// shifted value is inside ALSA's window, so undecodable garbage still lets
+/// the terminal deadline expire.
+fn rejected_report_is_alive(raw_frames: f64, nominal: f64, shift_eligible: bool) -> bool {
+    alsa_feedback_shift(raw_frames, nominal).is_some_and(|shift| {
+        let shifted = raw_frames * 2f64.powi(shift);
+        accepted_feedback_shift(shift, shift_eligible)
+            && shifted >= nominal * 0.875
+            && shifted <= nominal * 1.5
+    })
+}
+
 fn shift_feedback((frames, rate): (f64, f64), shift: i32) -> (f64, f64) {
     let scale = 2f64.powi(shift);
     (frames * scale, rate * scale)
@@ -1329,6 +1363,15 @@ impl FeedbackCounters {
                 unit,
                 SERVICE_INTERVAL_CONFIRMATIONS
             );
+        }
+    }
+
+    /// The newer of the last adopted report and the last live-but-unadopted
+    /// one: the epoch of the terminal feedback deadline.
+    fn lease_renewed_at(&self) -> Option<Instant> {
+        match (self.last_report_at, self.last_alive_at) {
+            (Some(valid), Some(alive)) => Some(valid.max(alive)),
+            (valid, alive) => valid.or(alive),
         }
     }
 
@@ -1435,6 +1478,7 @@ fn inspect_feedback_packets_with_compatibility(
     compatibility: &mut FeedbackCompatibility,
 ) -> Option<(f64, f64)> {
     use crate::ExplicitFeedbackOutcome as Outcome;
+    counters.alive_report = false;
     let mut offset = 0usize;
     let mut newest = None;
     let mut newest_service_interval = None;
@@ -1578,6 +1622,7 @@ fn inspect_feedback_packets_with_compatibility(
                     if let Some(rate) = compatible {
                         newest_service_interval = Some((rate, bytes));
                         decoded = Some(rate);
+                        counters.alive_report = true;
                         Outcome::TimebaseCandidate
                     } else if let Some(shifted) = padded {
                         counters.feedback_shift = Some(PADDED_Q10_14_SHIFT);
@@ -1586,6 +1631,12 @@ fn inspect_feedback_packets_with_compatibility(
                         counters.record_valid_bytes(bytes);
                         Outcome::Valid
                     } else {
+                        let raw_frames = frames / 2f64.powi(locked_shift.unwrap_or(0));
+                        counters.alive_report |= rejected_report_is_alive(
+                            raw_frames,
+                            scheduler.nominal_frames_per_packet(),
+                            shift_eligible,
+                        );
                         if shift_eligible {
                             // endpoint.c:1918-1923: out of range, maybe the
                             // shift is wrong; detect again on the next report.
@@ -1599,6 +1650,10 @@ fn inspect_feedback_packets_with_compatibility(
                     if shift_eligible {
                         counters.feedback_shift = None;
                     }
+                    // Plausible but unrepresentable: ALSA caps freqmax to
+                    // wMaxPacketSize (endpoint.c:1172-1180) and keeps the
+                    // previous rate. The pipe is alive (ISO-2).
+                    counters.alive_report = true;
                     Outcome::PacketCapacityExceeded
                 }
                 Some(_) => {
@@ -1800,41 +1855,17 @@ pub(super) fn pump_feedback_transfers(
             return Err(fault);
         }
         match status {
-            LIBUSB_TRANSFER_COMPLETED => {
-                if let Some((frames, rate)) = report {
-                    // A report delivered beyond the old lease cannot restart it.
-                    // Use callback time: a timely report processed slightly late is valid.
-                    if !health.report_is_timely(completed_at, started_at, counters.last_report_at) {
-                        return Err(FeedbackFault::Transfer(
-                            "explicit feedback report arrived after its terminal deadline".into(),
-                        ));
-                    }
-                    if scheduler.update_feedback_frames_per_packet(frames) {
-                        if let Some(trace) = &counters.trace {
-                            if let Some(event) =
-                                applied_feedback_trace(scheduler, frames, data_service_interval_us)
-                            {
-                                trace.record(event);
-                            }
-                        }
-                        counters.reports = counters.reports.saturating_add(1);
-                        // Completion callbacks can run out of order. Never
-                        // regress the last-report timestamp in that case.
-                        counters.last_report_at = Some(
-                            counters
-                                .last_report_at
-                                .map_or(completed_at, |last| last.max(completed_at)),
-                        );
-                        counters.last_frames_per_packet = Some(frames);
-                        counters.last_estimated_sample_rate = Some(rate);
-                        if counters.reports == 1 || counters.reports % 128 == 0 {
-                            dev_eprintln!("[USB] Explicit feedback endpoint=0x{:02x} bytes={:02x?} framesPerOutService={:.6} rateHz={:.3} perServiceQuirk={} empty={} malformed={} rateRejected={}",
-                                slot.endpoint.address, &counters.last_report_bytes[..counters.last_report_len],
-                                frames, rate, per_service, counters.empty_polls, counters.malformed, counters.rate_rejected);
-                        }
-                    }
-                }
-            }
+            LIBUSB_TRANSFER_COMPLETED => record_completed_feedback(
+                report,
+                completed_at,
+                scheduler,
+                data_service_interval_us,
+                per_service,
+                counters,
+                health,
+                started_at,
+                slot.endpoint.address,
+            )?,
             LIBUSB_TRANSFER_TIMED_OUT => {
                 counters.timeouts = counters.timeouts.saturating_add(1);
             }
@@ -1858,6 +1889,70 @@ pub(super) fn pump_feedback_transfers(
         let slot = &transfers.slots[index];
         if !usb_stop_requested(stop) && !slot.in_flight && Instant::now() >= slot.retry_at {
             transfers.submit(index, handle, counters, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// Apply the newest report of one successfully completed feedback transfer.
+fn record_completed_feedback(
+    report: Option<(f64, f64)>,
+    completed_at: Instant,
+    scheduler: &mut IsoPacketScheduler,
+    data_service_interval_us: u32,
+    per_service: bool,
+    counters: &mut FeedbackCounters,
+    health: ExplicitFeedbackHealth,
+    started_at: Instant,
+    endpoint_address: u8,
+) -> Result<(), FeedbackFault> {
+    let lease = counters.lease_renewed_at();
+    let Some((frames, rate)) = report else {
+        // ISO-2: a live but unadopted report renews only the terminal lease.
+        // The rate stays at the last valid report or nominal, lock and
+        // bit-perfect stay withheld, and FeedbackStale still fires.
+        if counters.alive_report && health.report_is_timely(completed_at, started_at, lease) {
+            counters.last_alive_at =
+                Some(lease.map_or(completed_at, |last| last.max(completed_at)));
+            counters.alive_only_completions = counters.alive_only_completions.saturating_add(1);
+            if counters.alive_only_completions == 1 || counters.alive_only_completions % 1024 == 0 {
+                log_warn!(
+                    "[USB] Explicit feedback endpoint 0x{:02x} reports a rate that cannot be applied (packet capacity or rate window; {} completions); holding the last valid or nominal rate",
+                    endpoint_address,
+                    counters.alive_only_completions
+                );
+            }
+        }
+        return Ok(());
+    };
+    // A report delivered beyond the old lease cannot restart it.
+    // Use callback time: a timely report processed slightly late is valid.
+    if !health.report_is_timely(completed_at, started_at, lease) {
+        return Err(FeedbackFault::Transfer(
+            "explicit feedback report arrived after its terminal deadline".into(),
+        ));
+    }
+    if scheduler.update_feedback_frames_per_packet(frames) {
+        if let Some(trace) = &counters.trace {
+            if let Some(event) = applied_feedback_trace(scheduler, frames, data_service_interval_us)
+            {
+                trace.record(event);
+            }
+        }
+        counters.reports = counters.reports.saturating_add(1);
+        // Completion callbacks can run out of order. Never
+        // regress the last-report timestamp in that case.
+        counters.last_report_at = Some(
+            counters
+                .last_report_at
+                .map_or(completed_at, |last| last.max(completed_at)),
+        );
+        counters.last_frames_per_packet = Some(frames);
+        counters.last_estimated_sample_rate = Some(rate);
+        if counters.reports == 1 || counters.reports % 128 == 0 {
+            dev_eprintln!("[USB] Explicit feedback endpoint=0x{:02x} bytes={:02x?} framesPerOutService={:.6} rateHz={:.3} perServiceQuirk={} empty={} malformed={} rateRejected={}",
+                endpoint_address, &counters.last_report_bytes[..counters.last_report_len],
+                frames, rate, per_service, counters.empty_polls, counters.malformed, counters.rate_rejected);
         }
     }
     Ok(())
@@ -1891,6 +1986,21 @@ impl ExplicitFeedbackHealth {
     ) -> bool {
         completed.saturating_duration_since(previous.unwrap_or(started)) < self.terminal
     }
+    /// (locked, stale, terminal) for the output loop. Lock and stale follow
+    /// the last adopted report; the terminal deadline follows the last report
+    /// that proved the pipe alive (ISO-2), so a device whose every report is
+    /// plausible but unrepresentable keeps playing at the held rate.
+    pub(super) fn counters_state(
+        &self,
+        now: Instant,
+        started: Instant,
+        counters: &FeedbackCounters,
+    ) -> (bool, bool, bool) {
+        let (locked, stale, _) = self.state(now, started, counters.last_report_at);
+        let (_, _, terminal) = self.state(now, started, counters.lease_renewed_at());
+        (locked, stale, terminal)
+    }
+
     pub(super) fn state(
         &self,
         now: Instant,
@@ -3747,6 +3857,175 @@ mod explicit_feedback_tests {
             decode_feedback_report_with_scale(&[0, 0, 12], 1000, Speed::Full, true),
             Some((48.0, 48_000.0))
         );
+    }
+
+    /// Feed one feedback completion per 8 ms through the production intake and
+    /// lease accounting; return (locked, stale, terminal) after each.
+    fn run_feedback_completions(
+        report: &[u8],
+        actual: usize,
+        steps: std::ops::RangeInclusive<u64>,
+        scheduler: &mut IsoPacketScheduler,
+        counters: &mut FeedbackCounters,
+        start: Instant,
+    ) -> Vec<(u64, (bool, bool, bool))> {
+        let health = ExplicitFeedbackHealth::new(1_000, None);
+        steps
+            .map(|step| {
+                let now = start + Duration::from_millis(8 * step);
+                let selected = select_feedback_report(
+                    report,
+                    [(0, report.len(), actual)],
+                    scheduler,
+                    1_000,
+                    Speed::Full,
+                    48,
+                    false,
+                    counters,
+                );
+                record_completed_feedback(
+                    selected, now, scheduler, 1_000, false, counters, health, start, 0x81,
+                )
+                .unwrap();
+                (8 * step, health.counters_state(now, start, counters))
+            })
+            .collect()
+    }
+
+    /// ISO-2: FS 48 kHz/16-bit stereo on a 192-byte endpoint holds exactly 48
+    /// frames. A slightly fast DAC reports 48.0005, which needs 49 frames, so
+    /// every report fails capacity (ALSA: f > freqmax, endpoint.c:1930-1943,
+    /// keeps the previous / nominal freqm). The device is alive and reporting:
+    /// the stream must keep playing at nominal, stale and unlocked.
+    #[test]
+    fn continuous_over_capacity_reports_keep_the_stream_alive_at_nominal_pacing() {
+        let start = Instant::now();
+        let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+        let mut counters = FeedbackCounters::default();
+        let states = run_feedback_completions(
+            &q16(48.0005),
+            4,
+            1..=320,
+            &mut scheduler,
+            &mut counters,
+            start,
+        );
+        for (ms, (locked, _, terminal)) in &states {
+            assert!(!locked, "an unadopted report never locks ({ms} ms)");
+            assert!(!terminal, "live reports keep the lease ({ms} ms)");
+        }
+        // Surfaced: FeedbackStale fires and bit-perfect is withheld.
+        assert!(states.iter().any(|(_, (_, stale, _))| *stale));
+        assert_eq!(counters.reports, 0);
+        assert!(counters.rate_rejected >= 320);
+        assert!(scheduler.applied_feedback_frames_per_packet().is_none());
+
+        // When the reports genuinely stop, the 1 s deadline still applies,
+        // measured from the last live report.
+        let last_live = start + Duration::from_millis(8 * 320);
+        let health = ExplicitFeedbackHealth::new(1_000, None);
+        assert!(
+            !health
+                .counters_state(last_live + Duration::from_millis(900), start, &counters)
+                .2
+        );
+        assert!(
+            health
+                .counters_state(last_live + Duration::from_secs(1), start, &counters)
+                .2
+        );
+    }
+
+    /// ISO-2: which rejected reports prove the pipe alive.
+    #[test]
+    fn only_decodable_reports_in_alsas_window_count_as_alive() {
+        let unverified = IsoPacketScheduler::new(48_000, 4, 1_000).with_verified_clock(false);
+        for (report, alive) in [
+            // Inside ALSA's 7/8..3/2 but outside the unverified 0.97..1.03.
+            (q16(48.0 * 1.05), true),
+            // Padded Q10.14 (shift +2, an accepted encoding), 5 % fast.
+            (q16(12.0 * 1.05), true),
+            // ALSA's search lands at 0.75..0.875 of nominal: ALSA rejects it too.
+            (q16(48.0 * 0.8), false),
+            // Shift -1 names no feedback encoding at full speed.
+            (q16(96.0), false),
+        ] {
+            let mut counters = FeedbackCounters::default();
+            let _ = select_feedback_report(
+                &report,
+                [(0, 4, 4)],
+                &unverified,
+                1_000,
+                Speed::Full,
+                64,
+                false,
+                &mut counters,
+            );
+            assert_eq!(counters.alive_report, alive, "{report:02x?}");
+        }
+    }
+
+    /// ISO-2: once a representable report arrives after a long live-but-
+    /// unadopted spell, it is timely (the lease was renewed) and locks.
+    #[test]
+    fn a_valid_report_after_a_live_unadopted_spell_is_adopted() {
+        let start = Instant::now();
+        let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+        let mut counters = FeedbackCounters::default();
+        run_feedback_completions(
+            &q16(48.0005),
+            4,
+            1..=250,
+            &mut scheduler,
+            &mut counters,
+            start,
+        );
+        let states = run_feedback_completions(
+            &q16(47.999),
+            4,
+            251..=252,
+            &mut scheduler,
+            &mut counters,
+            start,
+        );
+        let (_, (locked, stale, terminal)) = states.last().copied().unwrap();
+        assert!(locked && !stale && !terminal);
+        assert_eq!(counters.reports, 2);
+        let applied = scheduler.applied_feedback_frames_per_packet().unwrap();
+        assert!((applied - 47.999).abs() < 0.0001, "{applied}");
+    }
+
+    /// ISO-2: a device that sends nothing, or only undecodable garbage, still
+    /// fails at the 1 s terminal deadline (decisions-clock §7).
+    #[test]
+    fn absent_or_undecodable_feedback_still_fails_at_the_deadline() {
+        for (report, actual) in [
+            // Empty successful polls.
+            (vec![0u8; 4], 0),
+            // A two-byte packet is no defined feedback encoding.
+            (vec![0x00, 0x30], 2),
+            // A value no accepted shift can bring near nominal.
+            (q16(0.0001).to_vec(), 4),
+            (q16(1000.0).to_vec(), 4),
+        ] {
+            let start = Instant::now();
+            let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+            let mut counters = FeedbackCounters::default();
+            let states = run_feedback_completions(
+                &report,
+                actual,
+                1..=130,
+                &mut scheduler,
+                &mut counters,
+                start,
+            );
+            let first_terminal = states
+                .iter()
+                .find(|(_, (_, _, terminal))| *terminal)
+                .map(|(ms, _)| *ms);
+            assert_eq!(first_terminal, Some(1_000), "{report:02x?}/{actual}");
+            assert!(counters.last_report_at.is_none());
+        }
     }
 
     #[test]

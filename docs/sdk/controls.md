@@ -172,7 +172,7 @@ reports. Check `pacing` to identify an implicit route.
 | `feedbackLocked`, `feedbackActive` | Whether live explicit or implicit timing has locked. A route that requires feedback has `FEEDBACK_UNLOCKED` while lock is missing |
 | `feedbackAgeMs`, `feedbackRateHz` | Age of the last valid report or IN pattern, and the latest rate estimate when available |
 | `feedbackEmpty`, `feedbackRejected` | Empty polls or IN patterns, and rejected feedback. An empty explicit poll leaves the rate and last report timestamp in place |
-| `feedbackStale` | The timing source has gone stale. For explicit feedback, the last good rate is held only during the bounded recovery window |
+| `feedbackStale` | The timing source has gone stale. For explicit feedback, the last good rate is held during the bounded recovery window, or for as long as the DAC keeps sending well-formed reports that cannot be applied (`feedbackRejected` keeps rising) |
 | `maxWorkerGapUs`, 10/50 ms worker-gap counters | Observed work gaps outside the event pump |
 | `maxWorkerLoopGapUs`, `maxEventPumpElapsedUs`, `maxEventPumpTimeoutOverrunUs` | Maximum observed loop elapsed time, event-pump duration, and pump time beyond its requested wait. None alone attributes a delay to OS scheduling |
 | `maxCallbackRetirementUs`, `callbackRetirementOver10ms`, `callbackRetirementLossOver10ms` | Maximum callback-to-worker retirement time, number delayed over 10 ms, and delayed callbacks that also reported audio loss. These exclude kernel completion-to-callback latency |

@@ -47,7 +47,7 @@ Short answers; the decision pages have the file paths and the reasoning. "Flick"
 | Position | Decoder | Completed frames | Completed frames | Completed frames, epoch-tagged |
 | Clock | First source if the terminal names a selector | Walks selectors, checks range | Terminal's clock id directly | Walks selectors, checks range, reports the path |
 | Explicit feedback | Windowed poll, smoothed | One-packet poll, direct | One-packet poll, direct | Two queued polls, newest valid report per completed transfer, capacity checked, direct by default with optional smoothing |
-| Stale feedback | Warning | Ends the stream after 2 s | Ends the stream after 2 s | Clears lock and verification, emits `FeedbackStale`, fails at the deadline |
+| Stale feedback | Warning | Ends the stream after 2 s | Ends the stream after 2 s | Clears lock and verification, emits `FeedbackStale`, fails at the deadline unless well-formed but unusable reports keep arriving |
 | Implicit feedback | Plays at nominal rate | Refuses | Refuses | Follows a compatible UAC2 or UAC3 IN stream on the same clock |
 | Volume | DAC, software or system | DAC only | DAC only | DAC; software gain ends bit-perfect |
 | Slider | Linear in dB (floor proposed in #416) | Linear in dB | Floor -80 dB, 16 steps | Floor -80 dB, 16 steps |
