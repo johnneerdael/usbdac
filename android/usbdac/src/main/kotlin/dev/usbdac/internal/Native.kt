@@ -33,6 +33,8 @@ internal object Native {
     @JvmStatic external fun setLogLevel(level: Int)
 
     @JvmStatic external fun baddDescriptorWitness(fd: Int, activeId: Int, snapshot: ByteArray): Int
+    /** `USBDEVFS_GETDRIVER` for [interfaceNumber]: `driver:<name>`, `none` or `error:<reason>`. Never throws. */
+    @JvmStatic external fun usbInterfaceDriver(fd: Int, interfaceNumber: Int): String
     @JvmStatic external fun dacVendorPcmPreflight(fd: Int, deviceInfoJson: String): String
     @JvmStatic external fun dacVendorPcmClaimsPreflight(fd: Int, deviceInfoJson: String): String
     @JvmStatic external fun dacFeedbackPreflight(fd: Int, deviceInfoJson: String): String

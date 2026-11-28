@@ -521,6 +521,69 @@ pub(super) const USBDEVFS_CONTROL: IoctlRequest = ioctl_nr::<UsbfsControlTransfe
 pub(super) const USBDEVFS_SETINTERFACE: IoctlRequest =
     ioctl_nr::<UsbfsSetInterface>(true, false, 4);
 
+/// `USBDEVFS_MAXDRIVERNAME` in linux/usbdevice_fs.h.
+const USBDEVFS_MAXDRIVERNAME: usize = 255;
+
+/// `struct usbdevfs_getdriver` in linux/usbdevice_fs.h: the interface number
+/// in, the name of the driver bound to it out.
+#[repr(C)]
+struct UsbfsGetDriver {
+    interface: libc::c_uint,
+    driver: [u8; USBDEVFS_MAXDRIVERNAME + 1],
+}
+
+/// `_IOW('U', 8, struct usbdevfs_getdriver)` in linux/usbdevice_fs.h.
+const USBDEVFS_GETDRIVER: IoctlRequest = ioctl_nr::<UsbfsGetDriver>(false, true, 8);
+// The kernel's value: (1 << 30) | (260 << 16) | ('U' << 8) | 8.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const _: () = assert!(USBDEVFS_GETDRIVER as u64 == 0x4104_5508);
+
+/// The NUL-terminated name the kernel copied (`strscpy` in `proc_getdriver`),
+/// or `None` when it has no terminator or is not UTF-8.
+fn decode_driver_name(raw: &[u8]) -> Option<String> {
+    let end = raw.iter().position(|&byte| byte == 0)?;
+    std::str::from_utf8(&raw[..end]).ok().map(str::to_owned)
+}
+
+/// `ENODATA` is the kernel's "no driver bound" (`proc_getdriver` in
+/// drivers/usb/core/devio.c); every other failure stays an error.
+fn interface_driver_outcome(result: std::io::Result<&[u8]>) -> std::io::Result<Option<String>> {
+    match result {
+        Ok(raw) => decode_driver_name(raw)
+            .map(Some)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData)),
+        Err(error) if error.raw_os_error() == Some(libc::ENODATA) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The kernel driver bound to USB interface `interface`, asked with
+/// `USBDEVFS_GETDRIVER` on the usbfs descriptor `fd`: `Ok(Some(name))`, such as
+/// `"snd-usb-audio"` or `"usbfs"` (any usbfs connection's claim, another
+/// process's included), `Ok(None)` when no driver is bound, or the error when
+/// the kernel or the platform's policy refuses the request. The request reads
+/// state only; it needs no claim. Off Linux and Android it is `Unsupported`.
+///
+/// An Android host uses it before taking an interface it did not claim with
+/// `claimInterface(force = true)`, which unbinds whatever driver holds it.
+pub fn usbfs_interface_driver(fd: RawFd, interface: u8) -> std::io::Result<Option<String>> {
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    }
+    let mut request = UsbfsGetDriver {
+        interface: libc::c_uint::from(interface),
+        driver: [0; USBDEVFS_MAXDRIVERNAME + 1],
+    };
+    // SAFETY: `request` is a live, correctly laid out usbdevfs_getdriver that
+    // the kernel reads and writes only for the duration of the call.
+    let result = unsafe { libc::ioctl(fd, USBDEVFS_GETDRIVER, &mut request) };
+    interface_driver_outcome(if result < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(&request.driver)
+    })
+}
+
 impl From<IdleLock> for ClaimedHandle {
     fn from(value: IdleLock) -> Self {
         Self {
@@ -1365,5 +1428,71 @@ mod set_interface_retry_tests {
         assert!(result.is_ok());
         assert_eq!(attempts, 1);
         assert!(sleeps.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod interface_driver_tests {
+    use super::*;
+
+    fn raw(name: &[u8]) -> [u8; USBDEVFS_MAXDRIVERNAME + 1] {
+        let mut buffer = [0xAAu8; USBDEVFS_MAXDRIVERNAME + 1];
+        buffer[..name.len()].copy_from_slice(name);
+        buffer
+    }
+
+    // linux/usbdevice_fs.h: struct usbdevfs_getdriver { unsigned int interface; char driver[256]; }.
+    #[test]
+    fn the_request_has_the_kernel_layout() {
+        assert_eq!(std::mem::size_of::<UsbfsGetDriver>(), 4 + 256);
+        assert_eq!(std::mem::offset_of!(UsbfsGetDriver, driver), 4);
+    }
+
+    // USBDEVFS_GETDRIVER is _IOW('U', 8, struct usbdevfs_getdriver).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn the_request_number_is_usbdevfs_getdriver() {
+        assert_eq!(USBDEVFS_GETDRIVER as u64, 0x4104_5508);
+    }
+
+    #[test]
+    fn the_name_is_read_up_to_its_terminator() {
+        assert_eq!(
+            decode_driver_name(&raw(b"snd-usb-audio\0")).as_deref(),
+            Some("snd-usb-audio")
+        );
+        assert_eq!(
+            decode_driver_name(&raw(b"usbfs\0")).as_deref(),
+            Some("usbfs")
+        );
+        assert_eq!(decode_driver_name(&raw(b"\0")).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn an_unterminated_or_non_utf8_name_is_not_trusted() {
+        assert_eq!(
+            decode_driver_name(&[b'x'; USBDEVFS_MAXDRIVERNAME + 1]),
+            None
+        );
+        assert_eq!(decode_driver_name(&raw(b"\xff\xfe\0")), None);
+    }
+
+    // drivers/usb/core/devio.c proc_getdriver: -ENODATA when no driver is bound.
+    #[test]
+    fn no_bound_driver_is_none_and_other_errors_stay_errors() {
+        let none = interface_driver_outcome(Err(std::io::Error::from_raw_os_error(libc::ENODATA)));
+        assert!(matches!(none, Ok(None)));
+        let bound = interface_driver_outcome(Ok(&raw(b"usbfs\0")));
+        assert_eq!(bound.unwrap().as_deref(), Some("usbfs"));
+        let refused =
+            interface_driver_outcome(Err(std::io::Error::from_raw_os_error(libc::EACCES)));
+        assert_eq!(refused.unwrap_err().raw_os_error(), Some(libc::EACCES));
+        let garbled = interface_driver_outcome(Ok(&[b'x'; USBDEVFS_MAXDRIVERNAME + 1]));
+        assert_eq!(garbled.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_descriptor_that_is_not_usbfs_never_names_a_driver() {
+        assert!(usbfs_interface_driver(-1, 0).is_err());
     }
 }

@@ -208,6 +208,37 @@ pub fn badd_descriptor_witness<'l>(
     })
 }
 
+/// The kernel driver bound to USB interface `interface` on the usbfs `fd`
+/// (`USBDEVFS_GETDRIVER`): `"driver:<name>"`, `"none"` when no driver is bound,
+/// or `"error:<reason>"` when the request failed or was refused. Never throws.
+/// The Kotlin hand-back takes an interface it did not claim only when this
+/// names `snd-usb-audio`.
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn usb_interface_driver<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    fd: i32,
+    interface: i32,
+) -> JString<'l> {
+    run(&mut env, |env| {
+        Ok(JString::from_str(
+            env,
+            interface_driver_wire(fd, interface),
+        )?)
+    })
+}
+
+fn interface_driver_wire(fd: i32, interface: i32) -> String {
+    let Ok(interface) = u8::try_from(interface) else {
+        return "error:interface number out of range".into();
+    };
+    match usbdac_core::usbfs_interface_driver(fd, interface) {
+        Ok(Some(name)) => format!("driver:{name}"),
+        Ok(None) => "none".into(),
+        Err(error) => format!("error:{error}"),
+    }
+}
+
 /// Routes the library's logging to logcat (tag `usbdac`). `level` is 0 off,
 /// 1 error, 2 warn, 3 info, 4 debug, 5 trace. Safe to call again to change the
 /// level. A no-op off Android.
@@ -873,4 +904,22 @@ pub fn volume_original_db<'l>(mut env: EnvUnowned<'l>, _class: JObject<'l>, dac:
 #[jni_mangle("dev.usbdac.internal.Native")]
 pub fn volume_hand_back<'l>(mut env: EnvUnowned<'l>, _class: JObject<'l>, dac: i64) -> bool {
     run(&mut env, |_env| Ok(volume_of(dac)?.hand_back()?))
+}
+
+#[cfg(test)]
+mod interface_driver_tests {
+    use super::interface_driver_wire;
+
+    #[test]
+    fn a_bad_request_is_an_error_string_never_a_driver() {
+        assert_eq!(
+            interface_driver_wire(-1, 256),
+            "error:interface number out of range"
+        );
+        assert_eq!(
+            interface_driver_wire(-1, -1),
+            "error:interface number out of range"
+        );
+        assert!(interface_driver_wire(-1, 0).starts_with("error:"));
+    }
 }

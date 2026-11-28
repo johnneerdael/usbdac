@@ -25,6 +25,10 @@ class UsbHandBackTest {
         control(0), idle(1), playback(1), playback(1, 2), idle(2), capture(2), midi(3), hid(4),
     )
 
+    /** Every interface still bound to the torn-down snd-usb-audio card. */
+    private val alsa: (Int) -> InterfaceDriver = { InterfaceDriver.Bound("snd-usb-audio") }
+
+    private fun skip(id: Int, reason: String) = HandBackStep.Skip(id, reason)
     private fun reset(id: Int) = HandBackStep.Reset(id)
     private fun release(id: Int) = HandBackStep.Release(id)
     private fun detach(id: Int) = HandBackStep.Detach(id)
@@ -38,7 +42,7 @@ class UsbHandBackTest {
 
     @Test
     fun aPlaybackSessionGivesBackTheMicrophoneAndMidiBeforeItsAudioControl() {
-        val steps = planHandBack(claimed = listOf(control(0), idle(1)), active = headset)
+        val steps = planHandBack(claimed = listOf(control(0), idle(1)), active = headset, driverOf = alsa)
         assertEquals(
             listOf(reset(1), release(1), detach(2), detach(3), releaseDetached(2), releaseDetached(3), release(0)),
             steps,
@@ -49,7 +53,7 @@ class UsbHandBackTest {
     fun aCaptureSessionGivesBackPlaybackAndMidi() {
         val plan = planCaptureClaims(headset, listOf(0), listOf(2))!!
         assertEquals(listOf(0, 2), plan.allIds)
-        val steps = planHandBack(claimed = listOf(control(0), idle(2)), active = headset)
+        val steps = planHandBack(claimed = listOf(control(0), idle(2)), active = headset, driverOf = alsa)
         assertEquals(
             listOf(reset(2), release(2), detach(1), detach(3), releaseDetached(1), releaseDetached(3), release(0)),
             steps,
@@ -58,7 +62,7 @@ class UsbHandBackTest {
 
     @Test
     fun aDuplexSessionOwnsEveryStreamAndGivesBackOnlyMidi() {
-        val steps = planHandBack(claimed = listOf(control(0), idle(1), idle(2)), active = headset)
+        val steps = planHandBack(claimed = listOf(control(0), idle(1), idle(2)), active = headset, driverOf = alsa)
         assertEquals(
             listOf(reset(2), release(2), reset(1), release(1), detach(3), releaseDetached(3), release(0)),
             steps,
@@ -68,14 +72,14 @@ class UsbHandBackTest {
     @Test
     fun anImplicitFeedbackClaimIsReleasedFirstAsBefore() {
         // claimOptional appends the IN interface after the base claims.
-        val steps = planHandBack(claimed = listOf(control(0), idle(1), idle(2)), active = headset.filterNot { it.id == 3 })
+        val steps = planHandBack(claimed = listOf(control(0), idle(1), idle(2)), active = headset.filterNot { it.id == 3 }, driverOf = alsa)
         assertEquals(listOf(reset(2), release(2), reset(1), release(1), release(0)), steps)
     }
 
     @Test
     fun aDeviceWithOnlyControlAndPlaybackKeepsTheOriginalOrder() {
         val dac = listOf(control(0), idle(1), playback(1))
-        assertEquals(listOf(reset(1), release(1), release(0)), planHandBack(listOf(control(0), idle(1)), dac))
+        assertEquals(listOf(reset(1), release(1), release(0)), planHandBack(listOf(control(0), idle(1)), dac, alsa))
     }
 
     @Test
@@ -84,7 +88,7 @@ class UsbHandBackTest {
         val dac = listOf(control(0), idle(1), playback(1), scarlett)
         assertEquals(
             listOf(reset(1), release(1), reset(3), release(3), release(0)),
-            planHandBack(listOf(control(0), scarlett, idle(1)), dac),
+            planHandBack(listOf(control(0), scarlett, idle(1)), dac, alsa),
         )
     }
 
@@ -95,7 +99,7 @@ class UsbHandBackTest {
             InterfaceInfo(4, 0, vendor, 0, false), hid(5))
         assertEquals(
             listOf(reset(1), release(1), detach(2), detach(3), releaseDetached(2), releaseDetached(3), release(0)),
-            planHandBack(listOf(control(0), idle(1)), device),
+            planHandBack(listOf(control(0), idle(1)), device, alsa),
         )
     }
 
@@ -105,14 +109,89 @@ class UsbHandBackTest {
         val device = listOf(control(0), idle(1), playback(1), control(4), idle(5), capture(5))
         assertEquals(
             listOf(reset(5), release(5), detach(0), detach(1), releaseDetached(1), releaseDetached(0), release(4)),
-            planHandBack(listOf(control(4), idle(5)), device),
+            planHandBack(listOf(control(4), idle(5)), device, alsa),
         )
     }
 
     @Test
     fun withoutAnAudioControlClaimNothingElseIsTouched() {
         val pioneer = listOf(InterfaceInfo(0, 0, vendor, 0, false), InterfaceInfo(0, 1, vendor, 0, true, true), midi(1))
-        assertEquals(listOf(reset(0), release(0)), planHandBack(listOf(pioneer[0]), pioneer))
+        assertEquals(listOf(reset(0), release(0)), planHandBack(listOf(pioneer[0]), pioneer, alsa))
+    }
+
+    @Test
+    fun onlyAnInterfaceSndUsbAudioHoldsIsTaken() {
+        // MIDI 3 is held by another process's usbfs connection, HID is never asked about,
+        // and the microphone 2 is bound to the torn-down card.
+        val asked = mutableListOf<Int>()
+        val steps = planHandBack(listOf(control(0), idle(1)), headset) { id ->
+            asked += id
+            if (id == 3) InterfaceDriver.Bound("usbfs") else InterfaceDriver.Bound("snd-usb-audio")
+        }
+        assertEquals(listOf(2, 3), asked)
+        assertEquals(
+            listOf(reset(1), release(1), detach(2), skip(3, "held by usbfs"), releaseDetached(2), release(0)),
+            steps,
+        )
+    }
+
+    @Test
+    fun anUnboundOtherDriverOrUnknownInterfaceIsLeftAlone() {
+        val device = listOf(control(0), idle(1), playback(1), idle(2), capture(2), midi(3), midi(4), control(5))
+        val drivers = mapOf(
+            2 to InterfaceDriver.Unbound,
+            3 to InterfaceDriver.Bound("snd-usb-audio-midi"),
+            4 to InterfaceDriver.Unknown("Permission denied (os error 13)"),
+            5 to InterfaceDriver.Unknown("interface number out of range"),
+        )
+        assertEquals(
+            listOf(reset(1), release(1), skip(2, "no driver bound"), skip(3, "held by snd-usb-audio-midi"),
+                skip(4, "driver unknown: Permission denied (os error 13)"),
+                skip(5, "driver unknown: interface number out of range"), release(0)),
+            planHandBack(listOf(control(0), idle(1)), device) { drivers.getValue(it) },
+        )
+    }
+
+    @Test
+    fun aDriverLookupThatThrowsIsUnknown() {
+        val steps = planHandBack(listOf(control(0), idle(1)), headset) { id ->
+            if (id == 2) throw UnsatisfiedLinkError("no libusbdac") else InterfaceDriver.Bound("snd-usb-audio")
+        }
+        assertEquals(
+            listOf(reset(1), release(1), skip(2, "driver unknown: java.lang.UnsatisfiedLinkError: no libusbdac"),
+                detach(3), releaseDetached(3), release(0)),
+            steps,
+        )
+    }
+
+    @Test
+    fun theNativeDriverAnswerIsParsedStrictly() {
+        assertEquals(InterfaceDriver.Bound("snd-usb-audio"), parseInterfaceDriver("driver:snd-usb-audio"))
+        assertEquals(InterfaceDriver.Bound("usbfs"), parseInterfaceDriver("driver:usbfs"))
+        assertEquals(InterfaceDriver.Unbound, parseInterfaceDriver("none"))
+        assertEquals(InterfaceDriver.Unknown("Permission denied (os error 13)"), parseInterfaceDriver("error:Permission denied (os error 13)"))
+        assertEquals(InterfaceDriver.Unknown("unrecognised answer: snd-usb-audio"), parseInterfaceDriver("snd-usb-audio"))
+    }
+
+    @Test
+    fun skippedAndFailedDetachesAreLoggedWithTheirReason() {
+        val io = FakeIo(detachFails = setOf(2))
+        val logged = mutableListOf<String>()
+        val failures = runHandBack(listOf(detach(2), skip(3, "held by usbfs"), releaseDetached(2), release(0)), io, logged::add)
+        assertTrue(failures.isEmpty())
+        assertEquals(
+            listOf("could not take USB interface 2 from snd-usb-audio; it may stay missing from Android until replug",
+                "left USB interface 3 alone: held by usbfs"),
+            logged,
+        )
+    }
+
+    @Test
+    fun anUncheckedHandBackLogsEveryFailure() {
+        val io = FakeIo(releaseFails = setOf(3, 0))
+        val logged = mutableListOf<String>()
+        releaseLogged(listOf(reset(1), release(1), detach(3), releaseDetached(3), release(0)), io, logged::add)
+        assertEquals(listOf("could not give USB interface 3 back to Android", "could not release USB interface 0"), logged)
     }
 
     @Test

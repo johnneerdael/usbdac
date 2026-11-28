@@ -15,7 +15,7 @@ The parts of each decision are the question, what the three drivers do, what usb
 | Flick | The Kotlin side force-claims the AudioControl and the playback AudioStreaming interfaces with `UsbDeviceConnection.claimInterface(interface, true)` and tells Rust which are claimed, so Rust does not claim them again. On release it resets a streaming interface to alternate setting 0 and calls `releaseInterface`, with the comment "Unlike close(), releaseInterface also asks Android to rebind the driver" | `android/app/src/main/kotlin/com/mossapps/flick/MainActivity.kt`, `DirectUsbInterfaceClaims.kt` |
 | Mornye | libusb does it: the device is wrapped from the file descriptor, `libusb_set_auto_detach_kernel_driver` is on, and the control and streaming interfaces are claimed with `libusb_claim_interface`. The README says interfaces are "released and the kernel driver reattached automatically", and that the worker is joined before Android closes the original descriptor | `usb_audio/transport.rs` (`Session::open`, `configure`, `release`) |
 | BitChord | The same: auto-detach and `libusb_claim_interface` in the C++ worker | `usb_transport.cpp` (`Session`) |
-| usbdac | The Kotlin SDK claims, as Flick does: `claimInterface(interface, force = true)` for every AudioControl interface and every playback AudioStreaming interface of the active configuration, all or none, control first. The Rust core is told which interfaces are claimed (`DeviceInfo::with_claimed_interfaces`) and refuses a control request on an interface that is not. `DacSession.close()` resets streaming interfaces to alternate setting 0 and releases them, which asks Android to rebind its driver. Before it releases AudioControl, it also detaches and releases every other audio streaming, MIDI and AudioControl interface of the device that the session did not claim, so Android's re-created card keeps its microphone and MIDI. A host can also name an advertised USB configuration (`configurationId`) before the claim; the original is restored after the transfers have retired | `android/usbdac/.../internal/UsbInterfaces.kt` (`planClaims`, `ClaimedInterfaces`), `UsbConfigurationSelection.kt`, `transport/usbfs.rs` |
+| usbdac | The Kotlin SDK claims, as Flick does: `claimInterface(interface, force = true)` for every AudioControl interface and every playback AudioStreaming interface of the active configuration, all or none, control first. The Rust core is told which interfaces are claimed (`DeviceInfo::with_claimed_interfaces`) and refuses a control request on an interface that is not. `DacSession.close()` resets streaming interfaces to alternate setting 0 and releases them, which asks Android to rebind its driver. Before it releases AudioControl, it also detaches and releases every other audio streaming, MIDI and AudioControl interface of the device that the session did not claim and that the kernel reports bound to `snd-usb-audio`, so Android's re-created card keeps its microphone and MIDI. A host can also name an advertised USB configuration (`configurationId`) before the claim; the original is restored after the transfers have retired | `android/usbdac/.../internal/UsbInterfaces.kt` (`planClaims`, `ClaimedInterfaces`), `UsbConfigurationSelection.kt`, `transport/usbfs.rs` |
 
 **What usbdac does.** Kotlin obtains USB permission and claims the required
 control and playback interfaces first. When feedback is enabled, the SDK
@@ -36,7 +36,14 @@ still bound ("skipping, already claimed"). So the close also takes each
 of those interfaces with a force claim, which unbinds it, and releases it
 before AudioControl is released last. The re-created card then has its
 microphone and MIDI again without a replug. Interfaces of other classes,
-such as HID buttons, are not touched. The behaviour of Android's
+such as HID buttons, are not touched. Android's force claim unbinds
+whatever driver holds an interface, another process's usbfs claim
+included, so the close first asks the kernel which driver is bound
+(`USBDEVFS_GETDRIVER` on the session's descriptor). It takes an interface
+only when the answer is `snd-usb-audio`. It leaves one held by `usbfs` or
+another driver alone, and one with no driver. If the query fails or is
+refused, it leaves the interface alone and logs it, and on such a phone
+the microphone and MIDI come back only after a replug. The behaviour of Android's
 `claimInterface(force = true)` (`USBDEVFS_DISCONNECT`, then claim again)
 and of `releaseInterface` (`USBDEVFS_CONNECT` after the release) is from
 AOSP's `android_hardware_UsbDeviceConnection.cpp`. Neither has been run on

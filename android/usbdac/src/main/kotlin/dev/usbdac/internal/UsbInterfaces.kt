@@ -205,15 +205,15 @@ internal class ClaimedInterfaces private constructor(
         }
     }
 
-    /** Give every claim back once, ignoring failures; used where nothing can be reported. */
+    /** Give every claim back once; failures cannot be reported here, so they are logged. */
     fun release() {
-        runHandBack(handBackSteps(), handBackIo())
+        releaseLogged(handBackSteps(), handBackIo(), ::logWarning)
         claimed.clear()
     }
 
     /** Release every claim once; refuse configuration restoration if any hand-back failed. */
     fun releaseChecked() {
-        val failures = runHandBack(handBackSteps(), handBackIo())
+        val failures = runHandBack(handBackSteps(), handBackIo(), ::logWarning)
         claimed.clear()
         val first = failures.firstOrNull() ?: return
         failures.drop(1).forEach(first::addSuppressed)
@@ -221,7 +221,9 @@ internal class ClaimedInterfaces private constructor(
     }
 
     private fun handBackSteps(): List<HandBackStep> =
-        planHandBack(claimed.map { it.toInfo() }, inventory.map { it.toInfo() })
+        planHandBack(claimed.map { it.toInfo() }, inventory.map { it.toInfo() }) { id ->
+            parseInterfaceDriver(Native.usbInterfaceDriver(connection.fileDescriptor, id))
+        }
 
     private fun handBackIo(): HandBackIo = object : HandBackIo {
         fun owned(id: Int) = claimed.last { it.id == id }
@@ -283,6 +285,9 @@ internal sealed interface HandBackStep {
     /** `claimInterface(force = true)` on an interface the session did not claim. */
     data class Detach(override val id: Int) : HandBackStep
 
+    /** An interface the session did not claim and must not take; only logged, with [reason]. */
+    data class Skip(override val id: Int, val reason: String) : HandBackStep
+
     /** `releaseInterface` on an interface taken by [Detach]; skipped when that detach failed. */
     data class ReleaseDetached(override val id: Int) : HandBackStep
 }
@@ -293,6 +298,29 @@ internal interface HandBackIo {
     fun release(id: Int): Boolean
     fun detach(id: Int): Boolean
 }
+
+/** The kernel driver bound to an interface, from `USBDEVFS_GETDRIVER` on the session's usbfs fd. */
+internal sealed interface InterfaceDriver {
+    /** No driver is bound (`ENODATA`). */
+    object Unbound : InterfaceDriver
+
+    /** [name] is bound: `snd-usb-audio`, `usbfs` (any usbfs connection's claim), or another driver. */
+    data class Bound(val name: String) : InterfaceDriver
+
+    /** The request failed or was refused (a platform policy, for example), or could not be made. */
+    data class Unknown(val reason: String) : InterfaceDriver
+}
+
+/** Parse `Native.usbInterfaceDriver`: `driver:<name>`, `none` or `error:<reason>`. */
+internal fun parseInterfaceDriver(wire: String): InterfaceDriver = when {
+    wire.startsWith("driver:") -> InterfaceDriver.Bound(wire.removePrefix("driver:"))
+    wire == "none" -> InterfaceDriver.Unbound
+    wire.startsWith("error:") -> InterfaceDriver.Unknown(wire.removePrefix("error:"))
+    else -> InterfaceDriver.Unknown("unrecognised answer: $wire")
+}
+
+/** The name snd-usb-audio registers (`references/linux/sound/usb/card.c:1317`, `usb_audio_driver`). */
+private const val SND_USB_AUDIO = "snd-usb-audio"
 
 private fun InterfaceInfo.resetsOnRelease(): Boolean =
     alternateSetting == 0 && (interfaceSubclass == SUBCLASS_AUDIO_STREAMING || interfaceClass == 0xff)
@@ -328,8 +356,20 @@ private fun InterfaceInfo.isCardSecondary(): Boolean =
  * device is in the shutdown state" (`card.c:963-968`, `usb_audio_probe`). Interfaces of other
  * classes (HID buttons, for example) are never touched. A session that claimed no AudioControl
  * interface did not tear the card down and gives back only what it claimed.
+ *
+ * Android's force claim sends `USBDEVFS_DISCONNECT` after `EBUSY` whatever driver holds the
+ * interface, another process's usbfs claim included. So an interface is detached only when
+ * [driverOf] names `snd-usb-audio`, the stale binding this step exists to undo. One held by
+ * `usbfs` (another connection, possibly another app's MIDI) or by any other driver, one with no
+ * driver, and one whose driver cannot be read (the request failed, was refused or threw) is
+ * skipped and logged. On a build that refuses the query the hand-back is therefore what it was
+ * before: the microphone and MIDI come back only after a replug.
  */
-internal fun planHandBack(claimed: List<InterfaceInfo>, active: List<InterfaceInfo>): List<HandBackStep> {
+internal fun planHandBack(
+    claimed: List<InterfaceInfo>,
+    active: List<InterfaceInfo>,
+    driverOf: (Int) -> InterfaceDriver,
+): List<HandBackStep> {
     val (ownControl, ownOther) = claimed.asReversed().partition { it.isAudioControl }
     val steps = ownOther.flatMapTo(mutableListOf<HandBackStep>()) { info ->
         listOfNotNull(HandBackStep.Reset(info.id).takeIf { info.resetsOnRelease() }, HandBackStep.Release(info.id))
@@ -337,11 +377,21 @@ internal fun planHandBack(claimed: List<InterfaceInfo>, active: List<InterfaceIn
     if (ownControl.isNotEmpty()) {
         val claimedIds = claimed.map { it.id }.toSet()
         val others = active.filter { it.id !in claimedIds && (it.isAudioControl || it.isCardSecondary()) }
+        val taken = mutableSetOf<Int>()
+        for (id in others.map { it.id }.distinct()) {
+            val skip = when (val driver = runCatching { driverOf(id) }.getOrElse { InterfaceDriver.Unknown(it.toString()) }) {
+                InterfaceDriver.Bound(SND_USB_AUDIO) -> null
+                is InterfaceDriver.Bound -> "held by ${driver.name}"
+                InterfaceDriver.Unbound -> "no driver bound"
+                is InterfaceDriver.Unknown -> "driver unknown: ${driver.reason}"
+            }
+            if (skip == null) taken += id
+            steps += skip?.let { HandBackStep.Skip(id, it) } ?: HandBackStep.Detach(id)
+        }
         val secondaryIds = others.filter { it.isCardSecondary() }.map { it.id }.distinct()
         val controlIds = others.filter { it.isAudioControl }.map { it.id }.distinct().filterNot { it in secondaryIds }
-        others.map { it.id }.distinct().mapTo(steps) { HandBackStep.Detach(it) }
-        secondaryIds.mapTo(steps) { HandBackStep.ReleaseDetached(it) }
-        controlIds.mapTo(steps) { HandBackStep.ReleaseDetached(it) }
+        secondaryIds.filter { it in taken }.mapTo(steps) { HandBackStep.ReleaseDetached(it) }
+        controlIds.filter { it in taken }.mapTo(steps) { HandBackStep.ReleaseDetached(it) }
     }
     ownControl.mapTo(steps) { HandBackStep.Release(it.id) }
     return steps
@@ -352,7 +402,7 @@ internal fun planHandBack(claimed: List<InterfaceInfo>, active: List<InterfaceIn
  * step on an interface the session held. A failed [HandBackStep.Detach] is not a failure: the
  * session never owned that interface, and its [HandBackStep.ReleaseDetached] is skipped.
  */
-internal fun runHandBack(steps: List<HandBackStep>, io: HandBackIo): List<DacException> {
+internal fun runHandBack(steps: List<HandBackStep>, io: HandBackIo, log: (String) -> Unit = {}): List<DacException> {
     val failures = mutableListOf<DacException>()
     val detached = mutableSetOf<Int>()
     fun attempt(description: String, action: () -> Boolean): Boolean {
@@ -365,11 +415,21 @@ internal fun runHandBack(steps: List<HandBackStep>, io: HandBackIo): List<DacExc
         when (step) {
             is HandBackStep.Reset -> attempt("could not reset USB interface ${step.id}") { io.reset(step.id) }
             is HandBackStep.Release -> attempt("could not release USB interface ${step.id}") { io.release(step.id) }
-            is HandBackStep.Detach -> if (runCatching { io.detach(step.id) }.getOrDefault(false)) detached += step.id
+            is HandBackStep.Detach -> if (runCatching { io.detach(step.id) }.getOrDefault(false)) {
+                detached += step.id
+            } else {
+                log("could not take USB interface ${step.id} from snd-usb-audio; it may stay missing from Android until replug")
+            }
+            is HandBackStep.Skip -> log("left USB interface ${step.id} alone: ${step.reason}")
             is HandBackStep.ReleaseDetached -> if (step.id in detached) {
                 attempt("could not give USB interface ${step.id} back to Android") { io.release(step.id) }
             }
         }
     }
     return failures
+}
+
+/** [runHandBack] where nothing can be reported: every failure is logged instead. */
+internal fun releaseLogged(steps: List<HandBackStep>, io: HandBackIo, log: (String) -> Unit) {
+    runHandBack(steps, io, log).forEach { log(it.detail) }
 }

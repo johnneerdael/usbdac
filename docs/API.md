@@ -75,9 +75,12 @@ Android host using Rust directly does the following:
    `Dac::open`. The library duplicates the descriptor. The host keeps its
    connection open until the `Dac` is closed or dropped, then releases the
    interfaces: streaming interfaces first, then every other audio streaming,
-   MIDI and AudioControl interface of the device that it did not claim (claim
-   each with `claimInterface(iface, true)` and release it), and its
-   AudioControl interface last. Without that middle step Android re-creates the
+   MIDI and AudioControl interface of the device that it did not claim and
+   that `usbdac_core::usbfs_interface_driver(fd, n)` reports bound to
+   `snd-usb-audio` (claim each with `claimInterface(iface, true)` and release
+   it), and its AudioControl interface last. Skip an interface held by `usbfs`
+   or any other driver, one with no driver, and one whose driver cannot be
+   read. The force claim would unbind another process's claim too. Without that middle step Android re-creates the
    card without its microphone and MIDI until a replug, as `UsbDac` sessions
    avoid (`android/usbdac/.../internal/UsbInterfaces.kt`, `planHandBack`).
 
@@ -1179,6 +1182,7 @@ object Native {
 
     // Device: preflight, open, close, capabilities, negotiation, events, feedback capture
     @JvmStatic external fun baddDescriptorWitness(fd: Int, activeId: Int, snapshot: ByteArray): Int
+    @JvmStatic external fun usbInterfaceDriver(fd: Int, interfaceNumber: Int): String
     @JvmStatic external fun dacFeedbackPreflight(fd: Int, deviceInfoJson: String): String
     @JvmStatic external fun dacCapturePreflight(fd: Int, deviceInfoJson: String): String
     @JvmStatic external fun dacOpenCaptureDevice(fd: Int, deviceInfoJson: String, configJson: String?): Long
@@ -1305,6 +1309,11 @@ The exported symbols are `Java_dev_usbdac_internal_Native_<name>`.
   an open session: a duplicate shares the kernel's URB queue, so the witness's
   libusb context could reap the stream's transfers. The function does not check
   this itself.
+- `usbInterfaceDriver` asks the kernel which driver is bound to one interface
+  (`USBDEVFS_GETDRIVER` on `fd`, `usbdac_core::usbfs_interface_driver`). It
+  returns `driver:<name>`, `none` when no driver is bound, or `error:<reason>`
+  when the request failed or was refused, and never throws. It sends no USB
+  request and needs no claim. The Kotlin hand-back calls it at close.
 - `streamSetHostProcessing` is the buffering hint of `set_host_processing`.
 - The routing functions take and return JSON; a snapshot is an opaque id that
   belongs to one open DAC, and at most eight are kept. The vendor functions

@@ -227,7 +227,22 @@ Then every interface the session did not claim is detached with a force
 claim: AUDIO or VENDOR_SPEC class with the streaming or MIDI subclass (the
 classes `snd_usb_create_stream` binds), and any other AudioControl
 interface. Each detached interface is released, the secondaries first,
-and the session's own AudioControl is released last. The other
+and the session's own AudioControl is released last.
+
+The detach is gated on the bound driver. AOSP's force claim sends
+`USBDEVFS_DISCONNECT` after any `EBUSY`, and devio.c's DISCONNECT unbinds
+whatever driver is bound, another process's usbfs claim included. That
+would end a DAW's MIDI connection, or a system service's direct usbfs
+MIDI connection if a build has one. So each candidate is first queried
+with `USBDEVFS_GETDRIVER` on the session's usbfs fd
+(`usbdac_core::usbfs_interface_driver`, JNI `usbInterfaceDriver`). It is
+detached only when the answer is `snd-usb-audio`, the name
+`usb_audio_driver` registers (`card.c:1316-1317`). It is skipped and
+logged when the answer is `usbfs` or another driver, when no driver is
+bound (`ENODATA`, which needs no detach), and when the query fails or is
+refused, for example by an SELinux policy. On a build that refuses the
+query, hand-back is as it was before this section: the microphone and
+MIDI return only after a replug. The other
 AudioControl interfaces are included because the probe refuses a device
 whose old card is still held by one of them (`card.c:963-968`, "USB device
 is in the shutdown state"). A failed detach is skipped and is not an
@@ -240,7 +255,9 @@ not in `references/`. AOSP's `android_hardware_UsbDeviceConnection.cpp`
 force claim issues `USBDEVFS_DISCONNECT` and claims again after `EBUSY`,
 and its `releaseInterface` issues `USBDEVFS_CONNECT` after a successful
 release. Linux `drivers/usb/core/devio.c` maps those to
-`usb_driver_release_interface` and `device_attach`. Both were read
+`usb_driver_release_interface` and `device_attach`, and `proc_getdriver`
+copies the bound driver's name or returns `-ENODATA`. Whether Android's
+SELinux policy allows `USBDEVFS_GETDRIVER` for an app is not established. Both were read
 upstream, not in a pinned snapshot. For hardware acceptance, open a
 playback session on a headset or DAC with a microphone and MIDI, close it,
 and check that Android lists the input device and the MIDI port again
