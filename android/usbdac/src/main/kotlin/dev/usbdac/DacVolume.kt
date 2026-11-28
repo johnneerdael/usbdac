@@ -45,7 +45,8 @@ public data class StartupVolumeReport(
 )
 
 /**
- * The DAC's hardware volume (the Feature Unit's volume and mute control).
+ * The DAC's hardware volume (the volume and mute of the Feature Units on the stream's playback
+ * paths, driven together; see docs/sdk/controls.md).
  *
  * This is the volume to use with direct USB output: it changes the level in the DAC and leaves
  * the samples untouched, so the stream stays bit-perfect. Android's system volume does not

@@ -4005,6 +4005,10 @@ mod volume_unit_set_tests {
             reason.contains("start-up volume protection failed"),
             "{reason}"
         );
+        // A unit lowered before the other one failed is still on record, and
+        // hand-back puts it back.
+        assert!(hand_back_original_volume().is_ok());
+        assert_eq!(levels(&dac), (0, 0));
     }
 
     /// The control transfers of a one-unit route: open, set in dB, step, mute,
