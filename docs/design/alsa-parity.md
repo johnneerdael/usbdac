@@ -1969,6 +1969,23 @@ cancelled frames before it were odd in number, its first frame still repeats
 a marker. Both remaining cases need the per-packet results of a partly sent
 transfer or hardware evidence to close.
 
+The flush cancels its targets newest submission first
+(`flush_cancel::newest_first`). usbfs cancels one URB at a time and waits for
+it (`USBDEVFS_DISCARDURB` is `proc_unlinkurb` calling `usb_kill_urb`, Linux
+v6.12 `drivers/usb/core/devio.c:2005-2026`), and the controller keeps playing
+the rest meanwhile (xHCI turns a cancelled TD into No-op TRBs and restarts the
+ring behind it, `drivers/usb/host/xhci-ring.c:1083-1091, 1179-1185`). In slot
+order a transfer could be cut out of the middle of the queue while a later one
+still played, and the markers then repeated on the wire where the later one
+began; the USB/IP `dop-seek` mode found this (one such repeat per six-seek run
+before the change, none after). Newest first, every transfer submitted after a
+cancelled one is already back when that one is cancelled, so what plays is a
+prefix of the submission order, which `phase_after_flush` assumes. The same
+mode shows the remaining residual: a transfer the device consumed whose unlink
+still arrived first is given back cancelled (`usb_hcd_giveback_urb` reports
+`urb->unlinked`, `drivers/usb/core/hcd.c:1724-1731`), counts as not played, and
+the restart can repeat its last marker.
+
 ### Interface reset around a flush (FORCE_IFACE_RESET)
 
 `QUIRK_FLAG_FORCE_IFACE_RESET` is "Force an interface reset whenever stopping

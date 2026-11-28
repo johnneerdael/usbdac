@@ -48,6 +48,34 @@ pub(crate) fn flush_cancel_targets(
     }
 }
 
+/// The order to cancel flush `targets` in: newest submission first.
+///
+/// usbfs cancels one URB at a time and waits for it: `USBDEVFS_DISCARDURB` is
+/// `proc_unlinkurb`, which calls `usb_kill_urb`
+/// ([Linux devio.c](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/core/devio.c#L2005-L2026)),
+/// and the host controller keeps playing the other transfers in the meantime
+/// (xHCI turns a cancelled TD into No-op TRBs and rings the doorbell to restart
+/// the transfers queued behind it,
+/// [xhci-ring.c](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-ring.c#L1083-L1091)
+/// and [L1179-L1185](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-ring.c#L1179-L1185)).
+/// In slot order a transfer could be cut out of the middle of the queue while a
+/// later one still played, and a DoP stream's 0x05/0xFA markers would then
+/// repeat on the wire where the later one starts (the USB/IP `dop-seek`
+/// mode). Newest first, every transfer submitted after a cancelled one is
+/// already back when it is cancelled, so what plays stays a prefix of the
+/// submission order, as `transport::dop_phase::phase_after_flush` assumes.
+/// A slot with no submission time is taken as the newest.
+pub(crate) fn newest_first(
+    mut targets: Vec<usize>,
+    submitted_at: impl Fn(usize) -> Option<Instant>,
+) -> Vec<usize> {
+    targets.sort_by_key(|&slot| {
+        let at = submitted_at(slot);
+        std::cmp::Reverse((at.is_none(), at))
+    });
+    targets
+}
+
 /// What a transfer that libusb handed back stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Completion {
@@ -123,6 +151,31 @@ mod tests {
         // Nothing in flight at all, as during priming.
         assert!(flush_cancel_targets(4, [(false, 0, 0); 8]).is_empty());
         assert!(flush_cancel_targets(4, []).is_empty());
+    }
+
+    /// FMT-1, found by the USB/IP `dop-seek` mode: usbfs cancels one URB at a
+    /// time and the host controller keeps playing the others meanwhile, so a
+    /// cancellation in slot order can cut a transfer out of the middle of the
+    /// queue while a later one still plays: the DoP markers then repeat on the
+    /// wire where it starts. Newest first, everything after a cancelled
+    /// transfer is already back, and what plays stays a prefix of the queue.
+    #[test]
+    fn cancellations_run_from_the_newest_submission_to_the_oldest() {
+        let t0 = Instant::now();
+        let at = |ms: u64| Some(t0 + Duration::from_millis(ms));
+        // Slots refill in completion order, so slot index is not submission order.
+        let submitted = [at(4), at(6), at(0), at(2), None];
+        assert_eq!(
+            newest_first(vec![0, 1, 2, 3], |slot| submitted[slot]),
+            vec![1, 0, 3, 2]
+        );
+        // Held DoP silence appended after the old epoch is newer still.
+        assert_eq!(
+            newest_first(vec![2, 3, 1, 4], |slot| submitted[slot]),
+            vec![4, 1, 3, 2],
+            "a slot without a submission time sorts as the newest"
+        );
+        assert!(newest_first(Vec::new(), |slot| submitted[slot]).is_empty());
     }
 
     #[test]

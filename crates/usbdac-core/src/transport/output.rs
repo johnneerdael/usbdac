@@ -1750,6 +1750,11 @@ pub(super) fn run_usb_output_loop(
                 } else if dop_stream {
                     targets = with_held_dop_transfers(targets, flush_epoch, slot_state(&slots));
                 }
+                // usbfs cancels one URB at a time while the controller plays
+                // the rest: newest first, what plays stays a prefix of the
+                // queue (flush_cancel::newest_first, FMT-1).
+                let targets =
+                    crate::flush_cancel::newest_first(targets, |index| slots[index].submitted_at);
                 if dop_stream {
                     // Record the marker phase of everything on the bus before
                     // any of it comes back; refills wait until it all has. A
