@@ -1955,7 +1955,7 @@ pub(super) fn configure_capture_endpoint_guarded(
                     config: &config,
                     candidate,
                     choice: &choice,
-                    validity_control: source[5] & 0x04 != 0,
+                    source,
                 },
                 rate,
                 multiplied,
@@ -2057,8 +2057,10 @@ pub(super) fn configure_capture_endpoint_guarded(
                 reported_hz: reported,
             });
         }
+        // Clock Validity before the switch, with ALSA's single-rate
+        // exception as on playback (CLK2-1, clock.c:197-207, 692-694).
         if source[5] & 0x04 != 0
-            && get_clock_validity(&claimed.handle, candidate.control, choice.source_id) != Ok(true)
+            && capture_source_validity(claimed, candidate, &choice, source).is_err()
         {
             return Err(Error::ClockUnverified {
                 requested_hz: rate,
@@ -2096,8 +2098,9 @@ pub(super) fn configure_capture_endpoint_guarded(
         verify_uac2_clock_factors(&claimed.handle, &choice).map_err(Error::Control)?;
         let reported = get_wire_frequency(&claimed.handle, clock, Some(&choice)).ok();
         verify_capture_wire_rate(rate, reported)?;
+        // The same rule after the switch (CLK2-1).
         if source[5] & 0x04 != 0
-            && get_clock_validity(&claimed.handle, candidate.control, choice.source_id) != Ok(true)
+            && capture_source_validity(claimed, candidate, &choice, source).is_err()
         {
             return Err(Error::ClockUnverified {
                 requested_hz: rate,
@@ -2143,18 +2146,18 @@ struct UsbSwapCaptureActivation<'a> {
     config: &'a ConfigDescriptor,
     candidate: &'a CaptureEndpoint,
     choice: &'a ClockChoice,
-    /// The Clock Source advertises Clock Validity (bmControls D3..2).
-    validity_control: bool,
+    /// The Clock Source descriptor (UAC2 §4.7.2.1, Table 4-6).
+    source: &'a [u8],
 }
 
 impl SwapCaptureActivation for UsbSwapCaptureActivation<'_> {
+    /// Read only where the source advertises Clock Validity (bmControls
+    /// D2). A FALSE reading takes ALSA's single-rate exception, as on
+    /// playback (CLK2-1, clock.c:197-207).
     fn validity(&mut self) -> Option<Result<bool, String>> {
-        self.validity_control.then(|| {
-            get_clock_validity(
-                &self.claimed.handle,
-                self.candidate.control,
-                self.choice.source_id,
-            )
+        (self.source[5] & 0x04 != 0).then(|| {
+            capture_source_validity(self.claimed, self.candidate, self.choice, self.source)
+                .map(|()| true)
         })
     }
     fn read_raw(&mut self) -> Result<u32, String> {
@@ -2186,6 +2189,33 @@ impl SwapCaptureActivation for UsbSwapCaptureActivation<'_> {
             == Some(self.choice)
             && verify_uac2_clock_factors(&self.claimed.handle, self.choice).is_ok()
     }
+}
+
+/// Clock Validity of a UAC2 capture alternate's source during activation
+/// (`clock::capture_clock_validity`, CLK2-1): `source` is its Clock Source
+/// descriptor, whose bmAttributes (byte 4) and bmControls (byte 5) the rule
+/// reads; RANGE is read only after a FALSE reading.
+fn capture_source_validity(
+    claimed: &ClaimedHandle,
+    candidate: &CaptureEndpoint,
+    choice: &ClockChoice,
+    source: &[u8],
+) -> Result<(), String> {
+    clock::capture_clock_validity(
+        clock::Uac2ClockSource {
+            attributes: source[4],
+            controls: u32::from(source[5]),
+        },
+        Some(choice),
+        || {
+            clock::get_uac2_sampling_frequency_ranges(
+                &claimed.handle,
+                candidate.control,
+                choice.source_id,
+            )
+        },
+        || get_clock_validity(&claimed.handle, candidate.control, choice.source_id),
+    )
 }
 
 /// The UAC2 Clock Source descriptor (CLOCK_SOURCE, subtype 0x0A, UAC2
@@ -2249,7 +2279,8 @@ pub(super) trait SwapCaptureActivation {
 /// clock's owner sent the source its one swapped SET (`clock::program_swap_source`).
 /// Clock Validity FALSE refuses before and after the alternate switch, as
 /// Linux returns -ENXIO for an invalid clock after programming
-/// (references/linux/sound/usb/clock.c:692-694); the raw GET_CUR is logged
+/// (references/linux/sound/usb/clock.c:692-694), except where ALSA's
+/// single-rate exception holds (`clock::capture_clock_validity`, CLK2-1); the raw GET_CUR is logged
 /// and never compared (clock.c:672-677). The stream is rate-unverified
 /// through the playback gate (`swap_capture_gate`), which refuses a
 /// multiplied clock and `Quirk::RequireVerifiedRate` before any switch.

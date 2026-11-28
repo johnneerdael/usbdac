@@ -1591,6 +1591,62 @@ pub(super) fn active_clock_validity(
     )
 }
 
+/// Clock Validity of a UAC2 capture or duplex-input source, with the rules
+/// playback applies (`programmed_clock_validity`), CLK2-1. Linux prepares a
+/// capture stream through the same path as playback: `set_sample_rate_v2v3`
+/// calls `snd_usb_clock_find_source(chip, fmt, true)`, which runs
+/// `uac_clock_source_is_valid` on the source with the capture audioformat
+/// (references/linux/sound/usb/clock.c:320-326), and the check repeats after
+/// programming (clock.c:692-694). A FALSE reading therefore takes the
+/// single-rate exception for a directly linked internal clock on capture too
+/// (clock.c:197-207, Denon DJ controllers). `ranges` is read only after a
+/// FALSE reading. A failed read stays a refusal (clock.c:279-287). The errors
+/// are the ones the capture paths reported before. UAC3 capture does not come
+/// here and stays strict, as in Linux (clock.c:194, UAC_VERSION_2 only).
+pub(super) fn capture_clock_validity(
+    source: Uac2ClockSource,
+    choice: Option<&ClockChoice>,
+    ranges: impl FnOnce() -> Result<Vec<SamplingFrequencySubrange>, String>,
+    read: impl FnOnce() -> Result<bool, String>,
+) -> Result<(), String> {
+    let validity = programmed_clock_validity(
+        Some(source),
+        || {
+            terminal_links_source_directly(choice)
+                && ranges().is_ok_and(|ranges| single_discrete_rate(&ranges))
+        },
+        read,
+    );
+    match validity {
+        ProgrammedClockValidity::Valid | ProgrammedClockValidity::Unreported => Ok(()),
+        ProgrammedClockValidity::AssumedValid => {
+            log_warn!(
+                "[USB] Capture clock {:?}: reports invalid at its single rate; assumed valid as ALSA does for a directly linked internal clock (clock.c:197-207)",
+                choice.map(|choice| choice.source_id)
+            );
+            Ok(())
+        }
+        ProgrammedClockValidity::Invalid => Err("clock source reports invalid".into()),
+        ProgrammedClockValidity::Unavailable(error) => Err(error),
+    }
+}
+
+/// The source descriptor facts [`capture_clock_validity`] needs, with the
+/// controls the caller already holds. A source whose descriptor cannot be
+/// found counts as external (UAC2 §4.7.2.1 Table 4-6, D1..0 = 0b00), so the
+/// single-rate exception never applies to it.
+fn capture_source_facts(
+    handle: &DeviceHandle<Context>,
+    control: u8,
+    source: u8,
+    controls: u32,
+) -> Uac2ClockSource {
+    Uac2ClockSource {
+        attributes: uac2_clock_source(handle, control, source).map_or(0, |found| found.attributes),
+        controls,
+    }
+}
+
 /// Why the validity of a programmed clock was not established.
 struct ValidityFailure {
     invalid: bool,
@@ -2832,10 +2888,13 @@ impl crate::clock_resolution::ClockPlanIo for CaptureClockIo<'_> {
             let (allow, rate) = (self.usb.allow_program, self.usb.rate);
             self.program_attempted = allow && controls & 3 == 3;
             program_swap_route_source(self, source, controls, allow, rate)?;
-            crate::clock_resolution::clock_validity(controls, || {
-                get_programmed_clock_validity(self.usb.handle, self.usb.control, source)
-            })?;
-            return Ok(());
+            // With ALSA's single-rate exception, as on playback (CLK2-1).
+            return capture_clock_validity(
+                capture_source_facts(self.usb.handle, self.usb.control, source, controls),
+                self.factors,
+                || get_uac2_sampling_frequency_ranges(self.usb.handle, self.usb.control, source),
+                || get_programmed_clock_validity(self.usb.handle, self.usb.control, source),
+            );
         }
         let programmed = before != self.usb.rate;
         if programmed {
@@ -2849,14 +2908,19 @@ impl crate::clock_resolution::ClockPlanIo for CaptureClockIo<'_> {
         if self.read_frequency(source)? != self.usb.rate {
             return Err("capture clock frequency readback did not match".into());
         }
-        crate::clock_resolution::clock_validity(controls, || {
-            if programmed {
-                get_programmed_clock_validity(self.usb.handle, self.usb.control, source)
-            } else {
-                get_clock_validity(self.usb.handle, self.usb.control, source)
-            }
-        })?;
-        Ok(())
+        // With ALSA's single-rate exception, as on playback (CLK2-1).
+        capture_clock_validity(
+            capture_source_facts(self.usb.handle, self.usb.control, source, controls),
+            self.factors,
+            || get_uac2_sampling_frequency_ranges(self.usb.handle, self.usb.control, source),
+            || {
+                if programmed {
+                    get_programmed_clock_validity(self.usb.handle, self.usb.control, source)
+                } else {
+                    get_clock_validity(self.usb.handle, self.usb.control, source)
+                }
+            },
+        )
     }
 }
 fn capture_clock_mutates(
@@ -4368,6 +4432,102 @@ mod sampling_frequency_tests {
         );
         assert!(!terminal_links_source_directly(Some(&fallback)));
         assert!(!terminal_links_source_directly(None));
+    }
+
+    // CLK2-1: capture prepares through the same set_sample_rate_v2v3 →
+    // uac_clock_source_is_valid path as playback (clock.c:320-326, 692-694),
+    // so the single-rate exception (clock.c:197-207) applies to capture and
+    // duplex input too.
+    #[test]
+    fn capture_validity_takes_alsas_single_rate_exception() {
+        use crate::clock_resolution::{ClockHop, ClockResolution};
+        let hop = |id, kind| ClockHop { id, kind };
+        let choice = |path| ClockChoice {
+            control_interface: 0,
+            source_id: 9,
+            path,
+            resolution: ClockResolution::Resolved,
+        };
+        let direct = choice(vec![
+            hop(3, ClockHopKind::Terminal),
+            hop(9, ClockHopKind::Source),
+        ]);
+        let selected = choice(vec![
+            hop(3, ClockHopKind::Terminal),
+            hop(
+                5,
+                ClockHopKind::Selector {
+                    selected_pin: 1,
+                    pin_count: 1,
+                },
+            ),
+            hop(9, ClockHopKind::Source),
+        ]);
+        let range = |min, max, res| SamplingFrequencySubrange { min, max, res };
+        let single = || Ok(vec![range(48_000, 48_000, 0)]);
+        let two = || Ok(vec![range(44_100, 44_100, 0), range(48_000, 48_000, 0)]);
+        let source = |attributes, controls| Uac2ClockSource {
+            attributes,
+            controls,
+        };
+        let unread = || -> Result<Vec<SamplingFrequencySubrange>, String> {
+            panic!("RANGE is read only after a FALSE reading")
+        };
+        // Internal fixed clock (bmAttributes D1..0 = 0b01), validity readable.
+        let internal = source(1, 0x07);
+        assert_eq!(
+            capture_clock_validity(internal, Some(&direct), single, || Ok(false)),
+            Ok(())
+        );
+        assert_eq!(
+            capture_clock_validity(internal, Some(&direct), unread, || Ok(true)),
+            Ok(())
+        );
+        // Each condition of clock.c:203-206 is needed.
+        let invalid = Err("clock source reports invalid".to_string());
+        assert_eq!(
+            capture_clock_validity(source(0, 0x07), Some(&direct), single, || Ok(false)),
+            invalid
+        );
+        assert_eq!(
+            capture_clock_validity(internal, Some(&selected), single, || Ok(false)),
+            invalid
+        );
+        assert_eq!(
+            capture_clock_validity(internal, None, single, || Ok(false)),
+            invalid
+        );
+        assert_eq!(
+            capture_clock_validity(internal, Some(&direct), two, || Ok(false)),
+            invalid
+        );
+        assert_eq!(
+            capture_clock_validity(
+                internal,
+                Some(&direct),
+                || Err("stall".into()),
+                || { Ok(false) }
+            ),
+            invalid
+        );
+        // A failed read is not FALSE: no exception (clock.c:279-287).
+        assert_eq!(
+            capture_clock_validity(internal, Some(&direct), unread, || Err("stall".into())),
+            Err("stall".to_string())
+        );
+        // Unreported validity is not read; a reserved encoding refuses.
+        assert_eq!(
+            capture_clock_validity(source(1, 0x03), Some(&direct), unread, || {
+                panic!("unreported validity must not be read")
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            capture_clock_validity(source(1, 0x0b), Some(&direct), unread, || {
+                panic!("reserved validity must not be read")
+            }),
+            Err("clock validity access is reserved".to_string())
+        );
     }
 
     // Linux compares the raw GET_CUR with the request on a SWAP_RATES device

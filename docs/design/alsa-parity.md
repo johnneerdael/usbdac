@@ -935,7 +935,13 @@ its own reason. A PCM stream on a device with `SkipClockValidation`
 this check existed. ALSA's generic UAC2
 exception is ported with it (`clock.c:197-207`): a FALSE reading is
 treated as valid when the rate table has exactly one rate, the terminal's
-bCSourceID is the source itself and the clock type is not external. A
+bCSourceID is the source itself and the clock type is not external.
+UAC2 capture and duplex input apply the same rule
+(`clock::capture_clock_validity`, CLK2-1): the capture clock-route
+transaction and the capture activation, before and after the alternate
+switch, read RANGE only after a FALSE reading, as Linux runs the same
+`uac_clock_source_is_valid` for a capture format (`clock.c:320-326`,
+`692-694`). UAC3 stays strict, as in Linux (`clock.c:194`). A
 read-only Sampling Frequency Control is never written
 (`clock.c:607-610`); its current rate must equal the request. A failed
 advertised validity read stays a logged, non-fatal error after the
