@@ -183,6 +183,9 @@ struct ExpectedRead {
     address: Address,
     expected: Vec<u8>,
     recheck_on_alternate_change: bool,
+    /// A read that only a well-formed reply can act on (LIFE-3): a stall, a
+    /// failed transfer or a short reply is logged and tells nothing.
+    advisory: bool,
 }
 
 impl ExpectedRead {
@@ -196,6 +199,25 @@ impl ExpectedRead {
             },
             expected: expected.to_vec(),
             recheck_on_alternate_change: false,
+            advisory: false,
+        }
+    }
+
+    /// The Active Alternate Setting Control (AS_ACT_ALT_SETTING_CONTROL,
+    /// UAC2 §5.2.6.1.1, uac2_audio20.txt:6408-6424) of a streaming interface:
+    /// CUR is the alternate this stream set, or zero once the device has
+    /// dropped it.
+    ///
+    /// Advisory, as the Valid Alternate Settings read is
+    /// (`alternate_controls::live_availability`): Linux never sends it
+    /// (references/linux/sound/usb/format.c:556-561 reads the alternate
+    /// controls only for QUIRK_FLAG_VALIDATE_RATES; endpoint.c:920-955 reads
+    /// nothing after SET_INTERFACE), so an unanswered read is no proof the
+    /// alternate changed. Only a well-formed CUR naming another alternate is.
+    fn active_alternate(interface: u8, alternate: u8) -> Self {
+        Self {
+            advisory: true,
+            ..Self::new(interface, 0, 1, &[alternate])
         }
     }
 
@@ -230,6 +252,8 @@ fn add_read(reads: &mut Vec<ExpectedRead>, read: ExpectedRead) -> Result<(), Err
             )));
         }
         previous.recheck_on_alternate_change |= read.recheck_on_alternate_change;
+        // A strict expectation of the same control keeps its strict contract.
+        previous.advisory &= read.advisory;
     } else {
         reads.push(read);
     }
@@ -662,7 +686,10 @@ impl AudioStatus {
                         }
                     }
                     if controls.active {
-                        add_read(&mut reads, ExpectedRead::new(interface, 0, 1, &[alternate]))?;
+                        add_read(
+                            &mut reads,
+                            ExpectedRead::active_alternate(interface, alternate),
+                        )?;
                     }
                 }
             }
@@ -824,9 +851,9 @@ impl AudioStatus {
                             .map(|(_, response)| response)
                         })?;
                     } else {
-                        for index in triggered_reads(&endpoint.reads, bytes) {
-                            read_expected(claimed, &endpoint.reads[index], deadline)?;
-                        }
+                        notified_reads(&endpoint.reads, bytes, |read| {
+                            read_control(claimed, read.address, read.expected.len(), deadline)
+                        })?;
                         for index in triggered_faults(&endpoint.faults, bytes) {
                             let fault = &endpoint.faults[index];
                             if read_fault(claimed, fault.address, deadline)? {
@@ -958,12 +985,57 @@ fn descriptor_error(error: rusb::Error) -> Error {
     }
 }
 
+/// The reads a status interrupt `packet` names, each checked against what
+/// this stream set up (`check_expected`).
+fn notified_reads(
+    reads: &[ExpectedRead],
+    packet: &[u8],
+    mut read: impl FnMut(&ExpectedRead) -> Result<(usize, Vec<u8>), Error>,
+) -> Result<(), Error> {
+    for index in triggered_reads(reads, packet) {
+        check_expected(&reads[index], read(&reads[index]))?;
+    }
+    Ok(())
+}
+
 fn read_expected(
     claimed: &ClaimedHandle,
     read: &ExpectedRead,
     deadline: Instant,
 ) -> Result<(), Error> {
-    let (result, response) = read_control(claimed, read.address, read.expected.len(), deadline)?;
+    check_expected(
+        read,
+        read_control(claimed, read.address, read.expected.len(), deadline),
+    )
+}
+
+/// Whether a status read still says what this stream set up. A strict read
+/// fails on anything but the exact value. An advisory read fails only on a
+/// well-formed reply (exactly the expected length) with another value; a
+/// failed transfer or a short reply is logged as no information. A gone
+/// device is an error either way.
+fn check_expected(
+    read: &ExpectedRead,
+    reply: Result<(usize, Vec<u8>), Error>,
+) -> Result<(), Error> {
+    let reply = match reply {
+        Err(Error::DeviceLost) => return Err(Error::DeviceLost),
+        Ok((length, _)) if read.advisory && length != read.expected.len() => {
+            Err(format!("{length}-byte reply"))
+        }
+        Err(error) if read.advisory => Err(error.to_string()),
+        other => Ok(other?),
+    };
+    let (result, response) = match reply {
+        Ok(reply) => reply,
+        Err(reason) => {
+            log_warn!(
+                "[USB] Active Alternate Setting of interface {} unavailable after a status interrupt ({reason}); streaming continues",
+                read.address.interface
+            );
+            return Ok(());
+        }
+    };
     if result != read.expected.len() || response[..read.expected.len()] != read.expected {
         return Err(Error::Control(format!(
             "Audio status changed or invalid readback for {:?}: expected {:?}, received {:?}",
@@ -1471,6 +1543,61 @@ mod tests {
                 .reads
                 .is_empty()
         );
+    }
+
+    // LIFE-3: the Active Alternate Setting Control is advisory. Linux never
+    // reads it (references/linux/sound/usb/format.c:556-561 sends the
+    // alternate-setting requests only for QUIRK_FLAG_VALIDATE_RATES, and
+    // endpoint.c:920-955 sends none after SET_INTERFACE). After the device
+    // notifies a change of it (UAC2 §5.2.6.1.1, uac2_audio20.txt:6408-6424),
+    // a stalled, short or failed read tells nothing: the stream keeps going.
+    // Only a well-formed CUR that names another alternate (zero: the device
+    // dropped it) stops the stream, as before.
+    #[test]
+    fn an_active_alternate_interrupt_stops_only_on_a_well_formed_other_alternate() {
+        let reads = vec![ExpectedRead::active_alternate(3, 2)];
+        let notification = [0, 1, 0, 1, 3, 0];
+        let stall = || Err(Error::Control("Audio status read: Broken pipe".into()));
+        assert_eq!(notified_reads(&reads, &notification, |_| stall()), Ok(()));
+        assert_eq!(
+            notified_reads(&reads, &notification, |_| Ok((0, vec![]))),
+            Ok(()),
+            "a short reply is no information"
+        );
+        assert_eq!(
+            notified_reads(&reads, &notification, |_| Ok((1, vec![2]))),
+            Ok(())
+        );
+        for other in [0, 1] {
+            assert!(matches!(
+                notified_reads(&reads, &notification, |_| Ok((1, vec![other]))),
+                Err(Error::Control(_))
+            ));
+        }
+        assert_eq!(
+            notified_reads(&reads, &notification, |_| Err(Error::DeviceLost)),
+            Err(Error::DeviceLost)
+        );
+        // The same during revalidation, which checks every read.
+        assert_eq!(check_expected(&reads[0], stall()), Ok(()));
+        assert!(check_expected(&reads[0], Ok((1, vec![0]))).is_err());
+    }
+
+    // The clock, selector and multiplier expectations keep their strict
+    // contract: a stalled read of one of them still stops the stream.
+    #[test]
+    fn a_stalled_clock_expectation_still_stops_the_stream() {
+        let reads = vec![ExpectedRead::new(1, 9, 1, &48_000u32.to_le_bytes())];
+        assert!(
+            notified_reads(&reads, &[0, 1, 0, 1, 1, 9], |_| Err(Error::Control(
+                "stall".into()
+            )))
+            .is_err()
+        );
+        // Merged with a strict read of the same address, the strict one wins.
+        let mut merged = vec![ExpectedRead::new(3, 0, 1, &[2])];
+        add_read(&mut merged, ExpectedRead::active_alternate(3, 2)).unwrap();
+        assert!(check_expected(&merged[0], Err(Error::Control("stall".into()))).is_err());
     }
 
     #[test]

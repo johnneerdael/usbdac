@@ -178,7 +178,9 @@ and a stall or a wrong byte failed the open. The AudioControl status
 monitor still reads it when the device itself sends an interrupt for the
 active alternate (see "AudioControl notifications during a stream"); a
 reserved pair there is read as no control instead of failing the stream
-start.
+start. That read is advisory too: a stall or a short reply, after the
+interrupt or during revalidation, is logged and the stream keeps going.
+Only a well-formed reply naming another alternate stops it.
 
 For hardware acceptance, capture the Valid Alternate Settings read after
 clock selection on a device that advertises it. Exercise an unavailable
@@ -572,7 +574,10 @@ and vendor notifications do not change stream timing evidence.
 [USB-IF ADC3 §6.1 via IEC](https://webstore.iec.ch/en/publication/63921)
 
 Stop the stream if a relevant readback fails or disagrees with the
-active route. For playback, clear the verified clock and feedback lock
+active route. The Active Alternate Setting readback is the exception: it
+is advisory (Linux never reads it, `format.c` 556-561), so a stall or a
+short reply is logged and the stream keeps going; only a well-formed
+reply naming another alternate stops it. For playback, clear the verified clock and feedback lock
 before reporting the failure. A subsequent negotiation can select a
 different alternate or clock. Retire the interrupt transfer together
 with the stream's USB work before releasing interfaces or power.
