@@ -2273,13 +2273,23 @@ mod tests {
                 max: 44_100,
                 res: 0,
             }]);
-            assert!(refuse(&mut miss).is_err(), "GET_RANGE misses 48 kHz");
+            assert!(
+                matches!(refuse(&mut miss), Err(Error::Unsupported { .. })),
+                "GET_RANGE misses 48 kHz"
+            );
             let mut empty = SwapSource::new(48_000);
             empty.ranges = Ok(vec![]);
-            assert!(refuse(&mut empty).is_err(), "empty GET_RANGE");
+            assert!(
+                matches!(refuse(&mut empty), Err(Error::Unsupported { .. })),
+                "empty GET_RANGE"
+            );
             let mut failed = SwapSource::new(48_000);
             failed.ranges = Err("stall".into());
-            assert!(refuse(&mut failed).is_err(), "GET_RANGE failed");
+            assert_eq!(
+                refuse(&mut failed),
+                Err(Error::Control("stall".into())),
+                "GET_RANGE failed"
+            );
         });
     }
     #[test]
