@@ -1459,8 +1459,9 @@ fn start_stream_inner_with_capture(
     // change and fails with -ENXIO (references/linux/sound/usb/clock.c:692-694;
     // UAC2 §5.2.5.1.2, uac2_audio20.txt:5328-5329), so an explicit FALSE
     // refuses the stream here too, except under ALSA's single-rate rule
-    // (clock.c:197-207) or the device's SkipClockValidation quirk. A control
-    // that does not answer is logged, as before.
+    // (clock.c:197-207) or, for PCM without a multiplier, the device's
+    // SkipClockValidation quirk. A control that does not answer is logged,
+    // as before.
     if let Some(clock) = clock {
         let validity = active_clock_validity(&claimed_handle.handle, clock, uac2_choice);
         log_info!(
@@ -1472,7 +1473,12 @@ fn start_stream_inner_with_capture(
         );
         if validity == ProgrammedClockValidity::Invalid {
             post_alt_readback_hz = None;
-            if !settings().skip_clock_validation() {
+            // Same scope as the readback skip above: PCM without a multiplier,
+            // already admitted only through the unverified tier.
+            let tolerated = settings().skip_clock_validation()
+                && !multiplied_clock
+                && playback_format.dsd_transport == DsdTransportMode::None;
+            if !tolerated {
                 let refusal = format!(
                     "USB direct refused: clock {} reports Clock Validity FALSE at {}Hz after the alternate switch",
                     clock.clock_id, playback_format.sample_rate
@@ -1498,6 +1504,14 @@ fn start_stream_inner_with_capture(
                     reported_hz: reported_sample_rate.filter(|rate| *rate > 0),
                 });
             }
+            // The quirk keeps the stream, never a verified clock.
+            clock_verification_passed = false;
+            set_clock_verification(
+                clock_control_attempted,
+                clock_control_succeeded,
+                false,
+                reported_sample_rate,
+            );
             log_warn!(
                 "[clock-diag] Clock {} reports Clock Validity FALSE at {}Hz; SkipClockValidation keeps the stream, unverified",
                 clock.clock_id,
