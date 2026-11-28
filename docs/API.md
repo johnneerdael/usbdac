@@ -1000,7 +1000,10 @@ counting a write it could not read back at the louder of the level before and
 the level written; `muted` is unknown when the units disagree. A mute or
 unmute whose writes all succeeded but whose read-back fails counts as failed
 part-way: an unmute on several units is muted again, and otherwise the cached
-state is forgotten rather than left saying muted. A level at or
+state is forgotten rather than left saying muted. On a route with one unit, an
+unmute whose SET itself fails (a STALL, or a timeout the DAC may have acted on)
+forgets the cached state too; a mute whose SET fails leaves it as it was, so it
+says muted only if an earlier read-back confirmed it. A level at or
 below `range().min_db` (`set_db(f64::NEG_INFINITY)`, `set_fraction(0.0)`) is
 the bottom of the control: every unit goes to its level at that floor, or stays
 where it is when that is quieter, so no unit is raised and a silent unit (CUR

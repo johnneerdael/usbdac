@@ -2561,6 +2561,61 @@ mod hardware_volume_without_a_stream_tests {
         assert_eq!(cached_volume_state(), None);
     }
 
+    /// Follow-up F1 (hearing safety): an unmute SET that fails (a STALL, or a
+    /// timeout after the DAC acted on it) may have reached the unit, so the
+    /// cached state that said muted is not kept.
+    #[test]
+    fn an_unmute_whose_set_fails_is_never_reported_muted() {
+        for timed_out in [false, true] {
+            let dac = Registered::new(true, true);
+            write_mute(true).unwrap();
+            assert_eq!(cached_volume_state().unwrap().muted, Some(true));
+            {
+                let mut fake = dac.dac.lock().unwrap();
+                if timed_out {
+                    fake.writes_apply_then_fail = true;
+                } else {
+                    fake.fail_writes = true;
+                }
+            }
+            assert!(write_mute(false).is_err(), "timed out: {timed_out}");
+            assert_eq!(
+                dac.dac.lock().unwrap().muted,
+                !timed_out,
+                "a timed-out unmute took effect, a STALL did not"
+            );
+            assert_ne!(
+                cached_volume_state().and_then(|state| state.muted),
+                Some(true),
+                "timed out: {timed_out}: an unmute that may have happened is not reported muted"
+            );
+        }
+    }
+
+    /// Follow-up F1 (hearing safety): a mute SET that fails is not reported
+    /// as a mute, whether the DAC took it (a timeout) or not (a STALL).
+    #[test]
+    fn a_mute_whose_set_fails_is_never_reported_muted() {
+        for timed_out in [false, true] {
+            let dac = Registered::new(true, true);
+            assert_eq!(cached_volume_state().unwrap().muted, Some(false));
+            {
+                let mut fake = dac.dac.lock().unwrap();
+                if timed_out {
+                    fake.writes_apply_then_fail = true;
+                } else {
+                    fake.fail_writes = true;
+                }
+            }
+            assert!(write_mute(true).is_err(), "timed out: {timed_out}");
+            assert_ne!(
+                cached_volume_state().and_then(|state| state.muted),
+                Some(true),
+                "timed out: {timed_out}: a mute nothing verified is not reported"
+            );
+        }
+    }
+
     #[test]
     fn db_and_step_writes_work_with_the_stream_stopped_and_are_verified() {
         let dac = Registered::new(true, true);

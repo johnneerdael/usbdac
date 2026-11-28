@@ -1205,11 +1205,19 @@ pub(crate) fn write_mute(muted: bool) -> Result<VolumeState, String> {
             muted,
         ) {
             // The failed one too: the SET may have reached the DAC.
-            return if multi {
-                stop(index + 1, error)
-            } else {
-                Err(error)
-            };
+            if multi {
+                return stop(index + 1, error);
+            }
+            // Follow-up F1 (hearing safety): a failed control transfer does
+            // not say the DAC ignored it (a timeout can leave the SET
+            // applied), so a failed unmute must not leave the cache saying
+            // muted: it is forgotten, as after a failed read-back below. A
+            // failed mute keeps the cache, which says muted only when a
+            // read-back already confirmed it, so it never reports this mute.
+            if !muted {
+                publish_or_forget(state.hardware_volume_generation, None);
+            }
+            return Err(error);
         }
     }
     // Final review, item 2 (hearing safety): every SET above succeeded, so a

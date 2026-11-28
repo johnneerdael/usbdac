@@ -29,6 +29,9 @@ pub(crate) struct FakeDac {
     pub fail_writes: bool,
     /// Unit `UNIT` takes this many more SET_CURs, then fails every one after.
     pub writes_before_failing: Option<usize>,
+    /// Unit `UNIT` takes every SET_CUR and then reports it failed, as a
+    /// control transfer that timed out after the DAC acted on it does.
+    pub writes_apply_then_fail: bool,
     /// Once unit `UNIT` has taken a SET_CUR, every read of it fails.
     pub reads_fail_after_a_write: bool,
     /// Holds the next volume SET_CUR: reports on the sender that it has
@@ -254,6 +257,9 @@ fn answer(
             dac.mute_writes.push(muted);
         }
         _ => return Err(std::io::Error::other("unknown control selector")),
+    }
+    if !reading && dac.lock().unwrap().writes_apply_then_fail {
+        return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
     }
     Ok(data.len())
 }
