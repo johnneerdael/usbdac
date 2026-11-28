@@ -42,7 +42,7 @@ For support captures, use the [USB playback report guide](support-diagnostics.md
 
 ## Status
 
-This guide covers usbdac 0.1.23.
+This guide covers usbdac 0.1.24.
 
 - **Software coverage is recorded by revision.** Rust and Kotlin tests cover protocol and control behavior without a DAC; Android checks and builds cover the library and sample for four processor types. See the [release validation scope](evidence.md#release-validation-scope) for the limits of those checks and for the QEMU playback check, which ran in a virtual machine and not on a DAC.
 - **Hardware testing is still limited.** On a OnePlus 15, the Android validator played its exact-format matrix on seven DACs, and every format passed USB delivery bit-perfect: the iBasso DC04U and an SMSL USB AUDIO (PCM to 768 kHz, native DSD to DSD512 under the source-backed quirk policy), a Schiit Unison Modius E (PCM to 192 kHz), the Hidizs AP80 Pro-X (PCM to 384 kHz, native DSD to DSD256), a Topping D10 Balanced (PCM to 384 kHz, DoP DSD64–DSD128), a Soundcraft Notepad-8FX (PCM at 44.1/48 kHz) and an AYINO HD950 (UAC1, 16-bit/48 kHz). On Apple Silicon macOS the validator also passed 2 of 2 exact legs on an SMSL A50 Pro (UAC1, 16-bit/48 kHz). The total is 164 exact-format cases: 119 PCM, 26 DoP carrier and 19 native DSD. The DoP rows prove the carrier only; nothing on the analog side was observed. Earlier builds played the AP80 Pro-X and the DC04U in the SDK sample and in Flick. Implicit feedback, UAC3 and BADD, capture and duplex, routing controls, DoP decoding by the DAC, the Android-managed output, AAudio and macOS high-rate playback have not been run on a device. [Hardware validation](hardware.md), [hardware status](evidence.md#hardware-status)
