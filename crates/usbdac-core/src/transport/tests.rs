@@ -5397,3 +5397,118 @@ mod volume_degraded_discovery_tests {
         assert_eq!(route.primary().feature_unit_id, UNIT);
     }
 }
+
+/// VOL-5: a read-back is accepted when it equals the write or lies at most one
+/// device step below it (UAC1 §5.2.2.4.3.2 lets a DAC round; a DAC whose RES is
+/// finer than its real step clips down, ALSA mixer.c:1366-1371), never when it
+/// is louder; the level reported is the one read back.
+#[cfg(test)]
+mod volume_readback_tolerance_tests {
+    use super::fake_dac::{self, Registered, UNIT};
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    const DB: i16 = 256;
+
+    fn one_unit() -> AudioControlTopology {
+        topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(2, UNIT, 0x0301)],
+        )
+    }
+
+    /// A DAC advertising `resolution`, whose level starts at 0 dB.
+    fn dac_with(resolution: i16) -> Registered {
+        let dac = registered(&[], 0);
+        dac.dac.lock().unwrap().range = Some(RawRange {
+            min: -80 * DB,
+            max: 0,
+            resolution,
+        });
+        dac
+    }
+
+    fn open_with(dac: &Registered, startup: crate::config::StartupVolume) {
+        dac.configure(crate::config::DacConfig {
+            startup_volume: startup,
+            ..Default::default()
+        });
+        let _hold = HARDWARE_VOLUME_MUTEX.lock();
+        let route = discover_hardware_volume_control_for_terminal(
+            &fake_dac::device(),
+            &one_unit(),
+            USB_IT,
+            2,
+        )
+        .unwrap();
+        adopt_volume_control(&fake_dac::device(), route);
+    }
+
+    fn level(dac: &Registered) -> i16 {
+        dac.dac.lock().unwrap().volume[0]
+    }
+
+    #[test]
+    fn a_dac_that_steps_coarser_than_its_res_is_verified_at_the_level_it_took() {
+        // RES 1/256 dB advertised, 1 dB applied: writes clip down to a whole dB.
+        let dac = dac_with(1);
+        dac.dac.lock().unwrap().applies_step = Some(DB);
+        open_with(&dac, crate::config::StartupVolume::Keep);
+        assert!(has_hardware_volume());
+        // -20.3 dB is raw -5197; the DAC takes -21 dB.
+        let state = write_volume_db(-20.3).expect("accepted");
+        assert_eq!(level(&dac), -21 * DB);
+        assert_eq!(state.db, -21.0, "the reported level is the read-back");
+        assert_eq!(cached_volume_state().unwrap().db, -21.0);
+    }
+
+    #[test]
+    fn one_device_step_below_is_accepted_two_or_louder_are_not() {
+        let dac = dac_with(DB);
+        open_with(&dac, crate::config::StartupVolume::Keep);
+        dac.dac.lock().unwrap().readback_offset = -DB;
+        let state = write_volume_db(-20.0).expect("one step below");
+        assert_eq!(state.db, -21.0);
+
+        dac.dac.lock().unwrap().readback_offset = -2 * DB;
+        assert!(write_volume_db(-10.0).is_err(), "two steps below");
+
+        dac.dac.lock().unwrap().readback_offset = 1;
+        let error = write_volume_db(-30.0).expect_err("louder than the write");
+        assert!(error.contains("verification failed"), "{error}");
+    }
+
+    #[test]
+    fn the_start_up_cut_is_verified_at_the_quieter_level_the_dac_took() {
+        let dac = dac_with(1);
+        dac.dac.lock().unwrap().applies_step = Some(DB);
+        // -40.3 dB is raw -10317 on the advertised lattice; the DAC takes -41 dB.
+        open_with(
+            &dac,
+            crate::config::StartupVolume::Attenuate { max_db: -40.3 },
+        );
+        assert!(has_hardware_volume(), "the cut happened and was read back");
+        assert_eq!(level(&dac), -41 * DB);
+        let report = startup_report().unwrap();
+        assert!(report.attenuated);
+        assert_eq!(
+            report.applied_db,
+            vec![-41.0],
+            "the read-back, not the target"
+        );
+        assert!(!report.clamped_to_minimum);
+    }
+
+    #[test]
+    fn a_start_up_cut_that_reads_back_louder_than_asked_is_not_a_cut() {
+        let dac = dac_with(DB);
+        dac.dac.lock().unwrap().readback_offset = DB;
+        open_with(&dac, crate::config::StartupVolume::default());
+        assert!(!has_hardware_volume(), "-39 dB is not the -40 dB asked");
+        assert_eq!(
+            ensure_volume_if_required(true),
+            Err(crate::Error::VolumeUnavailable)
+        );
+    }
+}

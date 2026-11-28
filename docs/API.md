@@ -954,8 +954,12 @@ volume.hand_back() -> Result<bool>
 - `step(direction, steps)` moves by `1/steps` of the 0..1 curve and always by at
   least one DAC step. At either end it returns the current level.
 - Writes are verified by reading the level back; a multi-channel write that
-  fails restores the channels already written. A readback that differs from the
-  write is `Error::Control`.
+  fails restores the channels already written. A readback equal to the write,
+  or at most one DAC step below it, is accepted (UAC 1.0 lets a DAC round, and
+  some DACs apply a coarser step than their RES: a read-back that is the write
+  clipped down to RES doubled, up to 1 dB, is accepted too), and the level
+  returned and cached is the one read back. A readback louder than the write,
+  or further below it, is `Error::Control`.
 - `original_db()` is the level the DAC had the first time the library read it
   (before any write, so before the start-up attenuation), if all channels
   agreed. `hand_back()` writes it back, each channel its own original, and ends
@@ -992,6 +996,10 @@ the level alone. The step runs once per `open` and per volume route: a level the
 host sets afterwards is never pulled back, a stream that opens later does not
 repeat it, and a stream that plays through another Feature Unit gets the same
 protection for that unit, with its own recorded original.
+
+A start-up channel that reads back at most one DAC step below the ceiling level
+written counts as lowered, and `applied_db` is the level read back; one that
+reads back louder than written does not.
 
 If a write or the read-back fails, on any unit of the route, the attenuation is
 not verified: the control is treated as **unusable** (the branch behind that

@@ -3,8 +3,8 @@ use crate::config::StartupVolume;
 use crate::volume::StartupVolumeReport;
 use crate::volume::{raw_to_db, VolumeRange as PublicVolumeRange, VolumeState};
 use crate::volume_control::{
-    plan_startup_attenuation, single_level, step_target_raw, HardwareVolumeSnapshot, SameRoute,
-    VolumeCurve,
+    plan_startup_attenuation, readback_matches, single_level, step_target_raw,
+    HardwareVolumeSnapshot, SameRoute, VolumeCurve,
 };
 
 pub(super) fn playback_volume_curve() -> VolumeCurve {
@@ -774,7 +774,11 @@ pub(super) fn apply_android_usb_hardware_volume(
     {
         let expected = crate::volume_control::common_channel_volume(channels);
         let target = expected.unwrap_or(requested);
-        if expected != Some(raw) {
+        // VOL-5: the DAC may round down by up to one step (readback_matches);
+        // the snapshot published is what it reads, never the target.
+        if !expected.is_some_and(|expected| {
+            crate::volume_control::readback_matches(expected, raw, &unit.ranges)
+        }) {
             dev_eprintln!(
                 "[VolFlow] post-SET_CUR volume mismatch on unit {}: expected raw {target} got {raw}",
                 unit.feature_unit_id
@@ -1676,14 +1680,21 @@ fn align_route_units(
         targets.push(unit_targets);
     }
     if wrote {
-        for (unit, targets) in route.units().iter().zip(&targets) {
+        for (unit, targets) in route.units().iter().zip(targets.iter_mut()) {
             let after = read_channel_volumes(device, unit)?;
-            if &after != targets {
+            // VOL-5: at most one device step below, never above; the report
+            // below uses what was read.
+            if after.len() != targets.len()
+                || !targets.iter().zip(&after).all(|(&target, &read)| {
+                    crate::volume_control::readback_matches(target, read, &unit.ranges)
+                })
+            {
                 return Err(format!(
                     "feature unit {}: the alignment could not be verified: wrote {targets:?}, the DAC reads {after:?}",
                     unit.feature_unit_id
                 ));
             }
+            *targets = after;
         }
     }
     // Review round 3, fix 4: the report agrees with the published state, whose
@@ -1799,13 +1810,23 @@ pub(super) fn apply_startup_volume(
             lowered = true;
         }
     }
+    let mut targets = targets;
     if lowered {
         let after = read_back()?;
-        if after != targets {
+        // VOL-5: a channel may read back at most one device step below what
+        // was written (crate::volume_control::readback_matches), never above.
+        // The report gives the level read back: it is the level the DAC is at.
+        if after.len() != targets.len()
+            || !targets
+                .iter()
+                .zip(&after)
+                .all(|(&target, &read)| readback_matches(target, read, ranges))
+        {
             return Err(format!(
                 "the attenuation could not be verified: wrote {targets:?}, the DAC reads {after:?}"
             ));
         }
+        targets = after;
     }
     let db = |raws: &[i16]| {
         raws.iter()

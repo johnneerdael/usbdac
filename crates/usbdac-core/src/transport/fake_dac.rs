@@ -43,6 +43,13 @@ pub(crate) struct FakeDac {
     pub requests: Vec<FakeRequest>,
     /// Unit `UNIT` has taken a SET_CUR.
     pub wrote: bool,
+    /// Unit `UNIT` applies a volume SET_CUR clipped down to this lattice
+    /// (steps from its range minimum), as a DAC whose RES is finer than its
+    /// real step does (ALSA mixer.c:1366-1371).
+    pub applies_step: Option<i16>,
+    /// Added to what unit `UNIT` takes on a volume SET_CUR (after
+    /// `applies_step`): the read-back differs from the write by this much.
+    pub readback_offset: i16,
 }
 
 /// A Feature Unit other than `UNIT`.
@@ -222,7 +229,16 @@ fn answer(
             let raw = i16::from_le_bytes([data[0], data[1]]);
             let mut dac = dac.lock().unwrap();
             if !dac.ignore_volume_writes {
-                dac.volume[channel] = raw;
+                let min = i32::from(dac.range.unwrap_or_else(default_range).min);
+                let applied = match dac.applies_step {
+                    Some(step) => {
+                        let step = i32::from(step);
+                        min + (i32::from(raw) - min).div_euclid(step) * step
+                    }
+                    None => i32::from(raw),
+                } + i32::from(dac.readback_offset);
+                dac.volume[channel] =
+                    applied.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             }
             dac.volume_writes.push((channel as u16, raw));
         }

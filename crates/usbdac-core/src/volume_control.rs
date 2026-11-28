@@ -197,6 +197,58 @@ pub(crate) fn quantize_db(db: f64, ranges: &[RawRange]) -> i16 {
         .unwrap_or(min)
 }
 
+/// The largest real step, in 1/256 dB, the read-back check infers for a DAC
+/// whose advertised RES is finer than the step it applies: 1 dB.
+const MAX_INFERRED_STEP: i32 = 256;
+
+/// Whether `read`, read back after writing `target`, shows that the DAC took
+/// the write (VOL-5 of the 2026-11-28 grounding review): it is `target`, or it
+/// is quieter than `target` by at most one device step. UAC1 §5.2.2.4.3.2
+/// (references/usb-if/text/uac1_audio10.txt:3914-3921): the Volume Control "may
+/// round the wVolume attribute value to its closest available setting" and
+/// reports the rounded setting. ALSA (references/linux/sound/usb/mixer.c:
+/// 1366-1396, check_volume_control_res): "Some devices report smaller
+/// resolutions than actually reacting. They don't return errors but simply
+/// clip to the lower aligned value"; ALSA finds the real step by doubling RES
+/// until a write reads back. Here no probe is written: a read-back below
+/// `target` is accepted when it is within one advertised step of it, or when
+/// it is `target` clipped down to a lattice of RES doubled k times (at most
+/// [`MAX_INFERRED_STEP`]), counted from the range's minimum or from 0 dB.
+///
+/// A read-back louder than `target` is never accepted (controller ruling,
+/// 2026-11-28): the write would not be the cut it claims. Callers report the
+/// read-back level, not `target`.
+pub(crate) fn readback_matches(target: i16, read: i16, ranges: &[RawRange]) -> bool {
+    if read == target {
+        return true;
+    }
+    let (min, _) = volume_bounds(ranges);
+    if read > target || read < min || target == crate::volume::RAW_SILENCE {
+        return false;
+    }
+    let below = i32::from(target) - i32::from(read);
+    let Some(range) = ranges
+        .iter()
+        .find(|range| target >= range.min && target <= range.max)
+        .or_else(|| ranges.first())
+    else {
+        return false;
+    };
+    let resolution = i32::from(range.resolution).max(1);
+    if below <= resolution {
+        return true;
+    }
+    let mut step = resolution * 2;
+    while step <= MAX_INFERRED_STEP {
+        let aligned = |origin: i32| (i32::from(read) - origin).rem_euclid(step) == 0;
+        if below < step && (aligned(i32::from(range.min)) || aligned(0)) {
+            return true;
+        }
+        step *= 2;
+    }
+    false
+}
+
 /// The levels the start-up step wants, from the levels the channels have now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StartupPlan {
@@ -462,6 +514,37 @@ pub(crate) fn read_hardware_volume_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_back_is_accepted_at_most_one_step_below_and_never_above() {
+        let one_db = [RawRange {
+            min: -80 * 256,
+            max: 0,
+            resolution: 256,
+        }];
+        assert!(readback_matches(-5120, -5120, &one_db));
+        assert!(readback_matches(-5120, -5376, &one_db), "one step below");
+        assert!(!readback_matches(-5120, -5632, &one_db), "two steps below");
+        assert!(!readback_matches(-5120, -5119, &one_db), "louder");
+        assert!(!readback_matches(-5120, i16::MIN, &one_db), "below MIN");
+        // RES 1 advertised, 1 dB applied: the write clipped down to the lattice.
+        let fine = [RawRange {
+            min: -80 * 256,
+            max: 0,
+            resolution: 1,
+        }];
+        assert!(readback_matches(-5197, -5376, &fine));
+        // Not a clip to any doubled lattice of at most 1 dB.
+        assert!(!readback_matches(-5197, -5377, &fine));
+        assert!(
+            !readback_matches(-5197, -5632, &fine),
+            "more than 1 dB below"
+        );
+        assert!(
+            !readback_matches(i16::MIN, -20480, &fine),
+            "silence is exact"
+        );
+    }
 
     #[test]
     fn uac2_current_is_not_a_uac1_get_request() {
