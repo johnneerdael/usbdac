@@ -120,6 +120,23 @@ fn implicit_out_queue_failure(
     None
 }
 
+/// `implicit_out_queue_failure` for one event batch: deferred while a DoP flush
+/// rewind empties the queue by design (`dop_phase::RewindBatch`), so the
+/// implicit refill runs first.
+pub(super) fn implicit_out_queue_failure_this_batch(
+    rewind_window: bool,
+    now: Instant,
+    last_valid: Instant,
+    active_slots: usize,
+    pending_submissions: impl Iterator<Item = Instant>,
+    geometry: &IsoQueueGeometry,
+) -> Option<&'static str> {
+    if rewind_window {
+        return None;
+    }
+    implicit_out_queue_failure(now, last_valid, active_slots, pending_submissions, geometry)
+}
+
 #[cfg(test)]
 pub(super) fn prepare_iso_transfer_payload(
     scheduler: &mut IsoPacketScheduler,
@@ -1864,6 +1881,9 @@ pub(super) fn run_usb_output_loop(
         } else {
             slots.len()
         };
+        // Taken after the flush handling: a rewind outstanding now, or settled
+        // by this batch's completions, defers the implicit empty-queue check.
+        let rewind_batch = dop_rewind.batch_window();
         for position in 0..retirement_count {
             let index = if batch_lock_pending {
                 lock_retirement_order
@@ -2438,7 +2458,8 @@ pub(super) fn run_usb_output_loop(
         if fatal_error.is_none() && !usb_stop_requested(&stop) {
             if let Some(engine) = implicit.as_mut() {
                 let now = Instant::now();
-                if let Some(error) = implicit_out_queue_failure(
+                if let Some(error) = implicit_out_queue_failure_this_batch(
+                    rewind_batch.defers_queue_check(&dop_rewind),
                     now,
                     engine.last_valid,
                     active_slots,

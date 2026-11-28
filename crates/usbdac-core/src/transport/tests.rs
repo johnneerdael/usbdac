@@ -6362,6 +6362,74 @@ mod big_endian_pcm_tests {
         }
     }
 
+    fn request(dsd_transport: DsdTransportMode, is_dop: bool, bit_depth: u8) -> PlaybackFormat {
+        PlaybackFormat {
+            pcm_encoding: PcmEncoding::Signed,
+            sample_rate: 48_000,
+            bit_depth,
+            channels: 2,
+            is_dop,
+            dsd_transport,
+            dsd_bit_rate: if dsd_transport == DsdTransportMode::None {
+                0
+            } else {
+                2_822_400
+            },
+        }
+    }
+
+    #[test]
+    fn selection_flags_m_audio_pcm_and_refuses_dsd_on_those_alternates() {
+        // The per-alternate decision select_stream_candidates applies
+        // (references/linux/sound/usb/quirks.c:1809-1831, format.c:111-125).
+        let pcm = request(DsdTransportMode::None, false, 24);
+        let dop = request(DsdTransportMode::DoP, true, 24);
+        let native = request(DsdTransportMode::Native, false, 1);
+        let audiophile = Some((0x0763, 0x2003));
+        let fast_track_pro = Some((0x0763, 0x2012));
+        assert_eq!(
+            big_endian_alternate_admission(audiophile, 1, FORMAT_TAG_PCM, 3, pcm),
+            Some(true)
+        );
+        assert_eq!(
+            big_endian_alternate_admission(audiophile, 1, FORMAT_TAG_PCM, 2, pcm),
+            Some(true)
+        );
+        // 4-byte subslots stay S32_LE in Linux.
+        assert_eq!(
+            big_endian_alternate_admission(audiophile, 1, FORMAT_TAG_PCM, 4, pcm),
+            Some(false)
+        );
+        assert_eq!(
+            big_endian_alternate_admission(fast_track_pro, 2, FORMAT_TAG_PCM, 3, pcm),
+            Some(true)
+        );
+        assert_eq!(
+            big_endian_alternate_admission(fast_track_pro, 1, FORMAT_TAG_PCM, 2, pcm),
+            Some(false)
+        );
+        for dsd in [dop, native] {
+            assert_eq!(
+                big_endian_alternate_admission(audiophile, 1, FORMAT_TAG_PCM, 3, dsd),
+                None,
+                "DSD refused on a big-endian alternate"
+            );
+            assert_eq!(
+                big_endian_alternate_admission(fast_track_pro, 2, FORMAT_TAG_PCM, 3, dsd),
+                None
+            );
+            // Fast Track Pro alternate 1 is little-endian: DSD is not refused here.
+            assert_eq!(
+                big_endian_alternate_admission(fast_track_pro, 1, FORMAT_TAG_PCM, 3, dsd),
+                Some(false)
+            );
+        }
+        assert_eq!(
+            big_endian_alternate_admission(None, 1, FORMAT_TAG_PCM, 3, dop),
+            Some(false)
+        );
+    }
+
     #[test]
     fn swapping_reverses_only_two_and_three_byte_subslots() {
         let mut two = [1u8, 2, 3, 4];
@@ -6561,6 +6629,64 @@ mod dop_flush_phase_tests {
 
         let next = wire.prepare();
         assert_ne!(markers(&next)[0], *markers(&kept).last().unwrap());
+    }
+
+    #[test]
+    fn a_flush_that_cancels_nothing_tracks_nothing() {
+        let mut wire = Wire::new();
+        let mut rewind = DopFlushRewind::default();
+        for _ in 0..100 {
+            let kept = wire.prepare();
+            rewind.begin(std::iter::empty(), [kept.dop_span]);
+        }
+        assert_eq!(rewind.tracked_spans(), 0);
+        assert!(!rewind.holds_refills());
+    }
+
+    #[test]
+    fn an_implicit_dop_seek_that_cancels_every_out_transfer_is_not_an_xrun() {
+        // Implicit feedback, DoP, a flush whose cancellations take every OUT
+        // transfer off the bus: the batch that brings the last one back sees
+        // an empty queue before the implicit refill runs.
+        let mut wire = Wire::new();
+        let a = wire.prepare();
+        let b = wire.prepare();
+        let geometry = IsoQueueGeometry::default_for(125);
+        let mut rewind = DopFlushRewind::default();
+        rewind.begin([(0, a.dop_span), (1, b.dop_span)], std::iter::empty());
+
+        let batch = rewind.batch_window();
+        assert!(rewind.resolve(0, false).is_none());
+        assert!(rewind.resolve(1, false).is_some());
+        let active_slots = 0;
+        let now = Instant::now();
+        assert_eq!(
+            implicit_out_queue_failure_this_batch(
+                batch.defers_queue_check(&rewind),
+                now,
+                now,
+                active_slots,
+                std::iter::empty(),
+                &geometry,
+            ),
+            None,
+            "the rewind's own empty queue is refilled, not failed"
+        );
+
+        // The next batch is outside the rewind: an empty bus fails as before.
+        let next = rewind.batch_window();
+        assert!(!next.defers_queue_check(&rewind));
+        assert_eq!(
+            implicit_out_queue_failure_this_batch(
+                next.defers_queue_check(&rewind),
+                now,
+                now,
+                active_slots,
+                std::iter::empty(),
+                &geometry,
+            ),
+            Some("implicit_xrun: empty OUT bus queue")
+        );
     }
 
     #[test]

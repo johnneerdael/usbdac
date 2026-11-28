@@ -1976,28 +1976,20 @@ pub(super) fn select_stream_candidates(
                 stream_format.format_tag = FORMAT_TAG_DSD;
             }
 
-            // M-Audio big-endian alternates (encode::big_endian_pcm_alternate,
-            // references/linux/sound/usb/quirks.c:1809-1831). The encoder swaps
-            // signed PCM in 2- and 3-byte subslots; nothing else on these
-            // alternates (DoP markers, native DSD words) has a known byte order,
-            // so it is refused rather than sent as noise.
-            let pcm_big_endian = pcm_alternate_is_big_endian(
+            let Some(pcm_big_endian) = big_endian_alternate_admission(
                 usb_id,
                 descriptor.setting_number(),
                 stream_format.format_tag,
                 stream_format.subslot_size,
-            );
-            if big_endian_pcm_alternate(usb_id, descriptor.setting_number())
-                && (playback_format.dsd_transport != DsdTransportMode::None
-                    || playback_format.is_dop)
-            {
+                playback_format,
+            ) else {
                 dev_eprintln!(
                     "USB direct skipping interface {} alt {}: big-endian PCM alternate cannot carry DSD",
                     descriptor.interface_number(),
                     descriptor.setting_number()
                 );
                 continue;
-            }
+            };
 
             let compatibility_penalty =
                 transport_compatibility_penalty(&stream_format, playback_format);

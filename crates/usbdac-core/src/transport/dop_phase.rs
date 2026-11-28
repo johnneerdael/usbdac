@@ -86,6 +86,11 @@ impl DopFlushRewind {
             self.reached.retain(|kept| kept.sequence != span.sequence);
             self.pending.push((slot_index, span));
         }
+        // A flush that cancels nothing leaves the ring's phase right: there is
+        // nothing to rewind and nothing to remember.
+        if self.pending.is_empty() {
+            return;
+        }
         for span in kept.into_iter().flatten() {
             let known = self
                 .reached
@@ -98,6 +103,20 @@ impl DopFlushRewind {
             if !known {
                 self.reached.push(span);
             }
+        }
+    }
+
+    /// Spans held for the current rewind (outstanding and settled).
+    #[cfg(test)]
+    pub(super) fn tracked_spans(&self) -> usize {
+        self.pending.len() + self.reached.len() + self.cancelled.len()
+    }
+
+    /// Taken once per event batch, after the flush handling and before the
+    /// batch's completions are retired.
+    pub(super) fn batch_window(&self) -> RewindBatch {
+        RewindBatch {
+            held_at_start: self.holds_refills(),
         }
     }
 
@@ -132,6 +151,24 @@ impl DopFlushRewind {
         self.reached.clear();
         self.cancelled.clear();
         phase
+    }
+}
+
+/// One event batch's view of a rewind, for the implicit-feedback OUT queue
+/// check. While a rewind holds refills, and in the batch that brings its last
+/// cancelled transfer back, the OUT queue can be empty by design: every
+/// transfer was cancelled and none was refilled yet. The check is then
+/// deferred until the batch's implicit refill has run; a cancellation that
+/// never returns still ends the stream through `FLUSH_CANCEL_TIMEOUT`, and
+/// the next batch outside the rewind checks as before.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RewindBatch {
+    held_at_start: bool,
+}
+
+impl RewindBatch {
+    pub(super) fn defers_queue_check(self, rewind: &DopFlushRewind) -> bool {
+        self.held_at_start || rewind.holds_refills()
     }
 }
 

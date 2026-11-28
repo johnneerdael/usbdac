@@ -391,6 +391,33 @@ pub(super) fn pcm_alternate_is_big_endian(
         && big_endian_pcm_alternate(usb_id, alternate)
 }
 
+/// The byte-order decision `select_stream_candidates` takes for one alternate
+/// and request: `Some(true)` to swap its PCM subslots, `Some(false)` for an
+/// ordinary little-endian alternate, `None` to refuse it. On the M-Audio
+/// big-endian alternates ([`big_endian_pcm_alternate`],
+/// references/linux/sound/usb/quirks.c:1809-1831) the encoder swaps signed PCM
+/// in 2- and 3-byte subslots; nothing else there (DoP markers, native DSD
+/// words) has a known byte order, so DSD is refused rather than sent as noise.
+pub(super) fn big_endian_alternate_admission(
+    usb_id: Option<(u16, u16)>,
+    alternate: u8,
+    format_tag: u16,
+    subslot_size: u8,
+    playback_format: PlaybackFormat,
+) -> Option<bool> {
+    if big_endian_pcm_alternate(usb_id, alternate)
+        && (playback_format.dsd_transport != DsdTransportMode::None || playback_format.is_dop)
+    {
+        return None;
+    }
+    Some(pcm_alternate_is_big_endian(
+        usb_id,
+        alternate,
+        format_tag,
+        subslot_size,
+    ))
+}
+
 /// Byte-swaps every 2- or 3-byte subslot of a PCM wire buffer, turning the
 /// little-endian layout the encoder produces into S16_BE / S24_3BE (and back:
 /// the swap is its own inverse, which capture uses). Other subslot sizes are

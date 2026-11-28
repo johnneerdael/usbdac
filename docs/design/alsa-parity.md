@@ -1797,7 +1797,10 @@ cancels the transfers on the bus (`cancel_in_flight_on_flush`), whose frames
 had already used up phase. `transport/dop_phase.rs` records each DoP transfer's
 first-frame phase, frame count and submission order. On a flush with
 cancellation it also cancels the held silence filled after the flush, holds
-every refill until all cancelled transfers are back, and then sets the ring's
+every refill until all cancelled transfers are back (on an implicit-feedback
+stream the empty-OUT-queue check is deferred for that window and the batch
+that ends it, so the implicit refill runs first; `FLUSH_CANCEL_TIMEOUT` still
+bounds it), and then sets the ring's
 phase to follow the last frame that reached the bus: a transfer that completed
 before its cancellation counts as played, a cancelled one as not played at
 all, even if the controller had sent part of it. A transfer of the new epoch
