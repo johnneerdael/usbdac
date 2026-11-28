@@ -412,7 +412,21 @@ A multi-rate adaptive UAC1 IN alternate can use the host's rate word
 when its descriptors explicitly omit Sampling Frequency control and
 identify the associated timing OUT endpoint. Require unpadded PCM
 packets so the driver can count actual frames. Select the caller's
-exact advertised rate using the timing pipe. [USB-IF UAC1 §§3.7.2.2 and 5.2.3.2.3](https://www.usb.org/sites/default/files/audio10.pdf),
+exact advertised rate using the timing pipe.
+
+An adaptive IN (UAC1 or UAC2) that is its alternate's only endpoint
+(`bNumEndpoints` 1, no second endpoint descriptor) has no sync OUT pipe
+to pair with and is offered without one, as Linux streams it
+(`snd_usb_audioformat_set_sync_ep` returns before looking for a sync
+endpoint when `bNumEndpoints < 2`, `references/linux/sound/usb/pcm.c`
+356-364), although UAC1 §3.7.2.2 expects one
+(`references/usb-if/text/uac1_audio10.txt` 1458-1459). Its rate takes
+the ordinary path: a Sampling Frequency control is SET (and read back
+through the clock gate), a single rate is fixed, and a multi-rate UAC1
+alternate without the control is host-paced capture like the one above
+and needs the same live rate proof before any frame is delivered. An
+adaptive IN with a second endpoint still needs that endpoint to be its
+proven timing pipe (`pcm.c` 378-390). [USB-IF UAC1 §§3.7.2.2 and 5.2.3.2.3](https://www.usb.org/sites/default/files/audio10.pdf),
 [USB 2.0 §§5.12.4.1–2](https://www.alsa-project.org/files/pub/datasheets/usb/usb_20.pdf),
 [ALSA UAC1 endpoint rate setup](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/clock.c#L433-L449)
 

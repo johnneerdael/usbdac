@@ -24,6 +24,11 @@ pub(crate) struct CaptureEndpoint {
     pub(super) vendor_pcm: Option<vendor_pcm::VendorPcm>,
     pub(super) adc3_route: Option<adc3::Adc3Route>,
     pub(super) standard_feedforward: Option<adc3::FeedforwardEndpoint>,
+    /// An Adaptive IN that is its alternate's only endpoint, so it has no
+    /// sync OUT pipe. ALSA streams it without one
+    /// (references/linux/sound/usb/pcm.c:356-364); like an adaptive IN with
+    /// a rate pipe it follows the host's timing.
+    adaptive_untimed: bool,
     /// The device sends this alternate's PCM most-significant byte first
     /// (`encode::big_endian_pcm_alternate`); reads swap it back to the
     /// little-endian layout the capture API documents.
@@ -32,12 +37,13 @@ pub(crate) struct CaptureEndpoint {
 
 impl CaptureEndpoint {
     /// Variable UAC1 capture without endpoint rate control can be admitted only
-    /// through its standard adaptive host-timing pipe and a live PCM proof.
+    /// as host-paced adaptive capture (through its standard host-timing pipe,
+    /// or as a sole adaptive IN without one) and a live PCM proof.
     pub(super) fn requires_host_rate_proof(&self) -> bool {
         self.protocol == 0
             && !self.sampling_control
             && !self.fixed_rate
-            && self.standard_feedforward.is_some()
+            && (self.standard_feedforward.is_some() || self.adaptive_untimed)
     }
 
     pub(super) fn feedforward(&self) -> Option<adc3::FeedforwardEndpoint> {
@@ -427,6 +433,15 @@ fn standard_capture_feedforward(
     if !matches!(interface.protocol, 0 | 0x20) || (ep[3] >> 2) & 3 != 2 {
         return Ok(None);
     }
+    // The alternate's only endpoint has no sync pipe to pair with: ALSA
+    // returns before looking for one (`bNumEndpoints < 2`,
+    // references/linux/sound/usb/pcm.c:356-364, snd_usb_audioformat_set_sync_ep)
+    // and streams the IN on its own, although UAC1 §3.7.2.2 expects a sync
+    // OUT (references/usb-if/text/uac1_audio10.txt:1458-1459). A second
+    // endpoint keeps the strict pairing below (pcm.c:378-390).
+    if sole_endpoint(interface) {
+        return Ok(None);
+    }
     if disabled {
         return Err("adaptive capture requires enabled feedforward".into());
     }
@@ -440,6 +455,17 @@ fn standard_capture_feedforward(
         speed,
     )
     .map(Some)
+}
+
+/// The alternate declares and carries exactly one endpoint.
+fn sole_endpoint(interface: &RawInterface<'_>) -> bool {
+    interface.declared_endpoints == 1
+        && interface
+            .descriptors
+            .iter()
+            .filter(|d| d.len() >= 2 && d[1] == 5)
+            .count()
+            == 1
 }
 
 fn scoped_endpoint_descriptors<'a>(
@@ -552,6 +578,7 @@ pub(super) fn capture_candidates(
                     .collect(),
                 endpoint_descriptors,
                 standard_feedforward: timing.map(|(pipe, _)| pipe),
+                adaptive_untimed: (ep[3] >> 2) & 3 == 2 && sole_endpoint(interface),
                 sampling_control,
                 fixed_rate,
                 adc3_route: None,
@@ -1172,6 +1199,7 @@ fn vendor_capture_endpoint(
         fixed_rate: !profile.rate_control,
         adc3_route: None,
         standard_feedforward: None,
+        adaptive_untimed: false,
         vendor_pcm: Some(profile),
         pcm_big_endian: false,
     })
@@ -1306,6 +1334,7 @@ fn adc3_capture_endpoint(
         fixed_rate: route.clock.is_none(),
         adc3_route: Some(route),
         standard_feedforward: None,
+        adaptive_untimed: false,
         vendor_pcm: None,
         pcm_big_endian: false,
     })
@@ -4198,6 +4227,100 @@ mod tests {
         assert!(pool.accepts_capture_transfer(at, Some(at)));
     }
 
+    /// The base configuration with its only IN endpoint marked Adaptive
+    /// (bmAttributes 0x09) and no sync OUT pipe.
+    fn sole_adaptive_configuration(protocol: u8) -> Vec<u8> {
+        let mut raw = configuration(protocol);
+        let data = raw.windows(4).position(|w| w == [9, 5, 0x81, 5]).unwrap();
+        raw[data + 3] = 0x09;
+        raw
+    }
+
+    // CAP-2: ALSA gives an adaptive IN that is its alternate's only endpoint
+    // no sync endpoint and streams it (references/linux/sound/usb/pcm.c:
+    // 356-364, snd_usb_audioformat_set_sync_ep: `bNumEndpoints < 2` returns
+    // 0). UAC1 §3.7.2.2 expects a sync OUT pipe (uac1_audio10.txt:1458-1459),
+    // so such a device is non-compliant, but it records on Linux.
+    #[test]
+    fn a_sole_adaptive_in_endpoint_is_a_capture_candidate() {
+        for protocol in [0, 0x20] {
+            let raw = sole_adaptive_configuration(protocol);
+            let interfaces = raw_interfaces(&raw).unwrap();
+            let interface = interfaces.last().unwrap();
+            assert_eq!(interface.declared_endpoints, 1);
+            assert!(claimable_capture_input(interface, Speed::Full));
+            let input = interface
+                .descriptors
+                .iter()
+                .position(|d| d[1] == 5 && d[2] == 0x81)
+                .unwrap();
+            // No rate pipe is needed, so disabled feedforward does not matter.
+            assert_eq!(
+                standard_capture_feedforward(interface, input, Speed::Full, true),
+                Ok(None)
+            );
+            let mut endpoints = capture_candidates(&raw, 1, Speed::Full, 48_000, None).unwrap();
+            assert_eq!(endpoints.len(), 1, "protocol {protocol:#x}");
+            let endpoint = endpoints.remove(0);
+            assert!(endpoint.feedforward().is_none());
+            assert!(reprove_standard_capture(&raw, Speed::Full, &endpoint).is_ok());
+            // A single fixed rate with a rate control: the ordinary SET path.
+            assert!(!endpoint.requires_host_rate_proof());
+        }
+    }
+
+    // The ruling for CAP-2: a sole adaptive UAC1 IN without a rate control and
+    // with several rates is host-paced capture like one with a rate pipe, so
+    // the live rate proof admits it before any frame is published.
+    #[test]
+    fn a_variable_sole_adaptive_uac1_in_needs_the_live_rate_proof() {
+        let mut raw = sole_adaptive_configuration(0);
+        let format = raw.windows(4).position(|w| w == [11, 0x24, 2, 1]).unwrap();
+        raw.splice(
+            format..format + 11,
+            [14, 0x24, 2, 1, 2, 3, 24, 2, 0x80, 0xbb, 0, 0x44, 0xac, 0],
+        );
+        let control = raw.windows(3).position(|w| w == [7, 0x25, 1]).unwrap();
+        raw[control + 3] = 0;
+        update_configuration_length(&mut raw);
+        for rate in [44_100, 48_000] {
+            let endpoint = capture_candidates(&raw, 1, Speed::Full, rate, None)
+                .unwrap()
+                .remove(0);
+            assert!(endpoint.feedforward().is_none());
+            assert!(endpoint.requires_host_rate_proof());
+            assert!(!uac1_capture_sampling_control(&endpoint).unwrap());
+            let geometry = IsoQueueGeometry::for_stream(endpoint.service_us, 8, 4);
+            assert!(
+                capture_rate::CaptureRateProof::for_endpoint(&endpoint, geometry, None).is_some()
+            );
+        }
+    }
+
+    // A second endpoint keeps the strict pairing: two declared endpoints
+    // with no valid sync pipe, or a declared second endpoint that is
+    // missing, are not offered (pcm.c:378-390 returns -EINVAL).
+    #[test]
+    fn an_adaptive_in_with_a_second_endpoint_still_needs_its_sync_pipe() {
+        let mut declared_two = sole_adaptive_configuration(0);
+        let alternate = declared_two
+            .windows(4)
+            .position(|w| w == [9, 4, 1, 1])
+            .unwrap();
+        declared_two[alternate + 4] = 2;
+        assert!(
+            capture_candidates(&declared_two, 1, Speed::Full, 48_000, None)
+                .unwrap()
+                .is_empty()
+        );
+        let mut bad_pipe = declared_two.clone();
+        bad_pipe.extend_from_slice(&[9, 5, 0x82, 0x01, 3, 0, 1, 4, 0]);
+        update_configuration_length(&mut bad_pipe);
+        assert!(capture_candidates(&bad_pipe, 1, Speed::Full, 48_000, None)
+            .unwrap()
+            .is_empty());
+    }
+
     #[test]
     fn variable_adaptive_uac1_needs_explicit_unpadded_host_rate_evidence() {
         for rates in [
@@ -4454,13 +4577,15 @@ mod tests {
                 Speed::Full
             ));
         }
-        // Adaptive UAC1 also requires its proven timing companion.
+        // CAP-2: an adaptive UAC1 IN that is its alternate's only endpoint
+        // needs no timing companion (pcm.c:356-364); with a second endpoint
+        // it still needs a proven one (below and the declared-count cases).
         let mut uac1 = configuration(0);
         let input = uac1.windows(4).position(|w| w == [9, 5, 0x81, 5]).unwrap();
         uac1[input + 3] = 9;
-        assert!(capture_candidates(&uac1, 1, Speed::Full, 48_000, None)
-            .unwrap()
-            .is_empty());
+        let sole = capture_candidates(&uac1, 1, Speed::Full, 48_000, None).unwrap();
+        assert_eq!(sole.len(), 1);
+        assert!(sole[0].feedforward().is_none());
         for change in [0, 1, 2] {
             let mut changed = raw.clone();
             let timing = changed.len() - 7;
