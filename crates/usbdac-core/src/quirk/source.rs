@@ -77,7 +77,7 @@ impl AlsaQuirkFlag {
             Self::GENERIC_IMPLICIT_FB => "common proof-backed adjacent source subset; vendor-class and preceding-interface fallbacks unsupported",
             Self::SKIP_IMPLICIT_FB => "implemented; source-backed opt-in, hardware unverified",
             Self::IFACE_SKIP_CLOSE => "not implemented: alternate hand-back requires a device-specific lease contract",
-            Self::FORCE_IFACE_RESET => "alt-zero reset before stream; not a claim of identical ALSA lifecycle",
+            Self::FORCE_IFACE_RESET => "implemented: a flush that cancels the OUT transfers resets the interface to alt 0 and back before resubmitting (endpoint.c1714-1719); implicit-feedback, duplex and vendor streams keep the bus running instead; source-backed opt-in, hardware unverified",
             Self::FIXED_RATE => "implemented only with fixed descriptor and exact live frequency/validity proof; never an ACK substitute",
             Self::MIC_RES_16 => "Mic Capture Volume mixer step=16 raw 1/256dB units (mixer.c1079-1085); this driver exposes no capture mixer volume route",
             Self::MIC_RES_384 => "Mic Capture Volume mixer step=384 raw 1/256dB units (mixer.c1073-1078); this driver exposes no capture mixer volume route",
@@ -113,6 +113,7 @@ impl AlsaQuirkFlag {
             Self::TX_LENGTH => Some(Quirk::TxLengthPrefix),
             Self::PLAYBACK_FIRST => Some(Quirk::PlaybackFirst),
             Self::SWAP_RATES => Some(Quirk::SwapBaseRate),
+            Self::FORCE_IFACE_RESET => Some(Quirk::ForceInterfaceReset),
             _ => None,
         }
     }
@@ -2184,6 +2185,30 @@ mod tests {
             assert_eq!(flag.behavior(), None);
             assert!(!flag.applicability().is_empty());
         }
+    }
+
+    // quirks.c (v7.3) rows with QUIRK_FLAG_FORCE_IFACE_RESET, usbaudio.h:215-217.
+    #[test]
+    fn force_iface_reset_rows_reset_the_interface_around_a_restart() {
+        assert_eq!(
+            AlsaQuirkFlag::FORCE_IFACE_RESET.behavior(),
+            Some(Quirk::ForceInterfaceReset)
+        );
+        for (vendor, product) in [
+            (0x001f, 0x0b21), // AB13X USB Audio
+            (0x0644, 0x805f), // TEAC, FORCE_IFACE_RESET alone
+            (0x0644, 0x806b), // TEAC UD-701
+            (0x12d1, 0x3a07), // HUAWEI USB-C headset
+            (0x3302, 0x17c2), // TTGK
+            (0x36f9, 0xc009), // XIBERIA
+        ] {
+            assert!(
+                resolve(vendor, product, 0x0100).contains(&Quirk::ForceInterfaceReset),
+                "{vendor:04x}:{product:04x}"
+            );
+        }
+        // The neighbouring TEAC row without the flag.
+        assert!(!resolve(0x0644, 0x804a, 0x0100).contains(&Quirk::ForceInterfaceReset));
     }
 
     // Pinned mainline quirks.c:2863-2864, usbaudio.h:261-264.

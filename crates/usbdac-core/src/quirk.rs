@@ -80,6 +80,13 @@ pub enum Quirk {
     /// source-backed identity read through the opened fd; a host override
     /// cannot enable it.
     SwapBaseRate,
+    /// Reset the playback interface to alternate 0 and back to the stream's
+    /// alternate whenever the output thread stops and restarts the OUT
+    /// endpoint inside a stream (a flush that cancels the transfers on the
+    /// bus), as Linux `QUIRK_FLAG_FORCE_IFACE_RESET` does. Applies only from
+    /// the exact source-backed identity read through the opened fd; a host
+    /// override cannot enable it.
+    ForceInterfaceReset,
 }
 
 struct BuiltinEntry {

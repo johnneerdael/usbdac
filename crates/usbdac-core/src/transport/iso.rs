@@ -925,6 +925,35 @@ impl FeedbackTransfers {
         Ok(())
     }
 
+    /// Requests cancellation of every feedback transfer in flight, before an
+    /// interface reset (`iface_reset`) ends the endpoint under them.
+    pub(super) fn cancel_for_restart(&mut self) {
+        for slot in &mut self.slots {
+            slot.cancel();
+        }
+    }
+
+    /// Takes back every transfer libusb has returned since
+    /// [`cancel_for_restart`](Self::cancel_for_restart), dropping its report
+    /// (it belongs to the stopped pipe), and returns how many are still in
+    /// flight. At zero every slot is idle and [`start`](Self::start) can
+    /// submit the pipe again.
+    pub(super) fn retire_for_restart(&mut self) -> usize {
+        for slot in &mut self.slots {
+            if slot.in_flight && slot.take_completion().is_some() {
+                slot.mark_completed();
+            }
+        }
+        let outstanding = self.slots.iter().filter(|slot| slot.in_flight).count();
+        if outstanding == 0 {
+            self.pending.clear();
+            for slot in &mut self.slots {
+                slot.retry_at = Instant::now();
+            }
+        }
+        outstanding
+    }
+
     fn take_next_completion(&mut self) -> Option<(usize, i32, Option<Instant>, usize)> {
         let index = *self.pending.front()?;
         let slot = &mut self.slots[index];
@@ -1466,6 +1495,17 @@ impl FeedbackCounters {
 
     /// The newer of the last adopted report and the last live-but-unadopted
     /// one: the epoch of the terminal feedback deadline.
+    /// The feedback endpoint was stopped and restarted (an interface reset,
+    /// `iface_reset`): its lease starts again as at stream start, measured
+    /// from the restart, so the reset's own gap cannot expire the terminal
+    /// deadline. Lock is withheld until the restarted pipe reports again.
+    /// The decoded units and shift stay: it is the same pipe.
+    pub(super) fn restart_lease(&mut self) {
+        self.last_report_at = None;
+        self.last_alive_at = None;
+        self.alive_report = false;
+    }
+
     fn lease_renewed_at(&self) -> Option<Instant> {
         match (self.last_report_at, self.last_alive_at) {
             (Some(valid), Some(alive)) => Some(valid.max(alive)),
@@ -2414,6 +2454,38 @@ pub(super) fn timed_out_packet_results(
 #[cfg(test)]
 mod explicit_feedback_tests {
     use super::*;
+
+    // Task 1 (ISO-2) lease across a FORCE_IFACE_RESET restart of the pipe.
+    #[test]
+    fn an_interface_reset_restarts_the_feedback_lease_like_a_fresh_start() {
+        let health = ExplicitFeedbackHealth::new(1_000, None);
+        assert_eq!(health.terminal, Duration::from_secs(1));
+        let started = Instant::now();
+        let mut counters = FeedbackCounters {
+            last_report_at: Some(started + Duration::from_millis(100)),
+            last_alive_at: Some(started + Duration::from_millis(150)),
+            ..Default::default()
+        };
+        // The flush lands at 950 ms; the cancellations, alt 0, alt N and the
+        // interface delays take 300 ms before the pipe is resubmitted.
+        let restarted = started + Duration::from_millis(1_250);
+        let first_report = restarted + Duration::from_millis(20);
+        assert!(
+            health.counters_state(first_report, started, &counters).2,
+            "measured from the old lease, the reset's gap expires the deadline"
+        );
+        counters.restart_lease();
+        let (locked, stale, terminal) = health.counters_state(first_report, restarted, &counters);
+        assert!(!terminal && !stale, "a fresh lease");
+        assert!(!locked, "no lock until the restarted pipe reports");
+        assert!(health.report_is_timely(first_report, restarted, counters.lease_renewed_at()));
+        // A restarted pipe that never reports still fails one terminal later.
+        assert!(
+            health
+                .counters_state(restarted + health.terminal, restarted, &counters)
+                .2
+        );
+    }
 
     fn q16(frames: f64) -> [u8; 4] {
         ((frames * 65536.0).round() as u32).to_le_bytes()

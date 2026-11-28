@@ -1843,3 +1843,48 @@ that already carries music is left on the bus, and the phase follows it; if
 cancelled frames before it were odd in number, its first frame still repeats
 a marker. Both remaining cases need the per-packet results of a partly sent
 transfer or hardware evidence to close.
+
+### Interface reset around a flush (FORCE_IFACE_RESET)
+
+`QUIRK_FLAG_FORCE_IFACE_RESET` is "Force an interface reset whenever stopping
+& restarting a stream (e.g. after xrun)"
+(`references/linux/sound/usb/usbaudio.h:215-217`). `snd_usb_endpoint_stop`
+marks a flagged device's OUT interface for setup (`endpoint.c:1714-1719`),
+and the next `snd_usb_endpoint_prepare` deselects the alternate and selects
+it again before the URBs are resubmitted (`endpoint.c:1501-1533`), with
+`IFACE_DELAY`'s 50 ms after each SET_INTERFACE (`endpoint.c:950-951`). A
+UAC2/UAC3 clock is not set again unless its rate changes
+(`init_sample_rate`, `endpoint.c:1439-1463`); a UAC1 endpoint rate is
+(`endpoint.c:1487-1491`), after the alternate (`endpoint.c:1510-1517`).
+
+Inside a stream the library stops the OUT endpoint only at a flush that
+cancels the transfers on the bus (`cancel_in_flight_on_flush`, the default
+on seek and track change); pause and underrun keep it running with silence,
+and every open starts from alternate 0. On a flagged row
+(`Quirk::ForceInterfaceReset`, applied wherever the source-backed row
+applies) such a flush (`transport/iface_reset.rs`,
+`restart_with_interface_reset` in `transport/output.rs`):
+
+1. cancels every OUT transfer in flight, the new position's too (the
+   SET_INTERFACE would end them under libusb, which reports that as a gone
+   device), and the explicit feedback polls;
+2. waits until libusb has handed all of them back (`FLUSH_CANCEL_TIMEOUT`);
+3. sets alternate 0, then the stream's alternate, through the common helper
+   (the `-EPROTO` retry, `InterfaceDelayMs`);
+4. on UAC 1.0, sets the endpoint rate again as the open did after the
+   alternate, and reads it back when the open proved the rate that way: a
+   different positive rate fails the stream; a failed or zero read-back makes
+   it rate-unverified, or fails it when a verified rate is required;
+5. restarts the feedback polls with a fresh lease (the deadline measured from
+   the restart, lock withheld until a new report), and lets the output loop
+   retire the cancelled transfers and refill them.
+
+The DoP rewind (`dop_phase.rs`) begins with every cancelled transfer and
+resolves them as they retire, so the marker phase continues from the last
+frame that reached the bus. Implicit-feedback, duplex, playback-first and
+vendor PCM streams have their own activation sequences and IN pipes the
+reset would end; on a flagged device they are not stopped at a flush (the
+queue plays out, logged once). A flush that cuts nothing stops nothing and
+resets nothing. Host tests cover the decision, the request order on a fake
+device, the UAC1 replay, the DoP phase and the feedback lease; the output-loop
+wiring needs libusb and was reviewed by reading. Hardware unverified.

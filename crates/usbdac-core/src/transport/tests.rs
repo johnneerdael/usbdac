@@ -6595,6 +6595,61 @@ mod dop_flush_phase_tests {
         );
     }
 
+    // FORCE_IFACE_RESET (iface_reset): the reset ends everything on the bus,
+    // the new position too, and the marker phase still continues from the
+    // last frame that reached the bus.
+    #[test]
+    fn a_force_iface_reset_flush_continues_the_marker_phase_across_the_reset() {
+        let mut wire = Wire::new();
+        let finished = wire.prepare(); // old position, done before the cancel took
+        let cut = wire.prepare(); // old position
+        flush_ring(&wire.ring, &wire.stats);
+        let new_music = wire.prepare(); // new position, already on the bus
+        let new_silence = wire.prepare();
+        let payloads = [&finished, &cut, &new_music, &new_silence];
+        // (in flight, epoch, music frames) at the flush, epoch 1 being new.
+        let slots = [(true, 0, 3), (true, 0, 3), (true, 1, 3), (true, 1, 0)];
+
+        let stale = flush_cancel_targets(1, slots);
+        let unflagged = with_held_dop_transfers(stale.clone(), 1, slots);
+        assert_eq!(
+            unflagged,
+            vec![0, 1, 3],
+            "without the flag the new music is kept"
+        );
+        let targets = reset_targets(&stale, slots.iter().map(|slot| slot.0));
+        assert_eq!(
+            targets,
+            vec![0, 1, 2, 3],
+            "the reset stops everything on the bus"
+        );
+
+        let mut rewind = DopFlushRewind::default();
+        rewind.begin(
+            targets
+                .iter()
+                .map(|&index| (index, payloads[index].dop_span)),
+            slots
+                .iter()
+                .enumerate()
+                .filter(|(index, slot)| slot.0 && !targets.contains(index))
+                .map(|(index, _)| payloads[index].dop_span),
+        );
+        // The reset runs only once every transfer is back; then they retire.
+        assert_eq!(rewind.resolve(0, true), None);
+        assert_eq!(rewind.resolve(1, false), None);
+        assert_eq!(rewind.resolve(2, false), None);
+        let phase = rewind.resolve(3, false).expect("all back");
+        wire.ring.lock().set_dop_marker_phase(phase);
+
+        let next = wire.prepare();
+        assert_ne!(
+            markers(&next)[0],
+            *markers(&finished).last().unwrap(),
+            "the first frame after the reset must not repeat the last marker on the bus"
+        );
+    }
+
     #[test]
     fn a_transfer_that_finished_before_its_cancellation_counts_as_played() {
         let mut wire = Wire::new();

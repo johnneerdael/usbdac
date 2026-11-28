@@ -1120,6 +1120,9 @@ fn start_stream_inner_with_capture(
         }
     }
 
+    // The UAC1 endpoint rate this activation sets after the alternate, for a
+    // FORCE_IFACE_RESET restart to set again (`iface_reset`).
+    let mut uac1_rate_replay = None;
     // A UAC1 SET_CUR ACK may round to a supported rate. Read the active
     // endpoint even when SET stalls: an exact positive CUR also proves a
     // read-only clock. Explicitly absent controls use only descriptor evidence.
@@ -1233,6 +1236,11 @@ fn start_stream_inner_with_capture(
                     reported_sample_rate = None;
                 }
             }
+            uac1_rate_replay = Some(Uac1RateReplay {
+                endpoint: candidate.endpoint_address,
+                rate: playback_format.sample_rate,
+                read_back: reported_sample_rate == Some(playback_format.sample_rate),
+            });
         }
         set_dac_mode(if profile.host_paced_at_request {
             DacMode::AdaptiveStreaming
@@ -1913,6 +1921,15 @@ fn start_stream_inner_with_capture(
     // Publish before spawning: the output thread can fail immediately and must
     // not have its error state overwritten by the caller.
     set_engine_state(EngineState::Streaming, None);
+    // QUIRK_FLAG_FORCE_IFACE_RESET (usbaudio.h:215-217): what a flush that
+    // stops the OUT endpoint sends before resubmitting.
+    let iface_reset = settings()
+        .force_interface_reset()
+        .then_some(InterfaceResetPlan {
+            interface: candidate.interface_number,
+            alternate: candidate.alt_setting,
+            uac1_rate: uac1_rate_replay,
+        });
     let stream_usb_owner = StreamUsbOwner::new(claimed_handle, lock_requested, attachment.clone());
     let worker_context = context::current();
     let thread_handle = match thread::Builder::new()
@@ -1941,6 +1958,7 @@ fn start_stream_inner_with_capture(
                     status_targets,
                     lock_delay,
                     compatibility_admissions,
+                    iface_reset,
                 );
             }));
             if let Err(payload) = result {

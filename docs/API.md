@@ -256,7 +256,22 @@ until the ring holds the start threshold again.
   silence queued, leaves the bus alone, and `pause()` itself never cancels: the
   DAC stays locked on silence.
 - Explicit feedback polls and implicit IN timing transfers stay active across
-  a playback flush.
+  a playback flush, except on a `FORCE_IFACE_RESET` device (below).
+- On a device whose source-backed row carries `FORCE_IFACE_RESET`
+  (`Quirk::ForceInterfaceReset`), a flush that cancels anything stops the OUT
+  endpoint, so it is handled as Linux handles that flag
+  (`endpoint.c` 1714-1719): every OUT transfer on the bus is cancelled, the
+  new position's too, along with the explicit feedback polls; once libusb has
+  handed all of them back the interface is set to alternate 0 and back to the
+  stream's alternate (with `InterfaceDelayMs` where the row has
+  `IFACE_DELAY`), a UAC 1.0 endpoint rate is set again as at open, and only
+  then is anything resubmitted. The clock is not reprogrammed. The feedback
+  deadline restarts as at stream start. A UAC 1.0 rate that the open proved and
+  that reads back differently afterwards fails the stream; one that can no
+  longer be read fails it when a verified rate is required and otherwise
+  leaves it rate-unverified. A stream with implicit feedback, a duplex capture,
+  a playback-first bootstrap or a vendor PCM profile is not stopped on such a
+  device: its queue plays out, as with `cancel_in_flight_on_flush = false`.
 - A DAC may notice the short gap in the isochronous stream a cancel makes. DoP
   and native DSD DACs re-detect the stream and can click or re-lock; if a DAC
   does, set `cancel_in_flight_on_flush = false`: the queue then plays out, as
@@ -314,8 +329,8 @@ implicit feedback keeps the configured depth.
 `PlaybackUrbFixup`, `SkipSampleRateReadback`, `SkipImplicitFeedback`,
 `MixerPlaybackMinMute`, `MixerPlaybackLinearVolume`, `RawDsd32Be`, `FixedRate`,
 `ImplicitSilenceOnEmpty`, `SkipClockSelectorWrites`,
-`IgnoreOptionalControlErrors`, `TxLengthPrefix`, `PlaybackFirst` and
-`SwapBaseRate`. The last three act only from the scoped source-backed table: in
+`IgnoreOptionalControlErrors`, `TxLengthPrefix`, `PlaybackFirst`,
+`SwapBaseRate` and `ForceInterfaceReset`. The last four act only from the scoped source-backed table: in
 a Rust `QuirkOverride` they have no effect, and the JSON config rejects them
 (section 11). `Quirk`
 is `#[non_exhaustive]`. Config fields set explicitly win over quirks. The built-in table has two entries (MOONDROP Dawn
@@ -1355,7 +1370,7 @@ The preflight response is `{ "configuration_id": 1, "interfaces": [2] }`.
 (which ignores the ceiling); a `startup_volume_max_db` alone means `attenuate`. Flag quirks:
 `skip_clock_validation`, `ignore_invalid_sample_rate`, `require_verified_rate`,
 `prefer_padded_24bit_transport`, `dsd_big_endian`, `dsd_bit_reverse`,
-`explicit_feedback_per_service_interval`, `set_interface_first`, `playback_urb_fixup`, `skip_sample_rate_readback`, `skip_implicit_feedback`, `mixer_playback_min_mute`, `mixer_playback_linear_volume`, `raw_dsd32_be`, `fixed_rate`, `implicit_silence_on_empty`, `skip_clock_selector_writes`, and `ignore_optional_control_errors`. Valued quirks are one-entry objects: `{"settle_delay_ms": n}`, `{"control_message_delay_us": n}`, `{"interface_delay_ms": n}`, and `{"dsd_subslot_size": n}`. Generic host overrides `tx_length_prefix`, `playback_first` and `swap_base_rate` are rejected; their scoped source-backed profiles have separate admission. Unknown quirks are rejected.
+`explicit_feedback_per_service_interval`, `set_interface_first`, `playback_urb_fixup`, `skip_sample_rate_readback`, `skip_implicit_feedback`, `mixer_playback_min_mute`, `mixer_playback_linear_volume`, `raw_dsd32_be`, `fixed_rate`, `implicit_silence_on_empty`, `skip_clock_selector_writes`, and `ignore_optional_control_errors`. Valued quirks are one-entry objects: `{"settle_delay_ms": n}`, `{"control_message_delay_us": n}`, `{"interface_delay_ms": n}`, and `{"dsd_subslot_size": n}`. Generic host overrides `tx_length_prefix`, `playback_first`, `swap_base_rate` and `force_interface_reset` are rejected; their scoped source-backed profiles have separate admission. Unknown quirks are rejected.
 
 **Stream request** (`dacNegotiate`):
 

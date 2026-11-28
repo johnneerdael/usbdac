@@ -533,6 +533,65 @@ pub(super) fn cancel_stale_transfers_for_flush(
     Ok(targets.len())
 }
 
+/// The flush of a `FORCE_IFACE_RESET` device (`iface_reset`): cancels
+/// `targets` (every OUT transfer in flight) and the explicit feedback
+/// transfers, waits until libusb has handed every one back (the
+/// SET_INTERFACE would otherwise end them under libusb, which reports that as
+/// a gone device), then sends alternate 0 and the stream's alternate
+/// (`reset_interface`). The OUT completions are retired by the output loop as
+/// for any flush, after the reset; the caller restarts the feedback pipe.
+pub(super) fn restart_with_interface_reset(
+    context: &Context,
+    claimed: &ClaimedHandle,
+    slots: &mut [IsoTransferSlot],
+    targets: &[usize],
+    mut feedback: Option<&mut FeedbackTransfers>,
+    plan: &InterfaceResetPlan,
+) -> Result<ResetOutcome, String> {
+    for &index in targets {
+        slots[index].cancel_for_flush();
+    }
+    if let Some(transfers) = feedback.as_deref_mut() {
+        transfers.cancel_for_restart();
+    }
+    let slots_ref: &[IsoTransferSlot] = slots;
+    wait_for_acknowledgements(
+        || {
+            targets
+                .iter()
+                .filter(|&&index| !slots_ref[index].completion_ready())
+                .count()
+                + feedback
+                    .as_deref_mut()
+                    .map_or(0, |transfers| transfers.retire_for_restart())
+        },
+        || {
+            context
+                .handle_events(Some(Duration::from_millis(10)))
+                .map_err(|error| format!("libusb_handle_events failed: {}", error))
+        },
+        FLUSH_CANCEL_TIMEOUT,
+    )?;
+    reset_interface(plan, &mut ClaimedResetBus(claimed))
+}
+
+/// The interface reset's requests on the stream's claimed handle.
+struct ClaimedResetBus<'a>(&'a ClaimedHandle);
+
+impl InterfaceResetBus for ClaimedResetBus<'_> {
+    fn set_interface(&mut self, interface: u8, alternate: u8) -> Result<(), String> {
+        self.0.set_alternate_setting(interface, alternate)
+    }
+
+    fn set_uac1_rate(&mut self, interface: u8, endpoint: u8, rate: u32) -> Result<(), String> {
+        set_uac1_sampling_frequency(&self.0.handle, interface, endpoint, rate)
+    }
+
+    fn get_uac1_rate(&mut self, interface: u8, endpoint: u8) -> Result<u32, String> {
+        get_uac1_sampling_frequency(&self.0.handle, interface, endpoint)
+    }
+}
+
 /// Fills `slot` from the ring and submits it, as the output loop does for every
 /// completed slot. `Ok(false)`: the scheduler had nothing to send.
 pub(super) fn submit_next_transfer(
@@ -795,6 +854,7 @@ pub(super) fn run_usb_output_loop(
     status_targets: Vec<audio_status::StreamStatusTarget>,
     lock_delay: Option<endpoint_lock::LockDelay>,
     compatibility_admissions: CompatibilityAdmissions,
+    iface_reset: Option<InterfaceResetPlan>,
 ) {
     let mut lock_gate = endpoint_lock::LockDelayGate::new(lock_delay);
     let pcm_buffer = Arc::clone(&shared.ring);
@@ -1102,6 +1162,15 @@ pub(super) fn run_usb_output_loop(
     let mut capture_failure: Option<Error> = None;
     let mut device_lost = false;
     let mut was_underrun = false;
+    // A FORCE_IFACE_RESET device resets its interface when a flush stops the
+    // OUT endpoint (`iface_reset`). Only a stream this loop can restart in
+    // place is stopped; another one keeps the bus running.
+    let flush_mode = flush_restart(
+        bus_config.cancel_in_flight_on_flush,
+        iface_reset.is_some(),
+        capture.is_none() && candidate.implicit_feedback.is_none() && !playback_first,
+    );
+    let mut logged_play_out_without_reset = false;
 
     let priming_target = runtime_stats.start_threshold_samples;
     log_info!(
@@ -1213,6 +1282,9 @@ pub(super) fn run_usb_output_loop(
     }
 
     let stream_started_at = Instant::now();
+    // The explicit feedback lease's epoch: the stream start, or the last
+    // restart of the pipe by an interface reset.
+    let mut feedback_started_at = stream_started_at;
     let mut capture_pool = None;
     if let Some(attachment) = capture
         .as_ref()
@@ -1643,11 +1715,22 @@ pub(super) fn run_usb_output_loop(
         // A flush since the last look: cut what is still queued of the old
         // position. Only transfers filled before the flush are touched (and,
         // on DoP, held silence filled after it, `with_held_dop_transfers`);
-        // their completions come back below as `CancelledByFlush`.
+        // their completions come back below as `CancelledByFlush`. On a
+        // FORCE_IFACE_RESET device everything on the bus is cancelled and the
+        // interface is reset before anything is resubmitted (`iface_reset`).
         let flush_epoch = runtime_stats.flush_epoch.load(Ordering::Acquire);
         if flush_epoch != handled_flush_epoch {
             handled_flush_epoch = flush_epoch;
-            if bus_config.cancel_in_flight_on_flush {
+            if flush_mode == FlushRestart::PlayOutWithoutReset && !logged_play_out_without_reset {
+                logged_play_out_without_reset = true;
+                log_info!(
+                    "[USB] flush: FORCE_IFACE_RESET device; this stream cannot restart its interface in place, so the transfers on the bus play out"
+                );
+            }
+            if matches!(
+                flush_mode,
+                FlushRestart::CancelStale | FlushRestart::ResetInterface
+            ) {
                 let started = Instant::now();
                 let slot_state = |slots: &[IsoTransferSlot]| {
                     slots
@@ -1656,10 +1739,19 @@ pub(super) fn run_usb_output_loop(
                         .collect::<Vec<_>>()
                 };
                 let mut targets = flush_cancel_targets(flush_epoch, slot_state(&slots));
-                if dop_stream {
+                // Nothing of the old position to cut: nothing stops, so there
+                // is nothing to reset either.
+                let reset_plan = iface_reset
+                    .filter(|_| flush_mode == FlushRestart::ResetInterface && !targets.is_empty());
+                if reset_plan.is_some() {
+                    targets = reset_targets(&targets, slots.iter().map(|slot| slot.in_flight));
+                } else if dop_stream {
                     targets = with_held_dop_transfers(targets, flush_epoch, slot_state(&slots));
+                }
+                if dop_stream {
                     // Record the marker phase of everything on the bus before
-                    // any of it comes back; refills wait until it all has.
+                    // any of it comes back; refills wait until it all has. A
+                    // reset cancels everything, so it keeps nothing.
                     dop_rewind.begin(
                         targets
                             .iter()
@@ -1671,7 +1763,70 @@ pub(super) fn run_usb_output_loop(
                             .map(|(_, slot)| slot.queued_dop_span),
                     );
                 }
-                let cancel_result = if implicit.is_some()
+                let cancel_result = if let Some(plan) = reset_plan.as_ref() {
+                    let result = restart_with_interface_reset(
+                        context,
+                        claimed_handle,
+                        &mut slots,
+                        &targets,
+                        feedback_transfers.as_mut(),
+                        plan,
+                    );
+                    match result {
+                        Ok(outcome) => {
+                            let admitted = if let ResetOutcome::RateUnverified(reason) = &outcome {
+                                // Honest reporting: the rate the open proved
+                                // is no longer proven.
+                                invalidate_clock_verification();
+                                shared.note_bit_perfect();
+                                admit_unverified_after_reset(
+                                    settings().require_verified_rate(),
+                                    reason,
+                                )
+                                .inspect(|()| {
+                                    log_warn!(
+                                        "[USB] flush: {reason}; the stream continues rate-unverified"
+                                    )
+                                })
+                            } else {
+                                Ok(())
+                            };
+                            log_info!(
+                                "[USB] flush: FORCE_IFACE_RESET interface {} reset to alt 0 and back to alt {} after cancelling {} transfer(s), in {} us",
+                                plan.interface,
+                                plan.alternate,
+                                targets.len(),
+                                started.elapsed().as_micros(),
+                            );
+                            // The feedback pipe restarts as at stream start,
+                            // with a fresh lease (`restart_lease`).
+                            if let Err(error) = admitted {
+                                Err(error)
+                            } else if let Some(transfers) = feedback_transfers.as_mut() {
+                                feedback_counters.restart_lease();
+                                feedback_started_at = Instant::now();
+                                match transfers.start(claimed_handle, &mut feedback_counters) {
+                                    Ok(()) => Ok(targets.len()),
+                                    Err(FeedbackFault::DeviceLost) => {
+                                        explicit_feedback_fault = true;
+                                        device_lost = true;
+                                        Err("explicit feedback device disconnected after an interface reset".into())
+                                    }
+                                    Err(FeedbackFault::Transfer(error)) => {
+                                        explicit_feedback_fault = true;
+                                        Err(error)
+                                    }
+                                }
+                            } else {
+                                Ok(targets.len())
+                            }
+                        }
+                        Err(error) => {
+                            device_lost = crate::error::is_device_gone(&error);
+                            Err(error)
+                        }
+                    }
+                } else if implicit.is_some()
                     || feedback_transfers.is_some()
                     || capture_uses_implicit_feedforward
                 {
@@ -1761,7 +1916,7 @@ pub(super) fn run_usb_output_loop(
                 &mut feedback_counters,
                 &stop,
                 feedback_health.expect("selected explicit pipe has health deadlines"),
-                stream_started_at,
+                feedback_started_at,
             );
             // Commit the hint only once live timing has accepted a timely
             // report. A conforming report removes an older alternate hint.
@@ -1792,7 +1947,7 @@ pub(super) fn run_usb_output_loop(
             }
             if let Some(health) = feedback_health {
                 let (locked, stale, terminal) =
-                    health.counters_state(Instant::now(), stream_started_at, &feedback_counters);
+                    health.counters_state(Instant::now(), feedback_started_at, &feedback_counters);
                 let old_lock = runtime_stats.feedback_locked.swap(locked, Ordering::AcqRel);
                 let old_stale = runtime_stats.feedback_stale.swap(stale, Ordering::AcqRel);
                 if old_lock != locked || old_stale != stale {

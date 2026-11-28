@@ -743,8 +743,8 @@ fn parse_quirk(value: &Value) -> Decoded<Quirk> {
             "implicit_silence_on_empty" => Ok(Quirk::ImplicitSilenceOnEmpty),
             "skip_clock_selector_writes" => Ok(Quirk::SkipClockSelectorWrites),
             "ignore_optional_control_errors" => Ok(Quirk::IgnoreOptionalControlErrors),
-            "tx_length_prefix" | "playback_first" | "swap_base_rate" => Err(BadRequest(
-                "packet framing/start ordering/rate swap quirks require an exact native source-backed profile; generic host override is refused".into())),
+            "tx_length_prefix" | "playback_first" | "swap_base_rate" | "force_interface_reset" => Err(BadRequest(
+                "packet framing/start ordering/rate swap/interface reset quirks require an exact native source-backed profile; generic host override is refused".into())),
             other => Err(unknown(other)),
         },
         Value::Object(map) if map.len() == 1 => {
@@ -1400,7 +1400,12 @@ mod source_quirk_bridge_tests {
     }
     #[test]
     fn framing_and_start_order_cannot_be_enabled_by_unvetted_host_names() {
-        for name in ["tx_length_prefix", "playback_first", "swap_base_rate"] {
+        for name in [
+            "tx_length_prefix",
+            "playback_first",
+            "swap_base_rate",
+            "force_interface_reset",
+        ] {
             let input = serde_json::json!({"quirks":[{"vendor_id":0x1234,"product_id":0x5678,"quirks":[name]}]}).to_string();
             let error = parse_config(Some(&input)).unwrap_err();
             assert!(

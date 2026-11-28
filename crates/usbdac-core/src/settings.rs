@@ -66,6 +66,13 @@ impl Settings {
             && self.source_quirks.contains(&quirk)
     }
 
+    /// `QUIRK_FLAG_FORCE_IFACE_RESET` for this device: only from the exact
+    /// source-backed row (`references/linux/sound/usb/usbaudio.h:215-217`),
+    /// wherever that row applies, never from a host override.
+    pub(crate) fn force_interface_reset(&self) -> bool {
+        self.source_quirks.contains(&Quirk::ForceInterfaceReset)
+    }
+
     pub(crate) fn control_delay_us(&self) -> u64 {
         self.quirks
             .iter()

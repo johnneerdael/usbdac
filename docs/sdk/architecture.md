@@ -101,7 +101,7 @@ Two other pieces of state matter to an app. `BitPerfectState` is `Verified` or `
 | The queue shape, or 255 packets in flight | `iso_packet_scheduler.rs` (`IsoQueueGeometry`), `DacConfig::bus_queue_ms` |
 | The ring depths | `config.rs`, `ring_target.rs` |
 | What counts as lost audio, and the bounds | `iso_transport_loss.rs`, `transport/output.rs` |
-| Pause, flush and position | `transport/ring.rs`, `flush_cancel.rs`, `output_position.rs` |
+| Pause, flush and position | `transport/ring.rs`, `flush_cancel.rs`, `output_position.rs`, `transport/dop_phase.rs`, `transport/iface_reset.rs` (the `FORCE_IFACE_RESET` interface reset at a flush) |
 | Which clock is programmed | `clock_resolution.rs`, `transport/clock.rs` |
 | Explicit report validation, lock and scheduling | `transport/iso.rs`, `iso_packet_scheduler.rs` |
 | Implicit source pairing and IN frame patterns | `transport/scan.rs`, `transport/implicit.rs` |

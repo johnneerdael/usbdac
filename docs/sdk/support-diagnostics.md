@@ -240,6 +240,9 @@ lock or analog output unless the operator adds an independent observation.
 | Implicit feedback stopped delivering usable patterns | Inspect the selected IN interface and alternate, packet statuses and lengths, and the implicit FIFO, waits and invalid packet counters |
 | Feedback stayed locked but playback dropped out | Compare app writes, buffer fill, underruns, lost frames and OUT transfer timeouts |
 | Clock or route changes fail during a format switch | Compare the last working and first failing requests, alternates, clock readbacks and feedback lock transitions in the same timeline |
+| `SET_INTERFACE protocol error (...); retry n/5 in m ms` | A transient protocol error on the control pipe, retried as Linux does (5, 10, 20, 40, 80 ms). Repeated retries point at the cable, hub or the device's firmware after a rate change |
+| `Valid Alternate Settings unavailable (...)` or `AS_GENERAL bmControls ignored (...)` | The device advertises the optional alternate-setting controls but stalls them or replies out of spec. The stream uses the alternate the descriptors chose; only a well-formed reply that clears the alternate refuses it |
+| `flush: FORCE_IFACE_RESET interface i reset to alt 0 and back to alt n ...` | A flush on a device whose source-backed row has `FORCE_IFACE_RESET`. A failure after a seek on such a device points at the reset (alternate or UAC 1.0 rate read-back); `flush: FORCE_IFACE_RESET device; this stream cannot restart its interface in place` means the queue played out instead |
 
 The trace keeps the first 128 and most recent 2,048 observations and reports discarded
 entries in `dropped_entries`. Save the report promptly after the failure to
