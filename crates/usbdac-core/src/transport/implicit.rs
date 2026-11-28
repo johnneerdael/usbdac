@@ -7,6 +7,9 @@ enum ImplicitObservation {
     Complete {
         frames: u64,
         empty_slots: usize,
+        /// IN packets whose frame count exceeded the OUT endpoint and were
+        /// capped to its maximum (ALSA endpoint.c:1838-1843).
+        clamped_packets: usize,
     },
     MissingTiming {
         bad_packets: usize,
@@ -313,6 +316,13 @@ fn inspect_implicit_pattern(
     let mut bad_packets = 0usize;
     let mut valid_frames = 0u64;
     let mut empty_slots = 0usize;
+    let mut clamped_packets = 0usize;
+    // references/linux/sound/usb/endpoint.c:1838-1843 (snd_usb_handle_sync_urb,
+    // implicit branch): `out_packet->packet_size[i] = min(frames,
+    // ep->maxframesize)`. UAC2 Formats §2.3.1.1 (uac2_frmts20.txt:436-438)
+    // lets a source send INT(nav)+1 frames, and admission checks each pipe's
+    // nominal capacity separately, so an IN packet can exceed the OUT one.
+    let max_out_frames = max_out / out_stride;
     for (index, (descriptor, &submitted)) in descriptors.iter().zip(&slot.packet_sizes).enumerate()
     {
         let requested = descriptor.length as usize;
@@ -336,12 +346,11 @@ fn inspect_implicit_pattern(
             continue;
         }
         let frames = actual / source.bytes_per_frame;
-        let bytes = frames
+        let out_frames = frames.min(max_out_frames);
+        clamped_packets += usize::from(out_frames < frames);
+        let bytes = out_frames
             .checked_mul(out_stride)
             .ok_or(ImplicitFault::Geometry)?;
-        if bytes > max_out {
-            return Err(ImplicitFault::Geometry);
-        }
         pattern[index] = bytes;
         valid_frames = valid_frames.saturating_add(frames as u64);
         empty_slots += usize::from(actual == 0);
@@ -369,6 +378,7 @@ fn inspect_implicit_pattern(
     Ok(ImplicitObservation::Complete {
         frames: valid_frames,
         empty_slots,
+        clamped_packets,
     })
 }
 
@@ -450,6 +460,9 @@ pub(super) struct ImplicitFeedback {
     out_of_order_seen: Vec<bool>,
     capture: Option<Arc<duplex::Attachment>>,
     capture_scratch: Vec<crate::capture::CapturePacket>,
+    /// IN packets capped to the OUT maximum; logged, and visible as
+    /// `implicit_measured_frames` exceeding `implicit_scheduled_frames`.
+    clamped_packets: u64,
 }
 impl ImplicitFeedback {
     pub(super) fn new(
@@ -492,6 +505,7 @@ impl ImplicitFeedback {
             startup_budget: Duration::from_micros(500_000.max(4 * geometry.transfer_us())),
             last_valid: Instant::now(),
             out_of_order_seen: vec![false; geometry.transfer_slots],
+            clamped_packets: 0,
             capture: None,
             capture_scratch: vec![
                 crate::capture::CapturePacket {
@@ -644,7 +658,23 @@ impl ImplicitFeedback {
                 Ok(None)
             };
             match result {
-                Ok(ImplicitObservation::Complete { frames, .. }) => {
+                Ok(ImplicitObservation::Complete {
+                    frames,
+                    clamped_packets,
+                    ..
+                }) => {
+                    if clamped_packets != 0 {
+                        let before = self.clamped_packets;
+                        self.clamped_packets =
+                            self.clamped_packets.saturating_add(clamped_packets as u64);
+                        if before == 0 || before / 1024 != self.clamped_packets / 1024 {
+                            log_warn!(
+                                "[USB] Implicit feedback IN packet exceeded OUT capacity ({} bytes); capped to the OUT maximum ({} packets so far)",
+                                self.max_out,
+                                self.clamped_packets
+                            );
+                        }
+                    }
                     self.measured_silence.observed(&self.scratch);
                     self.gap_cadence
                         .advance(self.scratch.len(), false)
@@ -954,6 +984,51 @@ mod tests {
         slot.packet_sizes[1] = 8;
         assert!(inspect_source(&source, &slot, LIBUSB_TRANSFER_COMPLETED).is_err());
     }
+    /// ISO-3: the IN endpoint has room for 3 frames (12 bytes at 4 bytes per
+    /// frame) but the OUT endpoint only for 2 (16 bytes at 8). A conformant
+    /// source may send INT(nav)+1 frames (UAC2 Formats §2.3.1.1), so a 3-frame
+    /// IN packet must give a capped 2-frame OUT packet, as ALSA does
+    /// (endpoint.c:1838-1843), not a fatal geometry fault.
+    #[test]
+    fn an_in_packet_larger_than_out_capacity_is_capped_to_the_out_maximum() {
+        let (source, mut slot) = source_slot();
+        unsafe {
+            let descriptors = std::slice::from_raw_parts_mut(
+                slot.transfer.as_mut().iso_packet_desc.as_mut_ptr(),
+                2,
+            );
+            descriptors[0].actual_length = 12;
+            descriptors[1].actual_length = 8;
+        }
+        let mut packets = [crate::capture::CapturePacket {
+            requested_bytes: 0,
+            actual_bytes: 0,
+            succeeded: false,
+        }; 2];
+        let mut pattern = [0; 2];
+        let observation = inspect_implicit_pattern(
+            &slot,
+            LIBUSB_TRANSFER_COMPLETED,
+            &source,
+            2_000,
+            8,
+            16,
+            &mut packets,
+            &mut pattern,
+        );
+        assert!(
+            matches!(
+                observation,
+                Ok(ImplicitObservation::Complete { frames: 5, .. })
+            ),
+            "{observation:?}"
+        );
+        // The IN measurement keeps all 5 frames; the OUT pattern is capped.
+        assert_eq!(pattern, [16, 16]);
+        // The full IN payload still reaches a duplex reader.
+        assert_eq!(packets[0].actual_bytes, 12);
+    }
+
     #[test]
     fn implicit_source_packet_disconnect_needs_no_duplex_attachment() {
         let (source, mut slot) = source_slot();
@@ -1071,7 +1146,8 @@ mod tests {
             ),
             Ok(ImplicitObservation::Complete {
                 frames: 2,
-                empty_slots: 1
+                empty_slots: 1,
+                clamped_packets: 0
             })
         );
         assert_eq!(pattern, [16, 0]);
