@@ -54,7 +54,6 @@ pub(super) fn parse_audio_control_topologies(
     let config_descriptor = device
         .active_config_descriptor()
         .map_err(|error| format!("Failed to read active USB config descriptor: {}", error))?;
-    let parser = AudioControlParser;
     let mut topologies = Vec::new();
 
     for interface in config_descriptor.interfaces() {
@@ -64,147 +63,326 @@ pub(super) fn parse_audio_control_topologies(
             {
                 continue;
             }
-
-            if descriptor.protocol_code() == 0x30 {
-                let mut topology = AudioControlTopology {
-                    interface_number: descriptor.interface_number(),
-                    protocol: AudioControlProtocol::Uac3,
-                    streaming_interfaces: Vec::new(),
-                    input_terminals: Vec::new(),
-                    feature_units: Vec::new(),
-                    output_terminals: Vec::new(),
-                    sources: Vec::new(),
-                };
-                for d in DescriptorIter::new(descriptor.extra()).filter(|d| d.get(1) == Some(&0x24))
-                {
-                    match d.get(2).copied() {
-                        Some(2) => {
-                            let t = crate::descriptors::uac3::parse_input_terminal(d)
-                                .map_err(|e| e.to_string())?;
-                            topology.input_terminals.push(InputTerminal {
-                                b_terminal_id: t.id,
-                                w_terminal_type: t.terminal_type,
-                                b_assoc_terminal: t.associated_terminal,
-                                b_c_source_id: t.clock_id,
-                                b_nr_channels: 0,
-                                w_channel_config: 0,
-                                i_terminal: 0,
-                            });
-                        }
-                        Some(3) => {
-                            let t = crate::descriptors::uac3::parse_output_terminal(d)
-                                .map_err(|e| e.to_string())?;
-                            topology.sources.push((t.id, vec![t.source_id]));
-                            topology.output_terminals.push(OutputTerminal {
-                                b_terminal_id: t.id,
-                                w_terminal_type: t.terminal_type,
-                                b_assoc_terminal: t.associated_terminal,
-                                b_source_id: t.source_id,
-                                i_terminal: 0,
-                            });
-                        }
-                        Some(7) => {
-                            let f = crate::descriptors::uac3::parse_feature_unit(d)
-                                .map_err(|e| e.to_string())?;
-                            topology.sources.push((f.id, vec![f.source_id]));
-                            topology.feature_units.push(FeatureUnit {
-                                b_unit_id: f.id,
-                                b_source_id: f.source_id,
-                                b_control_size: 4,
-                                bma_controls: f.controls.iter().map(|c| c.0).collect(),
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-                if !topology.input_terminals.is_empty() {
-                    topologies.push(topology);
-                }
-                continue;
-            }
-
-            let mut topology = AudioControlTopology {
-                interface_number: descriptor.interface_number(),
-                protocol: match descriptor.protocol_code() {
-                    0x00 => AudioControlProtocol::Uac1,
-                    0x20 => AudioControlProtocol::Uac2,
-                    _ => continue,
-                },
-                streaming_interfaces: Vec::new(),
-                input_terminals: Vec::new(),
-                feature_units: Vec::new(),
-                output_terminals: Vec::new(),
-                sources: Vec::new(),
-            };
-
-            for extra in DescriptorIter::new(descriptor.extra()) {
-                if extra.get(1) != Some(&USB_DT_CS_INTERFACE) {
-                    continue;
-                }
-                let is_v1 = topology.protocol == AudioControlProtocol::Uac1;
-                match extra.get(2).copied() {
-                    Some(1) if is_v1 => {
-                        let header = parser
-                            .parse_ac_header_v1(extra)
-                            .map_err(|e| e.to_string())?;
-                        topology.streaming_interfaces = header.ba_interface_nr;
-                    }
-                    Some(UAC2_INPUT_TERMINAL) => {
-                        let terminal = if is_v1 {
-                            parser.parse_input_terminal_v1(extra)
-                        } else {
-                            parser.parse_input_terminal(extra)
-                        }
-                        .map_err(|e| e.to_string())?;
-                        topology.input_terminals.push(terminal);
-                    }
-                    Some(UAC2_OUTPUT_TERMINAL) => {
-                        let terminal = if is_v1 {
-                            parser.parse_output_terminal_v1(extra)
-                        } else {
-                            parser.parse_output_terminal(extra)
-                        }
-                        .map_err(|e| e.to_string())?;
-                        topology
-                            .sources
-                            .push((terminal.b_terminal_id, vec![terminal.b_source_id]));
-                        topology.output_terminals.push(terminal);
-                    }
-                    Some(UAC2_FEATURE_UNIT) => {
-                        let unit = if is_v1 {
-                            parser.parse_feature_unit_v1(extra)
-                        } else {
-                            parser.parse_feature_unit(extra)
-                        }
-                        .map_err(|e| e.to_string())?;
-                        topology
-                            .sources
-                            .push((unit.b_unit_id, vec![unit.b_source_id]));
-                        topology.feature_units.push(unit);
-                    }
-                    Some(4 | 5) => {
-                        let count = extra.get(4).copied().unwrap_or(0) as usize;
-                        if count == 0 || extra.len() < 6 + count {
-                            return Err("malformed USB mixer/selector sources".to_string());
-                        }
-                        // Do not guess the active branch of a multi-input selector.
-                        if extra[2] == 4 || count == 1 {
-                            topology
-                                .sources
-                                .push((extra[3], extra[5..5 + count].to_vec()));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
-            if !topology.feature_units.is_empty() || !topology.output_terminals.is_empty() {
-                topologies.push(topology);
-            }
+            topologies.extend(parse_audio_control_topology(
+                descriptor.interface_number(),
+                descriptor.protocol_code(),
+                descriptor.extra(),
+            )?);
         }
     }
 
     Ok(topologies)
+}
+
+/// The topology of one AudioControl interface from its class-specific
+/// descriptors (`extra`), or `None` when it has nothing a volume route needs.
+pub(super) fn parse_audio_control_topology(
+    interface_number: u8,
+    protocol_code: u8,
+    extra: &[u8],
+) -> Result<Option<AudioControlTopology>, String> {
+    let protocol = match protocol_code {
+        0x00 => AudioControlProtocol::Uac1,
+        0x20 => AudioControlProtocol::Uac2,
+        0x30 => AudioControlProtocol::Uac3,
+        _ => return Ok(None),
+    };
+    let mut topology = AudioControlTopology {
+        interface_number,
+        protocol,
+        streaming_interfaces: Vec::new(),
+        input_terminals: Vec::new(),
+        feature_units: Vec::new(),
+        output_terminals: Vec::new(),
+        sources: Vec::new(),
+    };
+    if protocol == AudioControlProtocol::Uac3 {
+        for d in DescriptorIter::new(extra).filter(|d| d.get(1) == Some(&0x24)) {
+            match d.get(2).copied() {
+                Some(2) => {
+                    let t = crate::descriptors::uac3::parse_input_terminal(d)
+                        .map_err(|e| e.to_string())?;
+                    topology.input_terminals.push(InputTerminal {
+                        b_terminal_id: t.id,
+                        w_terminal_type: t.terminal_type,
+                        b_assoc_terminal: t.associated_terminal,
+                        b_c_source_id: t.clock_id,
+                        b_nr_channels: 0,
+                        w_channel_config: 0,
+                        i_terminal: 0,
+                    });
+                }
+                Some(3) => {
+                    let t = crate::descriptors::uac3::parse_output_terminal(d)
+                        .map_err(|e| e.to_string())?;
+                    topology.sources.push((t.id, vec![t.source_id]));
+                    topology.output_terminals.push(OutputTerminal {
+                        b_terminal_id: t.id,
+                        w_terminal_type: t.terminal_type,
+                        b_assoc_terminal: t.associated_terminal,
+                        b_source_id: t.source_id,
+                        i_terminal: 0,
+                    });
+                }
+                Some(7) => {
+                    let f = crate::descriptors::uac3::parse_feature_unit(d)
+                        .map_err(|e| e.to_string())?;
+                    topology.sources.push((f.id, vec![f.source_id]));
+                    topology.feature_units.push(FeatureUnit {
+                        b_unit_id: f.id,
+                        b_source_id: f.source_id,
+                        b_control_size: 4,
+                        bma_controls: f.controls.iter().map(|c| c.0).collect(),
+                    });
+                }
+                Some(subtype) => push_pass_through_unit(&mut topology, subtype, d),
+                None => {}
+            }
+        }
+        return Ok((!topology.input_terminals.is_empty()).then_some(topology));
+    }
+
+    let parser = AudioControlParser;
+    let is_v1 = protocol == AudioControlProtocol::Uac1;
+    for extra in DescriptorIter::new(extra) {
+        if extra.get(1) != Some(&USB_DT_CS_INTERFACE) {
+            continue;
+        }
+        match extra.get(2).copied() {
+            Some(1) if is_v1 => {
+                let header = parser
+                    .parse_ac_header_v1(extra)
+                    .map_err(|e| e.to_string())?;
+                topology.streaming_interfaces = header.ba_interface_nr;
+            }
+            Some(UAC2_INPUT_TERMINAL) => {
+                let terminal = if is_v1 {
+                    parser.parse_input_terminal_v1(extra)
+                } else {
+                    parser.parse_input_terminal(extra)
+                }
+                .map_err(|e| e.to_string())?;
+                topology.input_terminals.push(terminal);
+            }
+            Some(UAC2_OUTPUT_TERMINAL) => {
+                let terminal = if is_v1 {
+                    parser.parse_output_terminal_v1(extra)
+                } else {
+                    parser.parse_output_terminal(extra)
+                }
+                .map_err(|e| e.to_string())?;
+                topology
+                    .sources
+                    .push((terminal.b_terminal_id, vec![terminal.b_source_id]));
+                topology.output_terminals.push(terminal);
+            }
+            Some(UAC2_FEATURE_UNIT) => {
+                let unit = if is_v1 {
+                    parser.parse_feature_unit_v1(extra)
+                } else {
+                    parser.parse_feature_unit(extra)
+                }
+                .map_err(|e| e.to_string())?;
+                topology
+                    .sources
+                    .push((unit.b_unit_id, vec![unit.b_source_id]));
+                topology.feature_units.push(unit);
+            }
+            Some(4 | 5) => {
+                let count = extra.get(4).copied().unwrap_or(0) as usize;
+                if count == 0 || extra.len() < 6 + count {
+                    return Err("malformed USB mixer/selector sources".to_string());
+                }
+                // VOL-8: every input of a selector, as of a mixer. The active
+                // pin is not read (it would take a request to a unit the volume
+                // does not drive); a Feature Unit behind any input is on a path
+                // the stream may take.
+                topology
+                    .sources
+                    .push((extra[3], extra[5..5 + count].to_vec()));
+            }
+            Some(subtype) => push_pass_through_unit(&mut topology, subtype, extra),
+            None => {}
+        }
+    }
+
+    Ok(
+        (!topology.feature_units.is_empty() || !topology.output_terminals.is_empty())
+            .then_some(topology),
+    )
+}
+
+/// Where a pass-through unit's input pins sit in its descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnitInputs {
+    /// bNrInPins at offset 4, baSourceID from 5 (Mixer and Selector Units).
+    PinsAt4,
+    /// bNrInPins at offset 6, baSourceID from 7 (Processing and Extension
+    /// Units, after their two-byte process or extension code).
+    PinsAt6,
+    /// One bSourceID at offset 6 (Effect Units).
+    SourceAt6,
+}
+
+/// The units other than Feature Units that the volume walk passes through,
+/// by protocol and bDescriptorSubtype (VOL-8 and CAP-U1 of the 2026-11-28
+/// grounding review). ALSA's parse_audio_unit
+/// (references/linux/sound/usb/mixer.c:3183-3241) recurses through Mixer,
+/// Selector, Processing and Extension Units of UAC1, 2 and 3, and
+/// __check_input_term (mixer.c:1019-1089) also walks Effect Units (parse_term_
+/// effect_unit, mixer.c:973-986); parse_audio_unit only leaves Effect Units
+/// without controls of their own ("FIXME - effect units not implemented yet").
+/// The library's walk passes through all of them: they carry the stream on to
+/// the Feature Unit behind them. Sample Rate Converters (UAC2 0x0d, UAC3 0x0e)
+/// are not walked: ALSA has no case for them (mixer.c:3236-3240, "unexpected
+/// type").
+///
+/// Layouts: UAC1 §4.3.2.3 (Mixer), §4.3.2.4 (Selector), Table 4-8
+/// (Processing), Table 4-15 (Extension); UAC2 §4.7.2.6, §4.7.2.7, Table 4-15
+/// (Effect), Table 4-20 (Processing), Table 4-24 (Extension); UAC3 Tables 4-29
+/// (Mixer), 4-30 (Selector), 4-33 (Effect), 4-38 (Processing), 4-42 (Extension)
+/// (references/usb-if/text/uac3_audio30.txt:3471-3483, 3520-3532). The same
+/// offsets are ALSA's uac_mixer_unit_descriptor, uac_selector_unit_descriptor,
+/// uac_processing_unit_descriptor and uac2_effect_unit_descriptor.
+fn pass_through_inputs(protocol: AudioControlProtocol, subtype: u8) -> Option<UnitInputs> {
+    use AudioControlProtocol::{Uac1, Uac2, Uac3};
+    match (protocol, subtype) {
+        // UAC1 Processing 0x07, Extension 0x08 (include/uapi/linux/usb/audio.h:44-45).
+        (Uac1, 0x07 | 0x08) => Some(UnitInputs::PinsAt6),
+        // UAC2 Effect 0x07, Processing 0x08, Extension 0x09 (audio-v2.h:252-254).
+        (Uac2, 0x07) => Some(UnitInputs::SourceAt6),
+        (Uac2, 0x08 | 0x09) => Some(UnitInputs::PinsAt6),
+        // UAC3 Mixer 0x05, Selector 0x06, Effect 0x08, Processing 0x09,
+        // Extension 0x0a (include/linux/usb/audio-v3.h:377-382).
+        (Uac3, 0x05 | 0x06) => Some(UnitInputs::PinsAt4),
+        (Uac3, 0x08) => Some(UnitInputs::SourceAt6),
+        (Uac3, 0x09 | 0x0a) => Some(UnitInputs::PinsAt6),
+        _ => None,
+    }
+}
+
+/// Records the inputs of a unit the walk passes through. A descriptor too short
+/// for its pins adds no edge: ALSA skips a unit that fails validation
+/// (mixer.c:3197-3200, "skip invalid unit"), and the walk then cannot reach a
+/// Feature Unit behind it, as before this unit kind was walked.
+fn push_pass_through_unit(topology: &mut AudioControlTopology, subtype: u8, descriptor: &[u8]) {
+    let Some(layout) = pass_through_inputs(topology.protocol, subtype) else {
+        return;
+    };
+    let Some(&unit_id) = descriptor.get(3) else {
+        return;
+    };
+    let inputs = match layout {
+        UnitInputs::SourceAt6 => descriptor.get(6..7),
+        UnitInputs::PinsAt4 | UnitInputs::PinsAt6 => {
+            let at = if layout == UnitInputs::PinsAt4 { 4 } else { 6 };
+            descriptor
+                .get(at)
+                .and_then(|&count| descriptor.get(at + 1..at + 1 + usize::from(count)))
+        }
+    };
+    match inputs {
+        Some(inputs) if !inputs.is_empty() => topology.sources.push((unit_id, inputs.to_vec())),
+        Some(_) => {}
+        None => log_warn!(
+            "[USB] AudioControl unit {unit_id} (subtype 0x{subtype:02x}) is too short for its inputs; the volume walk does not pass through it"
+        ),
+    }
+}
+
+/// The Feature Units [`walk_volume_paths`] chose, in walk order.
+#[derive(Debug)]
+pub(super) struct VolumePathWalk<'a> {
+    pub(super) units: Vec<&'a FeatureUnit>,
+    /// Why no unit set has exactly one unit on every path, if none has.
+    pub(super) conflict: Option<String>,
+}
+
+/// The entities of `topology` the volume walk works on: ancestors of the Output
+/// Terminals that are not USB streaming terminals, and the edges between them.
+struct PathGraph<'a> {
+    topology: &'a AudioControlTopology,
+    ancestors: HashSet<u8>,
+}
+
+impl<'a> PathGraph<'a> {
+    fn new(topology: &'a AudioControlTopology) -> Self {
+        let mut ancestors = HashSet::new();
+        let mut pending: Vec<u8> = topology
+            .output_terminals
+            .iter()
+            .filter(|terminal| terminal.w_terminal_type != 0x0101)
+            .map(|terminal| terminal.b_terminal_id)
+            .collect();
+        while let Some(entity) = pending.pop() {
+            if ancestors.insert(entity) {
+                for (_, sources) in topology.sources.iter().filter(|(id, _)| *id == entity) {
+                    pending.extend(sources.iter().copied());
+                }
+            }
+        }
+        Self {
+            topology,
+            ancestors,
+        }
+    }
+
+    /// The entities `entity` feeds that lead to a non-USB Output Terminal.
+    fn successors(&self, entity: u8) -> impl Iterator<Item = u8> + '_ {
+        self.topology
+            .sources
+            .iter()
+            .filter(move |(id, sources)| sources.contains(&entity) && self.ancestors.contains(id))
+            .map(|(id, _)| *id)
+    }
+
+    fn feature_unit(&self, entity: u8) -> Option<&'a FeatureUnit> {
+        self.ancestors.contains(&entity).then_some(())?;
+        self.topology
+            .feature_units
+            .iter()
+            .find(|unit| unit.b_unit_id == entity)
+    }
+
+    fn is_output(&self, entity: u8) -> bool {
+        self.topology
+            .output_terminals
+            .iter()
+            .any(|terminal| terminal.b_terminal_id == entity && terminal.w_terminal_type != 0x0101)
+    }
+
+    /// Whether some path from `start` reaches a non-USB Output Terminal
+    /// without passing through one of `blocked`.
+    fn reaches_output_avoiding(&self, start: u8, blocked: &[u8]) -> bool {
+        let mut pending: Vec<u8> = self.successors(start).collect();
+        let mut visited = HashSet::new();
+        while let Some(entity) = pending.pop() {
+            if blocked.contains(&entity) || !visited.insert(entity) {
+                continue;
+            }
+            if self.is_output(entity) {
+                return true;
+            }
+            pending.extend(self.successors(entity));
+        }
+        false
+    }
+
+    /// Whether one of `targets` lies behind `start`.
+    fn reaches_any(&self, start: u8, targets: &[u8]) -> Option<u8> {
+        let mut pending: Vec<u8> = self.successors(start).collect();
+        let mut visited = HashSet::new();
+        while let Some(entity) = pending.pop() {
+            if !visited.insert(entity) {
+                continue;
+            }
+            if targets.contains(&entity) {
+                return Some(entity);
+            }
+            pending.extend(self.successors(entity));
+        }
+        None
+    }
 }
 
 /// Walks the paths from the USB streaming Input Terminal `terminal_link` to the
@@ -213,7 +391,9 @@ pub(super) fn parse_audio_control_topologies(
 /// rule keeps out of the volume (quirk/mixer_units.rs), which the walk passes
 /// through untouched. A unit `take` accepts ends every path through it: units
 /// behind it (in series, or after a fan-out below it) are never offered. A unit
-/// it refuses is passed through, so the next unit on that path is offered.
+/// it refuses is passed through, so the next unit on that path is offered. The
+/// walk passes through Mixer, Selector, Processing, Extension and Effect Units
+/// ([`pass_through_inputs`]; a Selector through all of its inputs).
 ///
 /// So the route is one unit per path, the first usable one walking from the IT
 /// (controller ruling on VOL-2, 2026-11-28 grounding review). A unit shared by
@@ -224,32 +404,33 @@ pub(super) fn parse_audio_control_topologies(
 /// leaves the choice to userspace; the KTMicro map (mixer_maps.c:396-401) names
 /// a "Speaker Playback" and a "Headphone Playback" unit fed from one input. A
 /// Volume Control is addressed per unit (UAC2 §5.2.5.7.2).
+///
+/// Where paths merge (a Mixer or Selector fed both directly and through a
+/// unit), the first unit of one path can lie behind the first unit of another:
+/// IT→FU a→Mixer, IT→Mixer, Mixer→FU b→OT makes FU a first on one path and
+/// FU b on the other, and both on the first. One unit per path (2026-11-28
+/// Task 3 review) then keeps the unit behind: a chosen unit is dropped when
+/// every path from it to an Output Terminal passes another chosen unit, which
+/// then covers it. When that still leaves two chosen units on one path (each is
+/// also the only unit of a path of its own), no set has exactly one unit per
+/// path, and `conflict` says so.
 pub(super) fn walk_volume_paths<'a, E>(
     device: &UsbDevice,
     topology: &'a AudioControlTopology,
     terminal_link: u8,
     mut take: impl FnMut(&'a FeatureUnit) -> Result<bool, E>,
-) -> Result<(), E> {
+) -> Result<VolumePathWalk<'a>, E> {
+    let mut walk = VolumePathWalk {
+        units: Vec::new(),
+        conflict: None,
+    };
     // An OUT streaming terminal must be a USB input terminal, not capture.
     if !topology.input_terminals.iter().any(|terminal| {
         terminal.b_terminal_id == terminal_link && terminal.w_terminal_type == 0x0101
     }) {
-        return Ok(());
+        return Ok(walk);
     }
-    let mut ancestors = HashSet::new();
-    let mut pending: Vec<u8> = topology
-        .output_terminals
-        .iter()
-        .filter(|terminal| terminal.w_terminal_type != 0x0101)
-        .map(|terminal| terminal.b_terminal_id)
-        .collect();
-    while let Some(entity) = pending.pop() {
-        if ancestors.insert(entity) {
-            for (_, sources) in topology.sources.iter().filter(|(id, _)| *id == entity) {
-                pending.extend(sources.iter().copied());
-            }
-        }
-    }
+    let graph = PathGraph::new(topology);
     let mut pending = vec![terminal_link];
     let mut visited = HashSet::new();
 
@@ -258,12 +439,7 @@ pub(super) fn walk_volume_paths<'a, E>(
             continue;
         }
 
-        if let Some(feature_unit) = topology
-            .feature_units
-            .iter()
-            .find(|feature_unit| feature_unit.b_unit_id == entity_id)
-            .filter(|_| ancestors.contains(&entity_id))
-        {
+        if let Some(feature_unit) = graph.feature_unit(entity_id) {
             match crate::quirk::feature_unit_rule(
                 device.vendor_id,
                 device.product_id,
@@ -278,18 +454,38 @@ pub(super) fn walk_volume_paths<'a, E>(
                     device.product_id
                 ),
                 // The first usable unit on these paths: nothing behind it.
-                None if take(feature_unit)? => continue,
+                None if take(feature_unit)? => {
+                    walk.units.push(feature_unit);
+                    continue;
+                }
                 None => {}
             }
         }
 
-        for (id, sources) in &topology.sources {
-            if sources.contains(&entity_id) && ancestors.contains(id) {
-                pending.push(*id);
-            }
-        }
+        pending.extend(graph.successors(entity_id));
     }
-    Ok(())
+
+    // One unit per path where paths merge: drop a chosen unit every path of
+    // which another chosen unit covers.
+    let mut chosen: Vec<u8> = walk.units.iter().map(|unit| unit.b_unit_id).collect();
+    while let Some(index) = chosen.iter().position(|&unit| {
+        let others: Vec<u8> = chosen.iter().copied().filter(|&o| o != unit).collect();
+        !graph.reaches_output_avoiding(unit, &others)
+    }) {
+        let dropped = chosen.remove(index);
+        log_info!(
+            "[USB] Feature unit {dropped} is not the volume unit: every path from it passes another unit of the route"
+        );
+    }
+    walk.units.retain(|unit| chosen.contains(&unit.b_unit_id));
+    walk.conflict = chosen.iter().find_map(|&unit| {
+        graph.reaches_any(unit, &chosen).map(|behind| {
+            format!(
+                "feature units {unit} and {behind} are both the only volume unit of a playback path and lie on one path; no set of units has exactly one on every path"
+            )
+        })
+    });
+    Ok(walk)
 }
 
 /// The units [`walk_volume_paths`] would make the route of `terminal_link`,
@@ -305,18 +501,18 @@ pub(super) fn volume_unit_candidates<'a>(
     terminal_link: u8,
     channels: u16,
 ) -> Vec<&'a FeatureUnit> {
-    let mut candidates = Vec::new();
-    let _ = walk_volume_paths(device, topology, terminal_link, |unit| {
-        let usable = topology
-            .protocol
-            .volume_channels(&unit_controls(device, unit), channels)
-            .is_some();
-        if usable {
-            candidates.push(unit);
-        }
-        Ok::<_, std::convert::Infallible>(usable)
+    let walk = walk_volume_paths(device, topology, terminal_link, |unit| {
+        Ok::<_, std::convert::Infallible>(
+            topology
+                .protocol
+                .volume_channels(&unit_controls(device, unit), channels)
+                .is_some(),
+        )
     });
-    candidates
+    match walk {
+        Ok(walk) => walk.units,
+        Err(never) => match never {},
+    }
 }
 
 /// `unit`'s bmaControls after the exact-ID master and channel quirks of

@@ -891,7 +891,11 @@ The route is one Feature Unit per path from the stream's USB Input Terminal to
 an output that is not a USB streaming terminal: the first unit on that path
 with a usable volume, walking from the input. A unit above a fan-out is the unit
 of every path through it; units in series behind the chosen one are not touched
-(no start-up step, no writes, no hand-back). A terminal that feeds a headphone
+(no start-up step, no writes, no hand-back). The walk passes through Mixer,
+Selector (every input; the active one is not read), Processing, Extension and
+Effect Units; where paths merge, the unit behind the merge is the unit of both
+paths, and a topology with no set of exactly one unit per path has no route. A
+terminal that feeds a headphone
 and a speaker output through a separate unit each has a route of two units. The
 first unit the topology walk meets is the primary: its range is `range()`, and
 `get()` reports the level of the loudest unit (the primary's when they are in

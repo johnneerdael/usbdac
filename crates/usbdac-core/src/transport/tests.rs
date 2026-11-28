@@ -4880,3 +4880,276 @@ mod volume_rediscovery_tests {
         );
     }
 }
+
+/// VOL-8 / CAP-U1: the volume walk passes through Mixer, Selector, Processing,
+/// Extension and Effect Units, parsed from the class-specific descriptors, and
+/// keeps one unit per path where paths merge.
+#[cfg(test)]
+mod volume_pass_through_tests {
+    use super::fake_dac::{self, UNIT};
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    const DB: i16 = 256;
+    const FU: u8 = 9;
+    const VIA: u8 = 3;
+    const OT: u8 = 2;
+
+    /// One class-specific descriptor: `body` from bDescriptorSubtype on.
+    fn cs(body: &[u8]) -> Vec<u8> {
+        let mut descriptor = vec![(body.len() + 2) as u8, 0x24];
+        descriptor.extend_from_slice(body);
+        descriptor
+    }
+
+    fn uac1(via: Vec<u8>) -> Vec<u8> {
+        [
+            cs(&[0x01, 0x00, 0x01, 0, 0, 1, 1]),
+            // IT: USB streaming, 2 channels.
+            cs(&[0x02, USB_IT, 0x01, 0x01, 0, 2, 0x03, 0x00, 0, 0]),
+            via,
+            // FU: master mute and volume, no per-channel controls.
+            cs(&[0x06, FU, VIA, 1, 0x03, 0, 0, 0]),
+            cs(&[0x03, OT, 0x01, 0x03, 0, FU, 0]),
+        ]
+        .concat()
+    }
+
+    fn uac2(via: Vec<u8>) -> Vec<u8> {
+        let mut fu = vec![0x06, FU, VIA, 0x0f, 0, 0, 0];
+        fu.extend_from_slice(&[0; 8]);
+        fu.push(0);
+        [
+            cs(&[0x02, USB_IT, 0x01, 0x01, 0, 0x29, 2, 0, 0, 0, 0, 0, 0, 0, 0]),
+            via,
+            cs(&fu),
+            cs(&[0x03, OT, 0x01, 0x03, 0, FU, 0x29, 0, 0, 0]),
+        ]
+        .concat()
+    }
+
+    fn uac3(via: Vec<u8>) -> Vec<u8> {
+        let mut fu = vec![0x07, FU, VIA, 0x0f, 0, 0, 0];
+        fu.extend_from_slice(&[0; 8]);
+        fu.extend_from_slice(&[0, 0]);
+        [
+            cs(&[
+                0x02, USB_IT, 0x01, 0x01, 0, 0x29, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+            ]),
+            via,
+            cs(&fu),
+            cs(&[
+                0x03, OT, 0x01, 0x03, 0, FU, 0x29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ]),
+        ]
+        .concat()
+    }
+
+    /// Mixer or Selector: bNrInPins at 4.
+    fn pins_at_4(subtype: u8, sources: &[u8]) -> Vec<u8> {
+        let mut body = vec![subtype, VIA, sources.len() as u8];
+        body.extend_from_slice(sources);
+        body.extend_from_slice(&[0, 0, 0, 0]);
+        cs(&body)
+    }
+
+    /// Processing or Extension: bNrInPins at 6.
+    fn pins_at_6(subtype: u8, sources: &[u8]) -> Vec<u8> {
+        let mut body = vec![subtype, VIA, 0x01, 0x00, sources.len() as u8];
+        body.extend_from_slice(sources);
+        body.extend_from_slice(&[0, 0, 0, 0, 0]);
+        cs(&body)
+    }
+
+    /// Effect: bSourceID at 6.
+    fn effect(subtype: u8, source: u8) -> Vec<u8> {
+        cs(&[subtype, VIA, 0x01, 0x00, source, 0, 0, 0, 0])
+    }
+
+    /// Opens on the topology parsed from `extra` and checks that FU 9, behind
+    /// the unit under test, is the route and was lowered to -40 dB.
+    fn assert_found_through(protocol_code: u8, extra: &[u8], what: &str) {
+        let topology = parse_audio_control_topology(fake_dac::INTERFACE, protocol_code, extra)
+            .expect("parse")
+            .expect("a topology");
+        let dac = registered(&[FU], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &topology, 2);
+        assert!(has_hardware_volume(), "{what}: no volume found");
+        assert_eq!(
+            dac.dac.lock().unwrap().units[&FU].volume[0],
+            -40 * DB,
+            "{what}: FU {FU} is lowered"
+        );
+        assert!(startup_report().unwrap().attenuated, "{what}");
+    }
+
+    #[test]
+    fn uac1_processing_and_extension_units_are_walked_through() {
+        assert_found_through(0x00, &uac1(pins_at_6(0x07, &[USB_IT])), "UAC1 processing");
+        assert_found_through(0x00, &uac1(pins_at_6(0x08, &[USB_IT])), "UAC1 extension");
+    }
+
+    #[test]
+    fn uac2_effect_processing_and_extension_units_are_walked_through() {
+        assert_found_through(0x20, &uac2(effect(0x07, USB_IT)), "UAC2 effect");
+        assert_found_through(0x20, &uac2(pins_at_6(0x08, &[USB_IT])), "UAC2 processing");
+        assert_found_through(0x20, &uac2(pins_at_6(0x09, &[USB_IT])), "UAC2 extension");
+    }
+
+    #[test]
+    fn full_adc3_mixer_selector_and_other_units_are_walked_through() {
+        // CAP-U1: IT -> Mixer -> FU -> OT (sidetone shape), and the others.
+        assert_found_through(0x30, &uac3(pins_at_4(0x05, &[USB_IT, 7])), "UAC3 mixer");
+        assert_found_through(0x30, &uac3(pins_at_4(0x06, &[USB_IT])), "UAC3 selector");
+        assert_found_through(0x30, &uac3(effect(0x08, USB_IT)), "UAC3 effect");
+        assert_found_through(0x30, &uac3(pins_at_6(0x09, &[USB_IT])), "UAC3 processing");
+        assert_found_through(0x30, &uac3(pins_at_6(0x0a, &[USB_IT])), "UAC3 extension");
+    }
+
+    #[test]
+    fn a_selector_passes_every_input_without_reading_which_is_selected() {
+        // Input 1 is another terminal (say an analog input), input 2 the USB IT.
+        for protocol_code in [0x00, 0x20] {
+            let via = pins_at_4(0x05, &[7, USB_IT]);
+            let extra = if protocol_code == 0 {
+                uac1(via)
+            } else {
+                uac2(via)
+            };
+            assert_found_through(protocol_code, &extra, "multi-input selector");
+        }
+        // Selector Control requests use selector 0x01 on the selector's own ID;
+        // none is sent.
+        let topology = parse_audio_control_topology(0, 0x20, &uac2(pins_at_4(0x05, &[7, 1])))
+            .unwrap()
+            .unwrap();
+        let dac = registered(&[FU], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &topology, 2);
+        assert!(dac.dac.lock().unwrap().requests_to(VIA).is_empty());
+    }
+
+    #[test]
+    fn a_truncated_pass_through_unit_adds_no_path() {
+        // bNrInPins says 3, but only one source byte follows.
+        let truncated = cs(&[0x08, VIA, 0x01, 0x00, 3, USB_IT]);
+        let topology = parse_audio_control_topology(0, 0x20, &uac2(truncated))
+            .expect("a truncated unit does not fail the parse")
+            .unwrap();
+        let dac = registered(&[FU], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &topology, 2);
+        assert!(!has_hardware_volume());
+        assert!(dac.dac.lock().unwrap().requests_to(FU).is_empty());
+    }
+
+    /// IT -> FU 5 -> Mixer 3, IT -> Mixer 3, Mixer 3 -> FU 6 -> OT 2.
+    fn merge() -> AudioControlTopology {
+        let mut merge = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (UNIT, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (6, VIA, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(OT, 6, 0x0301)],
+        );
+        merge.sources.push((VIA, vec![UNIT, USB_IT]));
+        merge
+    }
+
+    fn sets_to(dac: &fake_dac::Registered, unit: u8) -> Vec<fake_dac::FakeRequest> {
+        dac.dac
+            .lock()
+            .unwrap()
+            .requests_to(unit)
+            .into_iter()
+            .filter(|request| request.is_set())
+            .collect()
+    }
+
+    #[test]
+    fn where_paths_merge_one_unit_per_path_keeps_the_unit_behind_the_merge() {
+        // FU 6 is on both paths; FU 5 only on one, in series in front of FU 6.
+        let dac = registered(&[6], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &merge(), 2);
+        assert!(has_hardware_volume());
+        let route = crate::transport::api::volume_route_signature().unwrap();
+        let units: Vec<u8> = route.units().iter().map(|u| u.feature_unit_id).collect();
+        assert_eq!(units, vec![6], "exactly one unit on each path");
+        assert_eq!(route.unit_set().unit_ids, vec![6]);
+        assert_eq!(dac.dac.lock().unwrap().units[&6].volume[0], -40 * DB);
+        assert!(
+            sets_to(&dac, UNIT).is_empty(),
+            "the unit in front of the merge is never written"
+        );
+        write_volume_db(-20.0).unwrap();
+        write_mute(true).unwrap();
+        assert!(sets_to(&dac, UNIT).is_empty());
+        assert_eq!(dac.dac.lock().unwrap().volume[0], 0);
+    }
+
+    #[test]
+    fn a_merge_with_no_one_unit_per_path_set_is_refused() {
+        // FU 5 also feeds OT 8 directly: FU 5 is the only unit of IT->FU5->OT8,
+        // FU 6 the only unit of IT->Mixer->FU6->OT2, and IT->FU5->Mixer->FU6->OT2
+        // holds both.
+        let mut topology = merge();
+        topology.sources.push((8, vec![UNIT]));
+        topology.output_terminals.push(OutputTerminal {
+            b_terminal_id: 8,
+            w_terminal_type: 0x0302,
+            b_assoc_terminal: 0,
+            b_source_id: UNIT,
+            i_terminal: 0,
+        });
+        let dac = registered(&[6], 0);
+        dac.configure(crate::config::DacConfig::default());
+        let _hold = HARDWARE_VOLUME_MUTEX.lock();
+        let discovered = discover_hardware_volume_control_for_terminal(
+            &fake_dac::device(),
+            &topology,
+            USB_IT,
+            2,
+        );
+        let error = discovered.expect_err("refused");
+        assert!(error.message.contains("exactly one"), "{}", error.message);
+        settle_discovered_volume_route(&fake_dac::device(), Err(error));
+        drop(_hold);
+        assert!(!has_hardware_volume());
+        assert!(sets_to(&dac, UNIT).is_empty() && sets_to(&dac, 6).is_empty());
+        assert_eq!(
+            ensure_volume_if_required(true),
+            Err(crate::Error::VolumeUnavailable)
+        );
+    }
+
+    #[test]
+    fn the_fan_out_and_series_shapes_are_unchanged_by_the_merge_rule() {
+        // Series: IT -> FU 5 -> FU 6 -> OT: FU 5 only.
+        let series = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (UNIT, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (6, UNIT, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(OT, 6, 0x0301)],
+        );
+        let units = volume_unit_candidates(&fake_dac::device(), &series, USB_IT, 2);
+        assert_eq!(
+            units.iter().map(|u| u.b_unit_id).collect::<Vec<_>>(),
+            vec![UNIT]
+        );
+        // Fan-out: both, in walk order.
+        let fan_out = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (UNIT, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (6, USB_IT, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(10, UNIT, 0x0302), (11, 6, 0x0301)],
+        );
+        let units = volume_unit_candidates(&fake_dac::device(), &fan_out, USB_IT, 2);
+        assert_eq!(
+            units.iter().map(|u| u.b_unit_id).collect::<Vec<_>>(),
+            vec![6, UNIT]
+        );
+    }
+}

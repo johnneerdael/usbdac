@@ -272,7 +272,7 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
         channels,
     };
     let mut units = Vec::new();
-    walk_volume_paths(device, topology, terminal_link, |feature_unit| {
+    let walk = walk_volume_paths(device, topology, terminal_link, |feature_unit| {
         match build_hardware_volume_control_from_feature_unit(
             device,
             topology,
@@ -299,6 +299,19 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
             }),
         }
     })?;
+    if let Some(message) = walk.conflict {
+        return Err(VolumeDiscoveryError {
+            message,
+            unit_set: Some(unit_set),
+        });
+    }
+    // Units a merge left out of the route (walk_volume_paths) were probed but
+    // are not driven.
+    units.retain(|control| {
+        walk.units
+            .iter()
+            .any(|unit| unit.b_unit_id == control.feature_unit_id)
+    });
     Ok(HardwareVolumeRoute::new(units, unit_set))
 }
 
