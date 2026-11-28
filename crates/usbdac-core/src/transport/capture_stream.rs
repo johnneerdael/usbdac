@@ -341,7 +341,14 @@ fn capture_format(
             fixed,
         ))
     } else if as_interface.protocol == 0x20 {
-        if general.len() != 16 || general[5] != 1 || pcm.len() != 6 {
+        // Linux needs only minimum lengths: AS_GENERAL bLength >= 16 and
+        // Format Type bLength >= 6 (references/linux/sound/usb/stream.c:774-779
+        // and 823-829, snd_usb_get_audioformat_uac12). Bytes past them are an
+        // extension: Focusrite's 10-byte Format Type carries a maximum rate in
+        // bytes 6..9, which only the rate rule reads (format.c:328-329,
+        // 368-369; rate_filters.rs). Playback parses the same way
+        // (scan.rs parse_streaming_extra).
+        if general.len() < 16 || general[5] != 1 || pcm.len() < 6 {
             return None;
         }
         let formats = uac2_type_i_formats(u32::from_le_bytes(general[6..10].try_into().ok()?));
@@ -4583,6 +4590,89 @@ pub(super) mod tests {
         let mut candidates = all(48_000);
         retain_capture_alternate_rates(&mut candidates, &raw, focusrite, 48_000, true, discrete);
         assert_eq!(alternates(&candidates), vec![1]);
+    }
+
+    // DESC2-2: Focusrite's Format Type I carries a 4-byte maximum rate after
+    // the standard 6 bytes (bLength == 10, format.c:328-329, 368-369), and
+    // Linux needs only bLength >= 6 (stream.c:823-829), so these capture
+    // alternates are candidates and R2's max-rate rule chooses among them:
+    // without VAL_ALT the rates fall through from the maximum
+    // (format.c:373-389), with it only the top pair is carried
+    // (focusrite_rate_pair, format.c:370-371).
+    #[test]
+    fn a_focusrite_capture_alternate_with_the_max_rate_extension_follows_its_max_rate() {
+        let build = |val_alt: bool| {
+            let mut raw = configuration(0x20);
+            let general = raw.windows(3).position(|w| w == [16, 0x24, 1]).unwrap();
+            if val_alt {
+                raw[general + 4] = 0x04;
+            }
+            let format = raw
+                .windows(6)
+                .position(|w| w == [6, 0x24, 2, 1, 4, 24])
+                .unwrap();
+            raw.splice(
+                format..format + 6,
+                [10, 0x24, 2, 1, 4, 24, 0x80, 0xbb, 0x00, 0x00],
+            );
+            let endpoint = raw.windows(4).position(|w| w == [9, 5, 0x81, 5]).unwrap();
+            raw[endpoint + 4..endpoint + 6].copy_from_slice(&1023u16.to_le_bytes());
+            let alt1 = raw.windows(4).position(|w| w == [9, 4, 1, 1]).unwrap();
+            let block = raw[alt1..].to_vec();
+            raw.extend_from_slice(&block);
+            let alt2 = raw.len() - block.len();
+            raw[alt2 + 3] = 2;
+            // Alternate 2's maximum rate: 96 kHz.
+            let max = alt2
+                + block
+                    .windows(4)
+                    .position(|w| w == [10, 0x24, 2, 1])
+                    .unwrap()
+                + 6;
+            raw[max..max + 4].copy_from_slice(&96_000u32.to_le_bytes());
+            update_configuration_length(&mut raw);
+            raw
+        };
+        let focusrite = Some((0x1235, 0x8211));
+        let discrete = |_: &CaptureEndpoint| {
+            vec![SamplingFrequencySubrange {
+                min: 44_100,
+                max: 96_000,
+                res: 0,
+            }]
+        };
+        let alternates = |candidates: &[CaptureEndpoint]| {
+            candidates.iter().map(|c| c.alternate).collect::<Vec<_>>()
+        };
+        for (val_alt, at_48k, at_96k) in [(false, vec![1, 2], vec![2]), (true, vec![1], vec![2])] {
+            let raw = build(val_alt);
+            for (rate, expected) in [(48_000, at_48k), (96_000, at_96k)] {
+                let mut candidates =
+                    capture_candidates(&raw, 1, Speed::Full, rate, focusrite).unwrap();
+                assert_eq!(alternates(&candidates), vec![1, 2], "{val_alt} {rate}");
+                retain_capture_alternate_rates(
+                    &mut candidates,
+                    &raw,
+                    focusrite,
+                    rate,
+                    true,
+                    discrete,
+                );
+                assert_eq!(alternates(&candidates), expected, "{val_alt} {rate}");
+            }
+        }
+        // The extension does not change the parsed format.
+        let raw = build(false);
+        let candidate = capture_candidates(&raw, 1, Speed::Full, 48_000, None)
+            .unwrap()
+            .remove(0);
+        assert_eq!(
+            (
+                candidate.format.subslot_bytes(),
+                candidate.format.valid_bits()
+            ),
+            (4, 24)
+        );
     }
 
     fn adaptive_uac2_configuration() -> Vec<u8> {
