@@ -2488,7 +2488,26 @@ fn checked_standard_feedback(
                 }
         })
         .collect();
+    let positional;
     let endpoint = match advertised.as_slice() {
+        // No bSynchAddress and no usage-01 endpoint: ALSA's generic rule
+        // takes the alternate's second endpoint whatever its usage bits
+        // (ISO2-2, `references/linux/sound/usb/pcm.c:355-406`).
+        [] if address == 0 && sync == SyncType::Asynchronous => {
+            let ordered: Vec<_> = descriptor.endpoint_descriptors().collect();
+            let candidates: Vec<_> = ordered
+                .iter()
+                .map(|ep| feedback_candidate(descriptor.setting_number(), ep))
+                .collect();
+            let Some(found) = crate::endpoint::second_endpoint_feedback(&candidates) else {
+                return Ok(None);
+            };
+            let Some(found) = ordered.into_iter().find(|ep| ep.address() == found.address) else {
+                return Ok(None);
+            };
+            positional = found;
+            &positional
+        }
         [] => return Ok(None),
         [endpoint] => endpoint,
         _ => return Err("ambiguous explicit feedback".into()),
@@ -2604,16 +2623,24 @@ pub(super) fn explicit_feedback_ambiguous(
         sync,
         descriptor
             .endpoint_descriptors()
-            .map(|ep| FeedbackEndpointCandidate {
-                alt_setting: descriptor.setting_number(),
-                address: ep.address(),
-                transfer_type: ep.transfer_type(),
-                usage_type: ep.usage_type(),
-                interval: ep.interval(),
-                max_packet_size: ep.max_packet_size(),
-            }),
+            .map(|ep| feedback_candidate(descriptor.setting_number(), &ep)),
     )
     .is_err()
+}
+
+fn feedback_candidate(
+    alt_setting: u8,
+    endpoint: &rusb::EndpointDescriptor,
+) -> FeedbackEndpointCandidate {
+    FeedbackEndpointCandidate {
+        alt_setting,
+        address: endpoint.address(),
+        transfer_type: endpoint.transfer_type(),
+        usage_type: endpoint.usage_type(),
+        interval: endpoint.interval(),
+        max_packet_size: endpoint.max_packet_size(),
+        synch_address: endpoint.synch_address(),
+    }
 }
 
 pub(super) fn find_feedback_endpoint(
@@ -2626,14 +2653,7 @@ pub(super) fn find_feedback_endpoint(
     // walking sibling alts made that valid feedback endpoint look ambiguous.
     let endpoints = descriptor
         .endpoint_descriptors()
-        .map(|endpoint| FeedbackEndpointCandidate {
-            alt_setting: descriptor.setting_number(),
-            address: endpoint.address(),
-            transfer_type: endpoint.transfer_type(),
-            usage_type: endpoint.usage_type(),
-            interval: endpoint.interval(),
-            max_packet_size: endpoint.max_packet_size(),
-        });
+        .map(|endpoint| feedback_candidate(descriptor.setting_number(), &endpoint));
     let endpoint = match select_explicit_feedback_endpoint(
         descriptor.setting_number(),
         feedback_address,
@@ -2675,8 +2695,10 @@ pub(super) fn find_feedback_endpoint(
         && endpoint.address == crate::endpoint::playback_synch_address(feedback_address)
     {
         "bSynchAddress"
-    } else {
+    } else if endpoint.usage_type == UsageType::Feedback {
         "UAC2 feedback usage"
+    } else {
+        "the alternate's second endpoint (ALSA generic sync rule)"
     };
     dev_eprintln!(
         "[USB] Feedback endpoint resolved from {}: 0x{:02x} {} interval={} service={}us on interface {} alt {}",
