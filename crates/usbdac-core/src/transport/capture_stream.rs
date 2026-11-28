@@ -24,6 +24,10 @@ pub(crate) struct CaptureEndpoint {
     pub(super) vendor_pcm: Option<vendor_pcm::VendorPcm>,
     pub(super) adc3_route: Option<adc3::Adc3Route>,
     pub(super) standard_feedforward: Option<adc3::FeedforwardEndpoint>,
+    /// The device sends this alternate's PCM most-significant byte first
+    /// (`encode::big_endian_pcm_alternate`); reads swap it back to the
+    /// little-endian layout the capture API documents.
+    pub(crate) pcm_big_endian: bool,
 }
 
 impl CaptureEndpoint {
@@ -476,6 +480,7 @@ pub(super) fn capture_candidates(
     configuration: u8,
     speed: Speed,
     rate: u32,
+    usb_id: Option<(u16, u16)>,
 ) -> Result<Vec<CaptureEndpoint>, String> {
     if !matches!(
         speed,
@@ -547,6 +552,14 @@ pub(super) fn capture_candidates(
                 fixed_rate,
                 adc3_route: None,
                 vendor_pcm: None,
+                // references/linux/sound/usb/quirks.c:1809-1831 has no
+                // direction: the M-Audio capture alternates are big-endian too.
+                pcm_big_endian: pcm_alternate_is_big_endian(
+                    usb_id,
+                    interface.alternate,
+                    FORMAT_TAG_PCM,
+                    format.subslot_bytes(),
+                ),
             };
             // Refuse unqualified variable UAC1 alternates before selection so
             // they cannot hide a later, explicitly host-timed alternate.
@@ -609,6 +622,7 @@ fn reprove_standard_capture(
         candidate.configuration,
         speed,
         candidate.format.sample_rate(),
+        None,
     )
     .map_err(Error::Control)?;
     let mut matching = rebuilt.iter().filter(|endpoint| {
@@ -616,7 +630,13 @@ fn reprove_standard_capture(
             && endpoint.alternate == candidate.alternate
             && endpoint.address == candidate.address
     });
-    if matching.next() != Some(candidate) || matching.next().is_some() {
+    // The byte order follows from the device ID (fixed for this handle), the
+    // alternate and the subslot, which the comparison below already covers.
+    let descriptors_only = CaptureEndpoint {
+        pcm_big_endian: false,
+        ..candidate.clone()
+    };
+    if matching.next() != Some(&descriptors_only) || matching.next().is_some() {
         return Err(Error::InvalidState(
             "standard capture descriptor profile changed".into(),
         ));
@@ -1072,8 +1092,13 @@ fn class_capture_candidates(
 ) -> Result<Vec<CaptureEndpoint>, String> {
     let raw = read_active_configuration_bytes(&claimed.handle, config)
         .ok_or("cannot read active capture configuration")?;
-    let speed = resolve_device_speed(&claimed.handle.device());
-    let mut candidates = capture_candidates(&raw, config.number(), speed, rate)?;
+    let device = claimed.handle.device();
+    let speed = resolve_device_speed(&device);
+    let usb_id = device
+        .device_descriptor()
+        .ok()
+        .map(|d| (d.vendor_id(), d.product_id()));
+    let mut candidates = capture_candidates(&raw, config.number(), speed, rate, usb_id)?;
     if settings().disable_feedback() {
         candidates.retain(|candidate| candidate.standard_feedforward.is_none());
     }
@@ -1144,6 +1169,7 @@ fn vendor_capture_endpoint(
         adc3_route: None,
         standard_feedforward: None,
         vendor_pcm: Some(profile),
+        pcm_big_endian: false,
     })
 }
 
@@ -1277,6 +1303,7 @@ fn adc3_capture_endpoint(
         adc3_route: Some(route),
         standard_feedforward: None,
         vendor_pcm: None,
+        pcm_big_endian: false,
     })
 }
 
@@ -2140,10 +2167,17 @@ impl CaptureHandle {
         }
     }
     pub(crate) fn read(&self, dst: &mut [u8]) -> Result<usize, crate::capture::CaptureError> {
-        match &self.presentation {
+        let frames = match &self.presentation {
             CapturePresentation::Standalone(buffer) => buffer.lock().read(dst),
             CapturePresentation::Duplex(ring) => ring.read(dst),
+        }?;
+        // M-Audio big-endian alternates (encode::big_endian_pcm_alternate): the
+        // queues hold wire bytes, the host reads little-endian samples.
+        if self.endpoint.pcm_big_endian {
+            let bytes = frames * self.endpoint.format.bytes_per_frame();
+            swap_pcm_subslots(&mut dst[..bytes], self.endpoint.format.subslot_bytes());
         }
+        Ok(frames)
     }
     pub(crate) fn stats(&self) -> crate::capture::CaptureStats {
         match &self.presentation {
@@ -4023,7 +4057,7 @@ mod tests {
     #[test]
     fn adaptive_uac1_discovery_reproof_and_capture_gate_require_timing() {
         let raw = adaptive_uac1_configuration(4);
-        let endpoint = capture_candidates(&raw, 1, Speed::Full, 48_000)
+        let endpoint = capture_candidates(&raw, 1, Speed::Full, 48_000, None)
             .unwrap()
             .remove(0);
         assert_eq!(endpoint.feedforward().unwrap().refresh, Some(4));
@@ -4045,7 +4079,8 @@ mod tests {
                 &adaptive_uac1_configuration(invalid_refresh),
                 1,
                 Speed::Full,
-                48_000
+                48_000,
+                None
             )
             .unwrap()
             .is_empty());
@@ -4072,15 +4107,19 @@ mod tests {
             update_configuration_length(&mut raw);
             let mut padded_raw = raw.clone();
             padded_raw[control + 3] = 0x80;
-            assert!(capture_candidates(&padded_raw, 1, Speed::Full, 48_000)
-                .unwrap()
-                .is_empty());
+            assert!(
+                capture_candidates(&padded_raw, 1, Speed::Full, 48_000, None)
+                    .unwrap()
+                    .is_empty()
+            );
             let mut missing_raw = raw.clone();
             missing_raw.drain(control..control + 7);
             update_configuration_length(&mut missing_raw);
-            assert!(capture_candidates(&missing_raw, 1, Speed::Full, 48_000)
-                .unwrap()
-                .is_empty());
+            assert!(
+                capture_candidates(&missing_raw, 1, Speed::Full, 48_000, None)
+                    .unwrap()
+                    .is_empty()
+            );
             let mut asynchronous_raw = raw.clone();
             let data = asynchronous_raw
                 .windows(4)
@@ -4089,12 +4128,12 @@ mod tests {
             asynchronous_raw[data + 3] = 5;
             asynchronous_raw[data + 8] = 0;
             assert!(
-                capture_candidates(&asynchronous_raw, 1, Speed::Full, 48_000)
+                capture_candidates(&asynchronous_raw, 1, Speed::Full, 48_000, None)
                     .unwrap()
                     .is_empty()
             );
             for rate in [44_100, 48_000] {
-                let endpoint = capture_candidates(&raw, 1, Speed::Full, rate)
+                let endpoint = capture_candidates(&raw, 1, Speed::Full, rate, None)
                     .unwrap()
                     .remove(0);
                 assert!(endpoint.requires_host_rate_proof());
@@ -4290,19 +4329,19 @@ mod tests {
             .position(|d| d[1] == 5 && d[2] == 0x81)
             .unwrap();
         assert!(standard_capture_feedforward(interface, input, Speed::Full, true).is_err());
-        let candidate = capture_candidates(&raw, 1, Speed::Full, 48_000)
+        let candidate = capture_candidates(&raw, 1, Speed::Full, 48_000, None)
             .unwrap()
             .remove(0);
         assert_eq!(candidate.feedforward().unwrap().address, 1);
         assert!(candidate.feedforward().unwrap().nominal(1_024_000).is_err());
-        assert!(capture_candidates(&raw, 1, Speed::Full, 128_000)
+        assert!(capture_candidates(&raw, 1, Speed::Full, 128_000, None)
             .unwrap()
             .is_empty());
         let alternate = raw.windows(4).position(|w| w == [9, 4, 1, 1]).unwrap();
         for declared in [1, 3] {
             let mut changed = raw.clone();
             changed[alternate + 4] = declared;
-            assert!(capture_candidates(&changed, 1, Speed::Full, 48_000)
+            assert!(capture_candidates(&changed, 1, Speed::Full, 48_000, None)
                 .unwrap()
                 .is_empty());
             assert!(!claimable_capture_input(
@@ -4314,7 +4353,7 @@ mod tests {
         let mut uac1 = configuration(0);
         let input = uac1.windows(4).position(|w| w == [9, 5, 0x81, 5]).unwrap();
         uac1[input + 3] = 9;
-        assert!(capture_candidates(&uac1, 1, Speed::Full, 48_000)
+        assert!(capture_candidates(&uac1, 1, Speed::Full, 48_000, None)
             .unwrap()
             .is_empty());
         for change in [0, 1, 2] {
@@ -4332,7 +4371,7 @@ mod tests {
                 }
             }
             update_configuration_length(&mut changed);
-            assert!(capture_candidates(&changed, 1, Speed::Full, 48_000)
+            assert!(capture_candidates(&changed, 1, Speed::Full, 48_000, None)
                 .unwrap()
                 .is_empty());
             assert!(!claimable_capture_input(
@@ -4347,7 +4386,7 @@ mod tests {
         let mut raw = adaptive_uac2_configuration();
         raw.extend_from_slice(&[4, 0x25, 0x7f, 0x55]);
         update_configuration_length(&mut raw);
-        let candidate = capture_candidates(&raw, 1, Speed::Full, 48_000)
+        let candidate = capture_candidates(&raw, 1, Speed::Full, 48_000, None)
             .unwrap()
             .remove(0);
         assert!(reprove_standard_capture(&raw, Speed::Full, &candidate).is_ok());
@@ -4366,7 +4405,7 @@ mod tests {
     #[test]
     fn adaptive_capture_only_publishes_input_submitted_after_confirmed_timing() {
         let raw = adaptive_uac2_configuration();
-        let endpoint = capture_candidates(&raw, 1, Speed::Full, 48_000)
+        let endpoint = capture_candidates(&raw, 1, Speed::Full, 48_000, None)
             .unwrap()
             .remove(0);
         let mut pool = FeedforwardPool::for_endpoint(&endpoint).unwrap().unwrap();
@@ -4390,7 +4429,7 @@ mod tests {
     fn standard_capture_reproof_rejects_stale_same_alternate_profiles() {
         for protocol in [0, 0x20] {
             let raw = configuration(protocol);
-            let endpoint = capture_candidates(&raw, 1, Speed::Full, 48_000)
+            let endpoint = capture_candidates(&raw, 1, Speed::Full, 48_000, None)
                 .unwrap()
                 .remove(0);
             assert!(reprove_standard_capture(&raw, Speed::Full, &endpoint).is_ok());
@@ -4417,7 +4456,7 @@ mod tests {
                 .unwrap();
             let mut changed_sync = raw.clone();
             changed_sync[ep + 3] ^= 0x04; // Still isochronous, with different synchronization.
-            let changed_endpoint = capture_candidates(&changed_sync, 1, Speed::Full, 48_000)
+            let changed_endpoint = capture_candidates(&changed_sync, 1, Speed::Full, 48_000, None)
                 .unwrap()
                 .remove(0);
             assert_eq!(changed_endpoint.packet_bytes, endpoint.packet_bytes);
@@ -4457,7 +4496,7 @@ mod tests {
     fn standard_capture_reproof_rejects_filtered_duplicate_records() {
         for protocol in [0, 0x20] {
             let raw = configuration(protocol);
-            let endpoint = capture_candidates(&raw, 1, Speed::Full, 48_000)
+            let endpoint = capture_candidates(&raw, 1, Speed::Full, 48_000, None)
                 .unwrap()
                 .remove(0);
             // A malformed endpoint with this address is filtered by geometry.
@@ -4465,7 +4504,7 @@ mod tests {
             duplicate.extend_from_slice(&[7, 5, 0x81, 0, 0, 0, 0]);
             update_configuration_length(&mut duplicate);
             assert_eq!(
-                capture_candidates(&duplicate, 1, Speed::Full, 48_000)
+                capture_candidates(&duplicate, 1, Speed::Full, 48_000, None)
                     .unwrap()
                     .len(),
                 1
@@ -4476,7 +4515,7 @@ mod tests {
             duplicate.extend_from_slice(&[9, 4, 1, 1, 0, 0xff, 0, 0xff, 0]);
             update_configuration_length(&mut duplicate);
             assert_eq!(
-                capture_candidates(&duplicate, 1, Speed::Full, 48_000)
+                capture_candidates(&duplicate, 1, Speed::Full, 48_000, None)
                     .unwrap()
                     .len(),
                 1
@@ -4494,7 +4533,7 @@ mod tests {
     fn standard_capture_reproof_preserves_superspeed_endpoint_extras() {
         for protocol in [0, 0x20] {
             let raw = superspeed_configuration(protocol, 1024, &[6, 0x30, 1, 1, 0, 16]);
-            let endpoint = capture_candidates(&raw, 1, Speed::Super, 48_000)
+            let endpoint = capture_candidates(&raw, 1, Speed::Super, 48_000, None)
                 .unwrap()
                 .remove(0);
             assert!(reprove_standard_capture(&raw, Speed::Super, &endpoint).is_ok());
@@ -4515,7 +4554,7 @@ mod tests {
         for protocol in [0, 0x20] {
             let raw = superspeed_configuration(protocol, 1024, &[6, 0x30, 1, 1, 0, 16]);
             for speed in [Speed::Super, Speed::SuperPlus] {
-                let candidates = capture_candidates(&raw, 1, speed, 48_000).unwrap();
+                let candidates = capture_candidates(&raw, 1, speed, 48_000, None).unwrap();
                 assert_eq!(candidates.len(), 1);
                 assert_eq!(candidates[0].packet_bytes, 4096);
                 assert_eq!(candidates[0].service_us, 125);
@@ -4526,7 +4565,7 @@ mod tests {
             // The packet field alone is sufficient, but the effective service
             // capacity cannot carry this rate's largest whole-frame packet.
             let raw = superspeed_configuration(protocol, 1024, &[6, 0x30, 0, 0, 32, 0]);
-            assert!(capture_candidates(&raw, 1, Speed::Super, 48_000)
+            assert!(capture_candidates(&raw, 1, Speed::Super, 48_000, None)
                 .unwrap()
                 .is_empty());
             let interfaces = raw_interfaces(&raw).unwrap();
@@ -4548,7 +4587,7 @@ mod tests {
             &[7, 5, 0x82, 5, 0, 4, 1, 6, 0x30, 0, 0, 64, 0][..],
         ] {
             let raw = superspeed_configuration(0x20, 1024, extra);
-            let candidates = capture_candidates(&raw, 1, Speed::Super, 48_000).unwrap();
+            let candidates = capture_candidates(&raw, 1, Speed::Super, 48_000, None).unwrap();
             // The last case gives a companion only to endpoint 0x82.
             assert!(candidates.iter().all(|candidate| candidate.address != 0x81));
             let interfaces = raw_interfaces(&raw).unwrap();
@@ -4562,7 +4601,7 @@ mod tests {
         }
         for packet in [0, 1025, 0x0c00] {
             let raw = superspeed_configuration(0x20, packet, &[6, 0x30, 0, 0, 64, 0]);
-            assert!(capture_candidates(&raw, 1, Speed::Super, 48_000)
+            assert!(capture_candidates(&raw, 1, Speed::Super, 48_000, None)
                 .unwrap()
                 .is_empty());
         }
@@ -4575,10 +4614,10 @@ mod tests {
             1024,
             &[6, 0x30, 0, 0x80, 1, 0, 8, 0x31, 0, 0, 0, 0, 1, 0],
         );
-        assert!(capture_candidates(&raw, 1, Speed::Super, 48_000)
+        assert!(capture_candidates(&raw, 1, Speed::Super, 48_000, None)
             .unwrap()
             .is_empty());
-        let candidates = capture_candidates(&raw, 1, Speed::SuperPlus, 48_000).unwrap();
+        let candidates = capture_candidates(&raw, 1, Speed::SuperPlus, 48_000, None).unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].packet_bytes, 65_536);
         let interfaces = raw_interfaces(&raw).unwrap();
@@ -4597,12 +4636,12 @@ mod tests {
         for protocol in [0, 0x20] {
             let raw = configuration(protocol);
             for (speed, service_us) in [(Speed::Full, 1000), (Speed::High, 125)] {
-                let candidates = capture_candidates(&raw, 1, speed, 48_000).unwrap();
+                let candidates = capture_candidates(&raw, 1, speed, 48_000, None).unwrap();
                 assert_eq!(candidates.len(), 1);
                 assert_eq!(candidates[0].packet_bytes, 512);
                 assert_eq!(candidates[0].service_us, service_us);
             }
-            assert!(capture_candidates(&raw, 1, Speed::Super, 48_000)
+            assert!(capture_candidates(&raw, 1, Speed::Super, 48_000, None)
                 .unwrap()
                 .is_empty());
         }
@@ -4646,7 +4685,7 @@ mod tests {
     #[test]
     fn input_only_uac1_uses_terminal_cluster_through_feature_unit() {
         let raw = configuration(0);
-        let candidates = capture_candidates(&raw, 1, Speed::Full, 48_000).unwrap();
+        let candidates = capture_candidates(&raw, 1, Speed::Full, 48_000, None).unwrap();
         assert_eq!(candidates.len(), 1);
         let candidate = &candidates[0];
         assert_eq!(candidate.address, 0x81);
@@ -4658,15 +4697,65 @@ mod tests {
             &[ChannelPosition::FrontLeft, ChannelPosition::FrontRight]
         );
         assert!(candidate.sampling_control);
-        assert!(capture_candidates(&raw, 1, Speed::Full, 44_100)
+        assert!(capture_candidates(&raw, 1, Speed::Full, 44_100, None)
             .unwrap()
             .is_empty());
     }
 
     #[test]
+    fn m_audio_big_endian_capture_reads_back_little_endian() {
+        // references/linux/sound/usb/quirks.c:1809-1831: every Audiophile
+        // alternate, Fast Track Pro and Quattro alternates 2, 3, 5 and 6.
+        let raw = configuration(0);
+        let flag = |usb_id| {
+            capture_candidates(&raw, 1, Speed::Full, 48_000, usb_id).unwrap()[0].pcm_big_endian
+        };
+        assert!(flag(Some((0x0763, 0x2003))));
+        assert!(!flag(Some((0x0763, 0x2012))), "Fast Track Pro alt 1 is LE");
+        assert!(!flag(Some((0x0763, 0x2001))), "Quattro alt 1 is LE");
+        assert!(!flag(None));
+
+        let endpoint = capture_candidates(&raw, 1, Speed::Full, 48_000, Some((0x0763, 0x2003)))
+            .unwrap()
+            .remove(0);
+        // The selected pipe still reproves against fresh descriptors.
+        assert!(reprove_standard_capture(&raw, Speed::Full, &endpoint).is_ok());
+        let mut buffer = CaptureBuffer::new(endpoint.format.clone(), 8).unwrap();
+        // One stereo 24-bit frame as the device sends it: MSB first.
+        let wire = [0x12, 0x34, 0x56, 0xaa, 0xbb, 0xcc];
+        buffer
+            .ingest_completion(
+                &wire,
+                &[6],
+                &[CapturePacket {
+                    requested_bytes: 6,
+                    actual_bytes: 6,
+                    succeeded: true,
+                }],
+                true,
+                0,
+            )
+            .unwrap();
+        let handle = CaptureHandle {
+            endpoint,
+            presentation: CapturePresentation::Standalone(Arc::new(Mutex::new(buffer))),
+            error: Arc::new(Mutex::new(None)),
+            stop: Arc::new(AtomicBool::new(false)),
+            worker: None,
+            paired: false,
+            retired: None,
+            isolated_failure: None,
+            capture_retired: None,
+        };
+        let mut read = [0u8; 6];
+        assert_eq!(handle.read(&mut read).unwrap(), 1);
+        assert_eq!(read, [0x56, 0x34, 0x12, 0xcc, 0xbb, 0xaa]);
+    }
+
+    #[test]
     fn duplex_capture_requires_explicit_unambiguous_endpoint_rate_control() {
         let raw = configuration(0);
-        let candidate = capture_candidates(&raw, 1, Speed::Full, 48_000)
+        let candidate = capture_candidates(&raw, 1, Speed::Full, 48_000, None)
             .unwrap()
             .remove(0);
         assert!(uac1_capture_sampling_control(&candidate).unwrap());
@@ -4722,7 +4811,7 @@ mod tests {
         raw.extend_from_slice(&output);
         raw[4] = 3;
         update_configuration_length(&mut raw);
-        let capture = capture_candidates(&raw, 1, Speed::Full, 48_000)
+        let capture = capture_candidates(&raw, 1, Speed::Full, 48_000, None)
             .unwrap()
             .remove(0);
         let mut playback = IsoStreamCandidate {
@@ -4749,6 +4838,7 @@ mod tests {
             implicit_feedback: None,
             terminal_link: Some(4),
             is_uac1: true,
+            pcm_big_endian: false,
         };
         assert_eq!(
             reprove_uac1_duplex_owners(&raw, Speed::Full, &playback, &capture, 48_000).unwrap(),
@@ -4797,7 +4887,7 @@ mod tests {
     #[test]
     fn uac2_uses_as_cluster_and_keeps_padding_without_playback() {
         let raw = configuration(0x20);
-        let candidates = capture_candidates(&raw, 1, Speed::Full, 48_000).unwrap();
+        let candidates = capture_candidates(&raw, 1, Speed::Full, 48_000, None).unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].format.bytes_per_frame(), 8);
         assert_eq!(candidates[0].format.valid_bits(), 24);
@@ -4812,7 +4902,7 @@ mod tests {
             .position(|w| w == [16, 0x24, 1, 3, 0, 1])
             .unwrap();
         float_raw[offset + 6] = 4;
-        assert!(capture_candidates(&float_raw, 1, Speed::Full, 48_000)
+        assert!(capture_candidates(&float_raw, 1, Speed::Full, 48_000, None)
             .unwrap()
             .is_empty());
     }
@@ -4821,16 +4911,16 @@ mod tests {
     fn malformed_descriptors_wrong_function_and_output_endpoint_are_rejected() {
         let mut raw = configuration(0);
         raw.pop();
-        assert!(capture_candidates(&raw, 1, Speed::Full, 48_000).is_err());
+        assert!(capture_candidates(&raw, 1, Speed::Full, 48_000, None).is_err());
         let mut raw = configuration(0);
         let offset = raw.windows(4).position(|w| w == [9, 5, 0x81, 5]).unwrap();
         raw[offset + 2] = 1;
-        assert!(capture_candidates(&raw, 1, Speed::Full, 48_000)
+        assert!(capture_candidates(&raw, 1, Speed::Full, 48_000, None)
             .unwrap()
             .is_empty());
         let mut raw = configuration(0x20);
         raw[9 + 3] = 1; // IAD no longer includes streaming interface 1.
-        assert!(capture_candidates(&raw, 1, Speed::Full, 48_000)
+        assert!(capture_candidates(&raw, 1, Speed::Full, 48_000, None)
             .unwrap()
             .is_empty());
     }
@@ -5207,7 +5297,7 @@ mod tests {
     #[test]
     fn duplex_reader_contention_preserves_capacity_without_blocking_completion_or_finish() {
         for shared_implicit in [false, true] {
-            let endpoint = capture_candidates(&configuration(0), 1, Speed::Full, 48_000)
+            let endpoint = capture_candidates(&configuration(0), 1, Speed::Full, 48_000, None)
                 .unwrap()
                 .remove(0);
             let attachment = duplex::Attachment::new(endpoint, shared_implicit, 1).unwrap();

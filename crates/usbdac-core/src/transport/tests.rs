@@ -748,6 +748,7 @@ mod pcm_ring_hold_tests {
             implicit_feedback: None,
             terminal_link: None,
             is_uac1: false,
+            pcm_big_endian: false,
         }
     }
 
@@ -6249,5 +6250,101 @@ mod volume_structural_refusal_tests {
         }
         discover(&conflict, USB_IT);
         assert_dropped("two units on one path behind a failing unit");
+    }
+}
+
+#[cfg(test)]
+mod big_endian_pcm_tests {
+    use super::pcm_ring_hold_tests::pcm_candidate;
+    use super::*;
+
+    /// One transfer of `candidate` from a ring filled through the host's
+    /// wire-byte path (`DacStream::write`, the bit-perfect path).
+    fn encode_from_wire_bytes(candidate: &IsoStreamCandidate, host_bytes: &[u8]) -> Vec<u8> {
+        let _latch = PAYLOAD_LATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let ss = usize::from(candidate.subslot_size);
+        let stats = RuntimeStats::new(48_000, 2, 100, 50, 0, 10);
+        let ring = Arc::new(Mutex::new(PcmRing::new(stats.buffer_capacity_samples, 2)));
+        // Enough audio for a whole transfer; the test bytes come first.
+        let mut bytes = host_bytes.to_vec();
+        bytes.resize(48 * 2 * ss * 8, 0x11);
+        assert_eq!(ring.lock().push_bytes(&bytes, ss, false), bytes.len());
+        let mut scheduler = IsoPacketScheduler::new(48_000, 1, 1_000);
+        let payload = prepare_iso_transfer_payload(
+            &mut scheduler,
+            &ring,
+            &stats,
+            candidate,
+            ss,
+            2,
+            2 * ss,
+            DsdTransportMode::None,
+            false,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        payload.transfer_buffer
+    }
+
+    #[test]
+    fn a_big_endian_alternate_sends_each_16_bit_subslot_msb_first() {
+        let mut candidate = pcm_candidate();
+        candidate.service_interval_us = 1_000;
+        candidate.pcm_big_endian = true;
+        // Host writes little-endian 0x1234 (L) and 0xabcd (R).
+        let wire = encode_from_wire_bytes(&candidate, &[0x34, 0x12, 0xcd, 0xab]);
+        assert_eq!(wire[..4], [0x12, 0x34, 0xab, 0xcd]);
+
+        candidate.pcm_big_endian = false;
+        let wire = encode_from_wire_bytes(&candidate, &[0x34, 0x12, 0xcd, 0xab]);
+        assert_eq!(
+            wire[..4],
+            [0x34, 0x12, 0xcd, 0xab],
+            "standard alternates stay LE"
+        );
+    }
+
+    #[test]
+    fn a_big_endian_alternate_sends_each_24_bit_subslot_msb_first() {
+        let mut candidate = pcm_candidate();
+        candidate.service_interval_us = 1_000;
+        candidate.subslot_size = 3;
+        candidate.bit_resolution = 24;
+        candidate.pcm_big_endian = true;
+        let wire = encode_from_wire_bytes(&candidate, &[0x56, 0x34, 0x12, 0xcc, 0xbb, 0xaa]);
+        assert_eq!(wire[..6], [0x12, 0x34, 0x56, 0xaa, 0xbb, 0xcc]);
+    }
+
+    #[test]
+    fn big_endian_alternates_are_exactly_the_alsa_list() {
+        // references/linux/sound/usb/quirks.c:1809-1831.
+        let audiophile = Some((0x0763, 0x2003));
+        let fast_track_pro = Some((0x0763, 0x2012));
+        let quattro = Some((0x0763, 0x2001));
+        for alt in 0..=8 {
+            assert!(
+                big_endian_pcm_alternate(audiophile, alt),
+                "Audiophile alt {alt}"
+            );
+            let listed = matches!(alt, 2 | 3 | 5 | 6);
+            assert_eq!(big_endian_pcm_alternate(fast_track_pro, alt), listed);
+            assert_eq!(big_endian_pcm_alternate(quattro, alt), listed);
+        }
+        for other in [None, Some((0x0763, 0x2004)), Some((0x0764, 0x2003))] {
+            assert!(!big_endian_pcm_alternate(other, 1));
+        }
+    }
+
+    #[test]
+    fn swapping_reverses_only_two_and_three_byte_subslots() {
+        let mut two = [1u8, 2, 3, 4];
+        swap_pcm_subslots(&mut two, 2);
+        assert_eq!(two, [2, 1, 4, 3]);
+        let mut three = [1u8, 2, 3, 4, 5, 6];
+        swap_pcm_subslots(&mut three, 3);
+        assert_eq!(three, [3, 2, 1, 6, 5, 4]);
     }
 }

@@ -1901,6 +1901,7 @@ fn adc3_alternate_base(
         implicit_feedback: None,
         terminal_link: Some(route.terminal),
         is_uac1: false,
+        pcm_big_endian: false,
     };
     let implicit = adc3_requires_implicit(
         profile,
@@ -4878,6 +4879,7 @@ mod tests {
             implicit_feedback: None,
             terminal_link: Some(1),
             is_uac1: false,
+            pcm_big_endian: false,
         }
     }
     fn implicit_pcm_candidate() -> IsoStreamCandidate {

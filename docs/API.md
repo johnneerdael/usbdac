@@ -748,7 +748,12 @@ are zero.
 | 3 / 16 | the `i16` shifted left by 8 (lowest byte zero) |
 
 The bytes written are the bytes on the wire. The test suite checks this
-round trip for the first four rows.
+round trip for the first four rows. One exception: the M-Audio Audiophile USB
+(`0763:2003`, every alternate), Fast Track Pro (`0763:2012`) and Quattro
+(`0763:2001`, alternates 2, 3, 5 and 6 on both) take 16- and 24-bit PCM
+most-significant byte first, as Linux's `snd_usb_is_big_endian_format` records.
+Write little-endian as everywhere else; the library reverses the bytes of each
+subslot on the wire and on capture reads, so the sample values are unchanged.
 
 **DoP.** Each sample is the DoP word in the same subslot layout: 16 DSD bits in
 the two bytes below the marker. For a 3-byte subslot the sample is

@@ -7,6 +7,7 @@ On a direct USB stream the library never resamples, dithers or scales samples. P
 - **Software gain**, when you ask for it with `setSoftwareGain` and a value other than exactly 1.0.
 - **The DoP marker byte.** The library owns the `0x05`/`0xFA` alternation and overwrites the marker you write, so the phase survives pause, flush and underrun.
 - **The grouping of native DSD bytes** into the DAC's wire words, in the byte order the DAC wants (and with the bits reversed for a DAC that expects the other order). The DSD data is not changed.
+- **The byte order of PCM on big-endian alternates.** The M-Audio Audiophile USB (`0763:2003`, every alternate), Fast Track Pro (`0763:2012`) and Quattro (`0763:2001`, alternates 2, 3, 5 and 6 on both) send and expect 16- and 24-bit PCM most-significant byte first, which their descriptors do not say. You still write little-endian samples; the library reverses the bytes of each subslot on the wire (and on capture reads), as Linux does. The sample values are unchanged, so this does not affect the bit-perfect status. DoP and native DSD are refused on those alternates.
 
 Silence inserted while paused, flushed or underrun is zeros (or the DSD idle pattern), not a processed version of your audio.
 

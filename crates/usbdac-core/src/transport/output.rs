@@ -287,6 +287,14 @@ fn prepare_iso_transfer_payload_held(
             dsd_big_endian,
             dsd_bit_reverse,
         )?;
+        // M-Audio big-endian alternates (encode::big_endian_pcm_alternate,
+        // references/linux/sound/usb/quirks.c:1809-1831): the same sample
+        // values, most-significant byte first. Every PCM write path, the
+        // host's wire bytes included, reaches the wire through here, so the
+        // bit-perfect path carries the swap too.
+        if candidate.pcm_big_endian && dsd_transport == DsdTransportMode::None {
+            swap_pcm_subslots(&mut transfer_buffer, candidate.subslot_size);
+        }
     }
     if held {
         // Expected silence: leave the audit latch alone.

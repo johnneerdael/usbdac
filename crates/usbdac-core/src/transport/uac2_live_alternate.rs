@@ -399,6 +399,7 @@ mod tests {
             implicit_feedback: None,
             terminal_link: Some(2),
             is_uac1: false,
+            pcm_big_endian: false,
         }
     }
 

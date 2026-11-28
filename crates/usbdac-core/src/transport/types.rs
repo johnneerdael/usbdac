@@ -216,6 +216,10 @@ pub(super) struct IsoStreamCandidate {
     /// UAC2 topology to the correct Clock Entity.
     pub(super) terminal_link: Option<u8>,
     pub(super) is_uac1: bool,
+    /// The device sends this alternate's PCM subslots most-significant byte
+    /// first (`encode::big_endian_pcm_alternate`); the encoder swaps each
+    /// subslot after packing it little-endian.
+    pub(super) pcm_big_endian: bool,
 }
 
 /// A proven audio IN source; mutually exclusive with the explicit feedback pipe.

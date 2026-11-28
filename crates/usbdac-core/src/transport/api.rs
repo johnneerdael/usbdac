@@ -1012,6 +1012,7 @@ pub fn pcm_admission_probe(v: &[u32]) -> bool {
         implicit_feedback: None,
         terminal_link: None,
         is_uac1: false,
+        pcm_big_endian: false,
     };
     let range = SamplingFrequencySubrange {
         min: v[12],

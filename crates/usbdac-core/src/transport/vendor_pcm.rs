@@ -539,6 +539,7 @@ impl VendorPcm {
             }),
             terminal_link: None,
             is_uac1: false,
+            pcm_big_endian: false,
         }
     }
 }

@@ -1722,3 +1722,29 @@ Physical DJM routing acceptance remains pending.
 The DJM-A9 has separate PCM and routing entries in ALSA. Verify its USB
 wire cadence before adding it to the supported sessions for this API.
 [ALSA DJM-A9 addition](https://github.com/torvalds/linux/commit/5289d00696396224507ee083f5aee6119569c8d3)
+
+## Sample format corrections
+
+### Big-endian PCM alternates
+
+Linux plays three M-Audio devices with big-endian PCM, keyed on the device
+ID and the alternate setting (`snd_usb_is_big_endian_format`,
+`references/linux/sound/usb/quirks.c:1809-1831`, used at `format.c:111-125`):
+the Quattro `0763:2001` and the Fast Track Pro `0763:2012` on alternates 2, 3,
+5 and 6, the Audiophile USB `0763:2003` on every alternate (`chip->setup` is
+the `device_setup` module parameter, 0 by default, and the library has no such
+parameter). The library applies the same rule under every quirk policy, since
+little-endian PCM plays as full-scale noise on these devices. Signed PCM in a
+2- or 3-byte subslot is packed little-endian as usual and then reversed per
+subslot (`transport/encode.rs`, `swap_pcm_subslots`), after any software gain
+and on the host's wire-byte path too, so the values the DAC receives are the
+values written. Capture reverses the bytes again in `CaptureHandle::read`, for
+standalone and duplex capture. DoP and native DSD are refused on those
+alternates. Capture admits only class-1 AudioStreaming interfaces; Linux binds
+the Quattro's 24-bit interfaces through `QUIRK_DATA_STANDARD_AUDIO`
+(`quirks-table.h:1691-1720`), so if those interfaces are vendor-class the
+library cannot open them at all, and the Quattro rule then only takes effect on
+a class-1 alternate numbered 2, 3, 5 or 6. Linux's `device_setup` alternate
+skipping (`quirks.c:1522-1621`, which keeps only the Fast Track Pro's 16-bit
+alternate 1 by default) is not ported. Hardware evidence is pending for all
+three devices.

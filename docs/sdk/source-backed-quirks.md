@@ -69,6 +69,18 @@ A few rules from the Linux mixer keep the volume discovery off a Feature Unit, o
 
 A unit skipped this way does not end the topology walk: a usable unit behind it is still found. If no usable unit is left, the route has no hardware volume, and `require_hardware_volume` decides whether a stream may open. The `IGNORE_CTL_ERROR` row for `08bb:2702` is separate and keeps its source-backed scope.
 
+## Big-endian PCM alternates under every policy
+
+Three M-Audio devices send and expect 16- and 24-bit PCM most-significant byte first, although their descriptors describe ordinary Type I PCM, which is little-endian. Sent little-endian, the audio plays as full-scale noise, so this is a correctness rule and applies under every `quirk_policy`, the default `VerifiedOnly` included. It is keyed, as Linux keys it, on the exact VID:PID read from the opened device and the alternate setting, for playback and capture alike. It is in `transport/encode.rs` (`big_endian_pcm_alternate`), not in `SOURCE_QUIRKS`, because Linux implements it as a function, not a `QUIRK_FLAG_*` row. None of these devices has been checked on hardware here.
+
+| Device | Big-endian alternates | Linux source (pinned snapshot) |
+|---|---|---|
+| M-Audio Quattro `0763:2001` | 2, 3, 5 and 6 (Linux comments "captured data only") | `quirks.c` 1809-1818 (`snd_usb_is_big_endian_format`) |
+| M-Audio Audiophile USB `0763:2003` | every alternate. Linux tests `chip->setup == 0x00 \|\| altsetting == 1, 2 or 3`; `chip->setup` is the `device_setup` module parameter (`card.c` 69, 91, 752), 0 by default. The library has no such parameter and always behaves as setup 0 | `quirks.c` 1819-1824 |
+| M-Audio Fast Track Pro `0763:2012` | 2, 3, 5 and 6 | `quirks.c` 1825-1829 |
+
+Only signed PCM in a 2- or 3-byte subslot is swapped, because only those become `S16_BE` and `S24_3BE` in Linux (`format.c` 111-125); 1- and 4-byte subslots, PCM8 and float stay little-endian. The host still writes, and reads from capture, little-endian samples: the library reverses each subslot on the wire, so the sample values are unchanged and the bit-perfect status is unaffected. DoP and native DSD are refused on these alternates, since no byte order is known for their markers or words. Linux's `device_setup`-driven alternate skipping for these devices (`quirks.c` 1522-1621) is not ported: every alternate stays selectable, played in the order Linux uses for it.
+
 ## Volume range and dB corrections
 
 Linux corrects the volume range or the dB scale of the playback Feature Unit on some devices (`volume_control_quirks`, `mixer.c` 1145-1295; `snd_usb_mixer_fu_apply_quirk`, `mixer_quirks.c` 4771-4790; the `usbmix_dB_map` rows of `mixer_maps.c`). usbdac ports the rows below, keyed on the exact VID:PID (and the unit, or the reported range, where Linux keys on it). Linux also keys the `volume_control_quirks` rows on the control's name ("PCM Playback Volume" and similar); the library's route only holds playback units on a path from the USB streaming input, which is what those names denote on these devices. None of them has been checked on hardware.

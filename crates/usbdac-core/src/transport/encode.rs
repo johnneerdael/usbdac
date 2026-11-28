@@ -339,3 +339,62 @@ pub(super) fn encode_pcm_bytes(
         output[offset..offset + subslot_bytes].copy_from_slice(&bytes[..subslot_bytes]);
     }
 }
+
+/// Whether this alternate of the device sends and expects PCM most-significant
+/// byte first. Standard Type I PCM (UAC1 Frmts §2.2.6.1,
+/// `references/usb-if/text/uac1_frmts10.txt:448-451`; UAC2 Frmts §2.3.1.7.1,
+/// `uac2_frmts20.txt:569-574`) is left-justified two's complement carried
+/// least-significant byte first, as every multi-byte USB field is, and ALSA
+/// decodes it as S16_LE / S24_3LE (`references/linux/sound/usb/format.c:111-125`).
+///
+/// Copied from `references/linux/sound/usb/quirks.c:1809-1831`
+/// (`snd_usb_is_big_endian_format`), keyed exactly as there on the device ID
+/// and the alternate setting, for either direction:
+/// - `0763:2001` M-Audio Quattro, alternates 2, 3, 5 and 6 ("captured data
+///   only" in the ALSA comment, but the rule itself has no direction);
+/// - `0763:2003` M-Audio Audiophile USB, every alternate. ALSA tests
+///   `chip->setup == 0x00 || altsetting == 1 || 2 || 3`, where `chip->setup` is
+///   the `device_setup` module parameter (`card.c:69,91,752`), 0 by default.
+///   The library has no such parameter, so it is always 0: every alternate.
+/// - `0763:2012` M-Audio Fast Track Pro, alternates 2, 3, 5 and 6.
+///
+/// ALSA applies the rule only to signed PCM in 2- and 3-byte subslots
+/// (`format.c:111-125`: S16_BE and S24_3BE; 1-byte, 4-byte, PCM8 and float
+/// stay LE), so callers check the subslot too ([`pcm_alternate_is_big_endian`]).
+/// This is a correctness rule for a device whose descriptors misstate the
+/// byte order: sent little-endian the audio plays as full-scale noise. It is
+/// therefore applied under every `QuirkPolicy`, not only `SourceBacked`.
+pub(super) fn big_endian_pcm_alternate(usb_id: Option<(u16, u16)>, alternate: u8) -> bool {
+    match usb_id {
+        Some((0x0763, 0x2001)) | Some((0x0763, 0x2012)) => matches!(alternate, 2 | 3 | 5 | 6),
+        Some((0x0763, 0x2003)) => true,
+        _ => false,
+    }
+}
+
+/// [`big_endian_pcm_alternate`] for one parsed alternate: signed PCM in a 2- or
+/// 3-byte subslot (references/linux/sound/usb/format.c:111-125).
+pub(super) fn pcm_alternate_is_big_endian(
+    usb_id: Option<(u16, u16)>,
+    alternate: u8,
+    format_tag: u16,
+    subslot_size: u8,
+) -> bool {
+    format_tag == FORMAT_TAG_PCM
+        && matches!(subslot_size, 2 | 3)
+        && big_endian_pcm_alternate(usb_id, alternate)
+}
+
+/// Byte-swaps every 2- or 3-byte subslot of a PCM wire buffer, turning the
+/// little-endian layout the encoder produces into S16_BE / S24_3BE (and back:
+/// the swap is its own inverse, which capture uses). Other subslot sizes are
+/// left alone, as ALSA never marks them big-endian.
+pub(super) fn swap_pcm_subslots(wire: &mut [u8], subslot_size: u8) {
+    let ss = usize::from(subslot_size);
+    if !matches!(ss, 2 | 3) {
+        return;
+    }
+    for slot in wire.chunks_exact_mut(ss) {
+        slot.reverse();
+    }
+}
