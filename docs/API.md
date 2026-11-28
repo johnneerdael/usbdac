@@ -371,7 +371,16 @@ RatePolicy::{ Exact (default), NearestSupported }
 `Encoding` is an exhaustive enum: it is not `#[non_exhaustive]`, so a new
 variant in a later release is a breaking change for a `match` without a
 wildcard arm. A PCM request needs an alternate setting whose valid bits equal
-`bit_depth`; the library does not pick a deeper one.
+`bit_depth`; the library does not pick a deeper one. An alternate whose valid
+bits are not 16, 24 or 32 (20 bits in a 3- or 4-byte subslot, say) carries the
+next standard depth that fits its subslot, as Linux sizes the format from
+`bSubslotSize`: request 24 bits for it. `StreamFormat.valid_bits` then reports
+20, the encoder keeps the top 20 bits, and the stream is never reported
+bit-perfect (`BitPerfectBlocker::FormatChanged`), because the DAC does not
+receive the low bits written. An alternate with every requested bit always
+ranks ahead of such an alternate. A `bBitResolution` larger than the subslot is
+read as the full subslot. DoP still needs an alternate of exactly the carrier
+depth. `pcm_bit_depths` lists the alternates' valid bits, not request depths.
 
 `StreamFormat` is what will go on the wire: `sample_rate` (PCM rate, DoP
 carrier rate, or for native DSD the rate of subslot-sized words, `bit_rate / (8 *
@@ -746,6 +755,8 @@ are zero.
 | 4 / 24 | the `i24` shifted left by 8 (lowest byte zero) |
 | 4 / 32 | `i32` little-endian |
 | 3 / 16 | the `i16` shifted left by 8 (lowest byte zero) |
+| 3 / 20 | 24-bit request: packed `i24`; the encoder clears the low 4 bits |
+| 4 / 20 | 24-bit request: the `i24` shifted left by 8; the encoder clears the low 12 bits |
 
 The bytes written are the bytes on the wire. The test suite checks this
 round trip for the first four rows. One exception: the M-Audio Audiophile USB

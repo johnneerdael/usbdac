@@ -578,7 +578,11 @@ pub(super) fn negotiation_matches(format: &StreamFormat) -> bool {
         && effective.dsd_transport == requested.dsd_transport
         && effective.dsd_bit_rate == requested.dsd_bit_rate
         && (native || effective.sample_rate == format.sample_rate)
-        && (native || effective.bit_depth == format.valid_bits)
+        && (native
+            || effective.bit_depth == format.valid_bits
+            || (format.encoding == Encoding::Pcm
+                && crate::capabilities::pcm_request_depth(format.subslot_bytes, format.valid_bits)
+                    == Some(effective.bit_depth)))
 }
 
 /// Opens the stream for a negotiated format.

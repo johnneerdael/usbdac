@@ -180,6 +180,31 @@ pub struct RateRange {
     pub step_hz: u32,
 }
 
+/// The signed PCM request depth (16, 24 or 32) an alternate of this geometry
+/// carries: its `valid_bits` when that is a standard depth, otherwise the
+/// smallest standard depth above it that fits the subslot. `None` for a subslot
+/// outside 1 to 4 bytes or no room for any standard depth.
+///
+/// The container is the subslot, as Linux sizes it from `bSubslotSize` alone
+/// (`references/linux/sound/usb/format.c:104-130`). A resolution wider than
+/// the subslot counts as the subslot (Frmts20 §2.3.1.3 allows at most
+/// `bSubslotSize*8`, `references/usb-if/text/uac2_frmts20.txt:500-505`). A
+/// narrower one, such as 20 bits in 3 or 4 bytes, carries the next standard
+/// depth: the encoder keeps the top `valid_bits` bits, left-justified, and the
+/// device discards trailing bits it does not use (§2.3.1.3,
+/// `uac2_frmts20.txt:505-510`; UAC1 Frmts §2.2.2, `uac1_frmts10.txt:320-331`).
+/// Such a stream drops the request's low bits, so it is never bit-perfect.
+pub(crate) fn pcm_request_depth(subslot_bytes: u8, valid_bits: u8) -> Option<u8> {
+    if !(1..=4).contains(&subslot_bytes) || valid_bits == 0 {
+        return None;
+    }
+    let container = subslot_bytes * 8;
+    let bits = valid_bits.min(container);
+    [16u8, 24, 32]
+        .into_iter()
+        .find(|&depth| depth >= bits && depth <= container)
+}
+
 /// One playback configuration on an isochronous OUT alternate.
 /// A UAC2 or UAC3 OUT alternate can appear with several implicit-feedback IN
 /// alternates. Each entry's rates apply to the input named by its pacing.

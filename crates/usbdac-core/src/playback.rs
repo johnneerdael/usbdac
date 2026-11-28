@@ -174,7 +174,16 @@ fn exact_matches(request: &StreamRequest, f: &StreamFormat) -> bool {
     f.encoding == request.encoding
         && f.channels == request.channels
         && (matches!(request.encoding, Encoding::DsdNative { .. })
-            || (f.sample_rate == request.sample_rate && f.valid_bits == request.bit_depth))
+            || (f.sample_rate == request.sample_rate && carries_depth(request, f)))
+}
+/// The negotiated format answers the request's depth: equal valid bits, or a
+/// PCM alternate whose container carries it (`capabilities::pcm_request_depth`,
+/// a 20-bit alternate for a 24-bit request).
+fn carries_depth(request: &StreamRequest, f: &StreamFormat) -> bool {
+    f.valid_bits == request.bit_depth
+        || (request.encoding == Encoding::Pcm
+            && crate::capabilities::pcm_request_depth(f.subslot_bytes, f.valid_bits)
+                == Some(request.bit_depth))
 }
 fn permitted(policy: &PlaybackPolicy, f: &StreamFormat) -> bool {
     !matches!(
@@ -274,7 +283,7 @@ fn candidates(
     for alt in caps.alt_settings.iter().filter(|a| {
         matches!(a.format, AltFormat::Pcm | AltFormat::PcmFloat32)
             && (a.channels == source.channels || (source.channels == 1 && a.channels == 2))
-            && [16, 24, 32].contains(&a.valid_bits)
+            && crate::capabilities::pcm_request_depth(a.subslot_bytes, a.valid_bits).is_some()
             && a.pacing.is_some()
             && a.service_interval_us > 0
             && (1..=4).contains(&a.subslot_bytes)
@@ -399,7 +408,15 @@ fn candidates(
             let req = if alt.format == AltFormat::PcmFloat32 {
                 StreamRequest::pcm_float32(rate, alt.channels)
             } else {
-                StreamRequest::pcm(rate, alt.channels, alt.valid_bits)
+                // The request depth the alternate carries; the conversion
+                // above targets its own valid bits, so a 20-bit alternate is
+                // fed 20 significant bits in a 24-bit request.
+                let Some(depth) =
+                    crate::capabilities::pcm_request_depth(alt.subslot_bytes, alt.valid_bits)
+                else {
+                    continue;
+                };
+                StreamRequest::pcm(rate, alt.channels, depth)
             };
             if req == *source {
                 continue;
@@ -649,7 +666,11 @@ fn descriptor_exclusion(
         .filter(|a| {
             a.channels == source.channels
                 && (a.format == desired || (dop && a.format == AltFormat::Dop))
-                && (desired == AltFormat::Dsd || a.valid_bits == source.bit_depth)
+                && (desired == AltFormat::Dsd
+                    || a.valid_bits == source.bit_depth
+                    || (source.encoding == Encoding::Pcm
+                        && crate::capabilities::pcm_request_depth(a.subslot_bytes, a.valid_bits)
+                            == Some(source.bit_depth)))
         })
         .collect();
     if matching.is_empty() {
@@ -2568,7 +2589,16 @@ mod tests {
                 Encoding::DsdNative { bit_rate } if alt.format == AltFormat::Dsd => {
                     bit_rate / (u32::from(alt.subslot_bytes) * 8)
                 }
-                Encoding::Pcm | Encoding::DoP
+                Encoding::Pcm
+                    if alt.format == AltFormat::Pcm
+                        && crate::capabilities::pcm_request_depth(
+                            alt.subslot_bytes,
+                            alt.valid_bits,
+                        ) == Some(request.bit_depth) =>
+                {
+                    request.sample_rate
+                }
+                Encoding::DoP
                     if matches!(alt.format, AltFormat::Pcm | AltFormat::Dop)
                         && alt.valid_bits == request.bit_depth =>
                 {
@@ -2638,6 +2668,39 @@ mod tests {
             Ok(decision)
         });
         (decision, attempts.into_inner())
+    }
+    #[test]
+    fn a_20_bit_alternate_is_planned_as_a_24_bit_request_and_never_exact() {
+        // capabilities::pcm_request_depth: 20 bits in a 3-byte subslot carry a
+        // 24-bit request, and the wire keeps the top 20 bits.
+        let caps = capabilities_for(vec![fixed_alt(AltFormat::Pcm, 2, 3, 20, &[48_000])]);
+        let policy = PlaybackPolicy::default();
+        let (decision, attempts) =
+            resolve_model(&caps, &StreamRequest::pcm(48_000, 2, 16), &policy);
+        let decision = decision.unwrap();
+        assert!(attempts.contains(&StreamRequest::pcm(48_000, 2, 24)));
+        assert_eq!(decision.format.request.bit_depth, 24);
+        assert_eq!(decision.format.valid_bits, 20);
+        assert_eq!(
+            decision.fidelity,
+            PlaybackFidelity::BitExact,
+            "16 bits fit 20"
+        );
+
+        let (decision, _) = resolve_model(&caps, &StreamRequest::pcm(48_000, 2, 24), &policy);
+        let decision = decision.unwrap();
+        assert_eq!(decision.format.valid_bits, 20);
+        assert_eq!(
+            decision.fidelity,
+            PlaybackFidelity::Lossy,
+            "24 bits do not fit 20"
+        );
+        let strict = PlaybackPolicy {
+            allow_lossy: false,
+            ..PlaybackPolicy::default()
+        };
+        let (decision, _) = resolve_model(&caps, &StreamRequest::pcm(48_000, 2, 24), &strict);
+        assert!(decision.is_err());
     }
     #[test]
     fn dop_fallback_onto_a_dop_carrier_repacks_and_never_decimates() {

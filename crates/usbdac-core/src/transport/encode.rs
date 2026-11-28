@@ -230,6 +230,12 @@ pub(super) fn encode_usb_pcm_slots(
         DsdTransportMode::None => {}
     }
 
+    // The subslot is the container: a resolution wider than it is the whole
+    // subslot (Frmts20 §2.3.1.3, references/usb-if/text/uac2_frmts20.txt:500-505;
+    // references/linux/sound/usb/format.c:104-130). Below a full subslot the
+    // masked path keeps the top `bit_resolution` bits, left-justified, low bits
+    // zero (§2.3.1.7.1, uac2_frmts20.txt:569-574).
+    let bit_resolution = bit_resolution.min(subslot_size.saturating_mul(8));
     match subslot_size {
         2 => {
             if bit_resolution == 16 {
@@ -239,7 +245,7 @@ pub(super) fn encode_usb_pcm_slots(
             }
             Ok(())
         }
-        3 => {
+        3 if bit_resolution == 24 => {
             for (index, sample) in input.iter().enumerate() {
                 let slot = encode_i24(*sample);
                 let offset = index * 3;

@@ -94,6 +94,10 @@ pub(super) struct SessionState {
     /// feedback endpoint (`DacConfig::allow_unsynchronized_async`): host-paced
     /// at the nominal rate, never bit-perfect.
     pub(super) unsynchronized_async: bool,
+    /// The open PCM stream runs on an alternate with fewer significant bits
+    /// than the request (`capabilities::pcm_request_depth`): the encoder drops
+    /// the request's low bits, so the stream is never bit-perfect.
+    pub(super) pcm_truncated: bool,
     pub(super) hardware_volume_control: Option<HardwareVolumeRoute>,
     pub(super) hardware_volume_generation: u64,
     pub(super) hardware_volume_error: Option<String>,

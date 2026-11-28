@@ -330,7 +330,7 @@ fn capture_format(
             .map(|(map, _)| map)
             .or_else(|| ChannelMap::uac1(channels, 0).ok())?;
         Some((
-            CaptureFormat::pcm(rate, pcm[6], pcm[5], map).ok()?,
+            CaptureFormat::pcm(rate, container_bit_resolution(pcm[5], pcm[6]), pcm[5], map).ok()?,
             general[3],
             fixed,
         ))
@@ -348,7 +348,7 @@ fn capture_format(
         )
         .ok()?;
         Some((
-            CaptureFormat::pcm(rate, pcm[5], pcm[4], map).ok()?,
+            CaptureFormat::pcm(rate, container_bit_resolution(pcm[4], pcm[5]), pcm[4], map).ok()?,
             general[3],
             false,
         ))
@@ -4704,6 +4704,22 @@ mod tests {
         assert!(capture_candidates(&raw, 1, Speed::Full, 44_100, None)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn a_capture_resolution_wider_than_the_subslot_is_the_subslot() {
+        // Frmts20 §2.3.1.3; references/linux/sound/usb/format.c:105-130.
+        let mut raw = configuration(0);
+        let type_i = raw
+            .windows(5)
+            .position(|w| w == [11, 0x24, 2, 1, 2])
+            .unwrap();
+        raw[type_i + 6] = 32;
+        let candidate = capture_candidates(&raw, 1, Speed::Full, 48_000, None)
+            .unwrap()
+            .remove(0);
+        assert_eq!(candidate.format.subslot_bytes(), 3);
+        assert_eq!(candidate.format.valid_bits(), 24);
     }
 
     #[test]

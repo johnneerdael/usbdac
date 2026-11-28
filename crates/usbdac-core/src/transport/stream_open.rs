@@ -1829,6 +1829,18 @@ fn start_stream_inner_with_capture(
         );
     }
     set_unsynchronized_async(unsynchronized_async);
+    let pcm_truncated = playback_format.dsd_transport == DsdTransportMode::None
+        && !playback_format.is_dop
+        && candidate.bit_resolution < playback_format.bit_depth;
+    if pcm_truncated {
+        log_warn!(
+            "[USB] Alternate {} has {} significant bits for a {}-bit request; the low bits are dropped and the stream is not bit-perfect",
+            candidate.alt_setting,
+            candidate.bit_resolution,
+            playback_format.bit_depth
+        );
+    }
+    set_pcm_truncated(pcm_truncated);
     set_stream_active(true);
     set_engine_state(EngineState::UsbReady, None);
     set_software_volume_active(false);

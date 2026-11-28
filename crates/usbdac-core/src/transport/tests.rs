@@ -3136,6 +3136,30 @@ mod unsynchronized_async_tests {
     }
 
     #[test]
+    fn a_stream_that_drops_low_bits_is_never_bit_perfect() {
+        // A 24-bit request on a 20-bit alternate (capabilities::pcm_request_depth):
+        // the wire keeps 20 of the 24 bits written.
+        let _globals = PAYLOAD_LATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        USB_PCM_PAYLOAD_LATCH.lock().reset();
+        USB_PCM_PAYLOAD_LATCH.lock().observe(true, Instant::now());
+        let mut stream = state(true, Some(control()));
+        assert_eq!(bit_perfect_blocker(&stream), None);
+
+        stream.pcm_truncated = true;
+        assert_eq!(
+            bit_perfect_blocker(&stream),
+            Some(BitPerfectBlocker::FormatChanged)
+        );
+        assert!(!direct_path_is_bit_perfect(&stream));
+
+        // The flag belongs to the stream: it ends with it.
+        stream.set_stream_active(false, true);
+        assert!(!stream.pcm_truncated);
+    }
+
+    #[test]
     fn a_nominal_rate_async_stream_is_never_bit_perfect_and_says_why() {
         let _globals = PAYLOAD_LATCH_TEST_LOCK
             .lock()
@@ -6346,5 +6370,46 @@ mod big_endian_pcm_tests {
         let mut three = [1u8, 2, 3, 4, 5, 6];
         swap_pcm_subslots(&mut three, 3);
         assert_eq!(three, [3, 2, 1, 6, 5, 4]);
+    }
+}
+
+#[cfg(test)]
+mod bit_resolution_container_tests {
+    use super::*;
+
+    fn encode(subslot: u8, bits: u8, sample: i32) -> Vec<u8> {
+        let mut out = vec![0u8; usize::from(subslot)];
+        encode_usb_pcm_slots(
+            &[sample],
+            &mut out,
+            subslot,
+            bits,
+            DsdTransportMode::None,
+            1,
+            false,
+            false,
+        )
+        .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_narrow_resolution_is_packed_left_justified_and_masked() {
+        // Frmts20 §2.3.1.3 / §2.3.1.7.1: the top bBitResolution bits, the
+        // rest of the subslot zero.
+        assert_eq!(encode(3, 20, 0x1234_5678), [0x50, 0x34, 0x12]);
+        assert_eq!(encode(3, 16, 0x1234_5678), [0x00, 0x34, 0x12]);
+        assert_eq!(encode(4, 20, 0x1234_5678), [0x00, 0x50, 0x34, 0x12]);
+        assert_eq!(encode(2, 12, 0x1234_5678), [0x30, 0x12]);
+        // The standard layouts are unchanged.
+        assert_eq!(encode(3, 24, 0x1234_5678), [0x56, 0x34, 0x12]);
+        assert_eq!(encode(2, 16, 0x1234_5678), [0x34, 0x12]);
+        assert_eq!(encode(4, 32, 0x1234_5678), [0x78, 0x56, 0x34, 0x12]);
+    }
+
+    #[test]
+    fn a_resolution_wider_than_the_subslot_fills_the_subslot() {
+        assert_eq!(encode(2, 24, 0x1234_5678), [0x34, 0x12]);
+        assert_eq!(encode(3, 32, 0x1234_5678), [0x56, 0x34, 0x12]);
     }
 }

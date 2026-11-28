@@ -26,7 +26,8 @@ pub enum BitPerfectBlocker {
     /// life of the stream).
     LostFrames,
     /// The DAC runs another rate or format than the one requested
-    /// (`RatePolicy::NearestSupported`).
+    /// (`RatePolicy::NearestSupported`), or a PCM alternate with fewer
+    /// significant bits than the request, which drops the low bits.
     FormatChanged,
     /// The DAC did not confirm its sampling frequency.
     ClockUnverified,

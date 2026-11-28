@@ -123,7 +123,11 @@ fn standard_pcm(candidate: &IsoStreamCandidate, format: PlaybackFormat) -> bool 
         && candidate.uac2_formats.is_some_and(|bits| bits & 1 != 0)
         && candidate.terminal_link.is_some()
         && candidate.channels == format.channels
-        && candidate.bit_resolution == format.bit_depth
+        && super::negotiate::alternate_carries_depth(
+            format,
+            candidate.subslot_size,
+            candidate.bit_resolution,
+        )
         && matches!(
             (format.bit_depth, candidate.subslot_size),
             (16, 2..=4) | (24, 3 | 4) | (32, 4)
@@ -427,7 +431,10 @@ mod tests {
         candidate.uac2_formats = None;
         assert!(!standard_pcm(&candidate, format()));
         candidate.uac2_formats = Some(1);
-        candidate.bit_resolution = 32;
+        // A wider resolution than the 3-byte subslot is read as 24 bits by the
+        // parser (scan::container_bit_resolution), so the wrong width here is
+        // a narrower standard one.
+        candidate.bit_resolution = 16;
         assert!(!standard_pcm(&candidate, format()));
     }
 

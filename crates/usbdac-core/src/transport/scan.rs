@@ -3085,6 +3085,25 @@ pub(super) fn uac2_type_i_formats(bits: u32) -> u32 {
     }
 }
 
+/// bBitResolution as the container allows it: never more than
+/// `bSubslotSize * 8` (Frmts20 §2.3.1.3, `references/usb-if/text/uac2_frmts20.txt:500-505`;
+/// UAC1 Frmts §2.2.2, `uac1_frmts10.txt:320-325`). Linux only logs "sample
+/// bitwidth %d in over sample bytes %d" and sizes the format from the subslot
+/// (`references/linux/sound/usb/format.c:105-130`), so a wider value is read as
+/// the full subslot. Subslots outside 1..=4 are left as they are and refused
+/// at admission.
+pub(super) fn container_bit_resolution(subslot_size: u8, bit_resolution: u8) -> u8 {
+    let container = subslot_size.saturating_mul(8);
+    if (1..=4).contains(&subslot_size) && bit_resolution > container {
+        dev_eprintln!(
+            "[USB] bBitResolution {bit_resolution} exceeds a {subslot_size}-byte subslot; using {container} bits, as Linux does"
+        );
+        container
+    } else {
+        bit_resolution
+    }
+}
+
 pub(super) fn parse_streaming_extra(
     protocol: u8,
     bytes: &[u8],
@@ -3195,7 +3214,7 @@ pub(super) fn parse_streaming_extra(
     let bit_resolution = if is_dsd_format {
         bit_resolution.unwrap_or(1)
     } else {
-        bit_resolution?
+        container_bit_resolution(subslot_size, bit_resolution?)
     };
 
     if ambiguous_type_i_pcm(uac2_formats, subslot_size, bit_resolution) {
@@ -3280,7 +3299,11 @@ pub(super) fn validate_transport_against_playback_format(
         ));
     }
     if !is_native_dsd {
-        if candidate.bit_resolution != playback_format.bit_depth {
+        if !alternate_carries_depth(
+            playback_format,
+            candidate.subslot_size,
+            candidate.bit_resolution,
+        ) {
             return Err(format!(
                 "USB direct requires {}-bit transport, got {}",
                 playback_format.bit_depth, candidate.bit_resolution
@@ -4350,5 +4373,81 @@ mod undefined_format_tests {
             transport_compatibility_penalty(&raw_only, pcm(24)),
             u32::MAX
         );
+    }
+}
+
+#[cfg(test)]
+mod subslot_container_tests {
+    use super::*;
+
+    /// UAC2 PCM alternate with Format Type I `subslot`/`bits`.
+    fn uac2(subslot: u8, bits: u8) -> StreamingInterfaceFormat {
+        let mut d = vec![16, 0x24, 1, 2, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0];
+        d.extend_from_slice(&[6, 0x24, 2, 1, subslot, bits]);
+        parse_streaming_extra(0x20, &d).unwrap()
+    }
+
+    fn pcm(bit_depth: u8) -> PlaybackFormat {
+        PlaybackFormat {
+            pcm_encoding: PcmEncoding::Signed,
+            sample_rate: 48_000,
+            bit_depth,
+            channels: 2,
+            is_dop: false,
+            dsd_transport: DsdTransportMode::None,
+            dsd_bit_rate: 0,
+        }
+    }
+
+    #[test]
+    fn a_resolution_wider_than_the_subslot_is_the_subslot() {
+        // Frmts20 §2.3.1.3 (uac2_frmts20.txt:500-505): bBitResolution <=
+        // bSubslotSize*8; Linux sizes the format from bSubslotSize alone
+        // (format.c:104-130).
+        let wide = uac2(2, 24);
+        assert_eq!(wide.bit_resolution, 16);
+        assert_ne!(transport_compatibility_penalty(&wide, pcm(16)), u32::MAX);
+        assert_eq!(transport_compatibility_penalty(&wide, pcm(24)), u32::MAX);
+        assert_eq!(uac2(3, 32).bit_resolution, 24);
+    }
+
+    #[test]
+    fn a_resolution_below_the_standard_depths_carries_the_next_one() {
+        // Frmts20 §2.3.1.3 (uac2_frmts20.txt:505-510): the device discards
+        // trailing bits it does not use.
+        for (subslot, bits, depth) in [(3, 20, 24), (4, 20, 24), (2, 12, 16), (4, 28, 32)] {
+            let format = uac2(subslot, bits);
+            assert_eq!(format.bit_resolution, bits);
+            assert_ne!(
+                transport_compatibility_penalty(&format, pcm(depth)),
+                u32::MAX,
+                "{subslot}/{bits} carries a {depth}-bit request"
+            );
+            for other in [16, 24, 32].into_iter().filter(|d| *d != depth) {
+                assert_eq!(
+                    transport_compatibility_penalty(&format, pcm(other)),
+                    u32::MAX,
+                    "{subslot}/{bits} does not carry {other} bits"
+                );
+            }
+        }
+        // An alternate with every requested bit always ranks first.
+        assert!(
+            transport_compatibility_penalty(&uac2(4, 24), pcm(24))
+                < transport_compatibility_penalty(&uac2(3, 20), pcm(24))
+        );
+        // Subslots outside 1..=4 stay refused.
+        let mut five = uac2(4, 20);
+        five.subslot_size = 5;
+        assert_eq!(transport_compatibility_penalty(&five, pcm(24)), u32::MAX);
+    }
+
+    #[test]
+    fn a_dop_carrier_still_needs_every_bit() {
+        let mut dop = pcm(24);
+        dop.is_dop = true;
+        dop.dsd_transport = DsdTransportMode::DoP;
+        assert_eq!(transport_compatibility_penalty(&uac2(3, 20), dop), u32::MAX);
+        assert_ne!(transport_compatibility_penalty(&uac2(3, 24), dop), u32::MAX);
     }
 }

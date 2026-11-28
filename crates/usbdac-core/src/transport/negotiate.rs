@@ -161,7 +161,7 @@ fn uac1_type_i_excludes(extra: &[u8], request: PlaybackFormat) -> Option<bool> {
     Some(
         tag != request.pcm_encoding.format_tag()
             || u16::from(type_i[4]) != request.channels
-            || type_i[6] != request.bit_depth
+            || !alternate_carries_depth(request, type_i[5], type_i[6])
             || !rate_supported,
     )
 }
@@ -488,7 +488,7 @@ pub(super) fn alt_shape_evidence(
                 return AltShapeEvidence::Uncertified;
             };
             if parsed.channels == format.channels
-                && parsed.bit_resolution == format.bit_depth
+                && alternate_carries_depth(format, parsed.subslot_size, parsed.bit_resolution)
                 && parsed.uac2_formats.is_some_and(|bits| bits & 1 != 0)
             {
                 AltShapeEvidence::Uac2Rate {
@@ -1676,6 +1676,33 @@ pub(super) fn sanitize_playback_format(playback_format: PlaybackFormat) -> Playb
     }
 }
 
+/// Ranks an alternate that drops low bits of the request behind every
+/// alternate that keeps them all.
+const TRUNCATING_ALTERNATE_PENALTY: u32 = 8;
+
+/// Whether a PCM alternate of this subslot and bit resolution carries the
+/// request's depth. Signed PCM matches on the container
+/// ([`crate::capabilities::pcm_request_depth`], Frmts20 §2.3.1.3 and
+/// `references/linux/sound/usb/format.c:104-130`): a 20-bit alternate in a 3-
+/// or 4-byte subslot carries a 24-bit request. A DoP carrier, PCM8 and float
+/// still need the exact resolution: DoP loses DSD bits in a narrower
+/// alternate, and the other two have one defined resolution each.
+pub(super) fn alternate_carries_depth(
+    playback_format: PlaybackFormat,
+    subslot_size: u8,
+    bit_resolution: u8,
+) -> bool {
+    if playback_format.pcm_encoding == PcmEncoding::Signed
+        && !playback_format.is_dop
+        && playback_format.dsd_transport == DsdTransportMode::None
+    {
+        crate::capabilities::pcm_request_depth(subslot_size, bit_resolution)
+            == Some(playback_format.bit_depth)
+    } else {
+        bit_resolution == playback_format.bit_depth
+    }
+}
+
 pub(super) fn transport_compatibility_penalty(
     stream_format: &StreamingInterfaceFormat,
     playback_format: PlaybackFormat,
@@ -1716,7 +1743,11 @@ pub(super) fn transport_compatibility_penalty(
         let Some(min_subslot_size) = bytes_per_sample(playback_format.bit_depth) else {
             return u32::MAX;
         };
-        if stream_format.bit_resolution != playback_format.bit_depth {
+        if !alternate_carries_depth(
+            playback_format,
+            stream_format.subslot_size,
+            stream_format.bit_resolution,
+        ) {
             return u32::MAX;
         }
         if stream_format.subslot_size < min_subslot_size as u8 {
@@ -1728,7 +1759,15 @@ pub(super) fn transport_compatibility_penalty(
             return u32::MAX;
         }
 
-        u32::from(stream_format.subslot_size) - min_subslot_size as u32
+        // An alternate that keeps every requested bit always ranks ahead of
+        // one that drops low bits (`pcm_request_depth`); the subslot
+        // difference is at most 2.
+        let truncation = if stream_format.bit_resolution < playback_format.bit_depth {
+            TRUNCATING_ALTERNATE_PENALTY
+        } else {
+            0
+        };
+        u32::from(stream_format.subslot_size) - min_subslot_size as u32 + truncation
     } else {
         let container_bits = u32::from(stream_format.subslot_size) * 8;
         if u32::from(stream_format.bit_resolution) > container_bits {

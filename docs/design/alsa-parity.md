@@ -1763,3 +1763,26 @@ so such an alternate is published as PCM and can be selected. RAW_DATA alone
 defined A-law and mu-law values and the undefined UAC1 tags 6 to 63 also keep
 their meaning. A UAC1 tag of `0xFFFF` was previously read as the library's
 internal native-DSD tag; it is now PCM like any other tag of 64 or more.
+
+### Containers sized from the subslot
+
+Linux chooses the PCM format of a Type I alternate from `bSubslotSize` alone
+(`references/linux/sound/usb/format.c:104-130`); `bBitResolution` only becomes
+the format's significant bits, and a value wider than the subslot is merely
+logged (`format.c:105-108`). Frmts20 §2.3.1.3 (`uac2_frmts20.txt:500-510`) and
+UAC1 Frmts §2.2.2 (`uac1_frmts10.txt:320-331`) let the device discard trailing
+bits it does not use. The library now reads a resolution wider than the subslot
+as the full subslot (`scan::container_bit_resolution`, playback and capture),
+and admits an alternate whose resolution is not 16, 24 or 32 for the next
+standard depth that fits its subslot (`capabilities::pcm_request_depth`): a
+3/20 or 4/20 alternate for a 24-bit request, 2/12 for 16, 4/28 for 32. The
+encoder packs the request left-justified and clears the bits below the
+resolution (`encode_pcm_bytes`, now also for 3-byte subslots under 24 bits).
+Such an alternate ranks behind every alternate that keeps all requested bits,
+reports its own `valid_bits`, and blocks the bit-perfect claim
+(`SessionState::pcm_truncated`, `FormatChanged`). DoP carriers, PCM8 and float
+keep exact resolution matching, and subslots outside 1 to 4 bytes stay
+refused. `OutputSelector` plans the alternate as a conversion to its own valid
+bits, so a 24-bit source on a 20-bit alternate is lossy and a 16-bit source is
+bit-exact. Full UAC3 playback (`transport/adc3.rs`) still requires 16, 24 or
+32 bits.
