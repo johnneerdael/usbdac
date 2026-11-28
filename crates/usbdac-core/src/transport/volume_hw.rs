@@ -368,10 +368,26 @@ pub(super) fn build_hardware_volume_control_from_feature_unit(
     feature_unit: &FeatureUnit,
     channels: u16,
 ) -> Result<Option<HardwareVolumeControl>, String> {
-    let Some(volume_channels) = topology
-        .protocol
-        .volume_channels(&feature_unit.bma_controls, channels)
-    else {
+    // The master and channel quirks of parse_audio_feature_unit
+    // (references/linux/sound/usb/mixer.c:2265-2280), exact VID:PID, read from
+    // the opened device. They apply under every quirk policy: they keep the
+    // start-up step off a control that takes the write but does nothing.
+    let controls = match crate::quirk::feature_unit_channel_rule(
+        device.vendor_id,
+        device.product_id,
+    ) {
+        Some(rule) => {
+            log_info!(
+                "[USB] Feature unit {} of {:04x}:{:04x}: {rule:?} (mixer.c parse_audio_feature_unit)",
+                feature_unit.b_unit_id,
+                device.vendor_id,
+                device.product_id
+            );
+            rule.apply(&feature_unit.bma_controls)
+        }
+        None => feature_unit.bma_controls.clone(),
+    };
+    let Some(volume_channels) = topology.protocol.volume_channels(&controls, channels) else {
         return Ok(None);
     };
     let mut ranges = Vec::new();
@@ -396,10 +412,7 @@ pub(super) fn build_hardware_volume_control_from_feature_unit(
         return Ok(None);
     }
     // Master mute only: muting one channel would not mute playback.
-    let mute_channel = topology
-        .protocol
-        .writable(feature_unit.bma_controls[0], 1)
-        .then_some(0);
+    let mute_channel = topology.protocol.writable(controls[0], 1).then_some(0);
     let resolution_raw = ranges
         .iter()
         .map(|range| range.resolution)
@@ -457,7 +470,21 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
             .iter()
             .find(|feature_unit| feature_unit.b_unit_id == entity_id)
         {
-            if ancestors.contains(&entity_id) {
+            let rule = crate::quirk::feature_unit_rule(
+                device.vendor_id,
+                device.product_id,
+                feature_unit.b_unit_id,
+            );
+            if let Some(rule) = rule.filter(|_| ancestors.contains(&entity_id)) {
+                // mixer_maps.c rows (quirk/mixer_units.rs): no request reaches the
+                // unit; the walk goes on past it.
+                log_info!(
+                    "[USB] Feature unit {} of {:04x}:{:04x} skipped for volume: {rule:?} (mixer_maps.c)",
+                    feature_unit.b_unit_id,
+                    device.vendor_id,
+                    device.product_id
+                );
+            } else if ancestors.contains(&entity_id) {
                 match build_hardware_volume_control_from_feature_unit(
                     device,
                     topology,

@@ -28,6 +28,67 @@ pub(crate) struct FakeDac {
     /// Holds the next volume SET_CUR: reports on the sender that it has
     /// arrived, then waits for the receiver before it takes effect.
     pub hold_next_volume_write: Option<(Sender<()>, Receiver<()>)>,
+    /// The volume RANGE of unit `UNIT` (UAC2 GET_RANGE, UAC1 GET_MIN/MAX/RES);
+    /// `None` is the range of [`control`].
+    pub range: Option<RawRange>,
+    /// Other Feature Units on the same interface, by unit ID.
+    pub units: HashMap<u8, FakeUnit>,
+    /// Every control transfer that reached the fake, answered or not, in order.
+    pub requests: Vec<FakeRequest>,
+}
+
+/// A Feature Unit other than `UNIT`.
+#[derive(Debug, Clone)]
+pub(crate) struct FakeUnit {
+    /// Raw level per channel; index 0 is the master channel.
+    pub volume: [i16; 3],
+    pub muted: bool,
+    pub range: RawRange,
+    /// Every volume SET_CUR, in order, as (channel, raw).
+    pub volume_writes: Vec<(u16, i16)>,
+    pub ignore_volume_writes: bool,
+}
+
+impl FakeUnit {
+    pub(crate) fn at(raw: i16) -> Self {
+        Self {
+            volume: [raw; 3],
+            muted: false,
+            range: default_range(),
+            volume_writes: Vec::new(),
+            ignore_volume_writes: false,
+        }
+    }
+}
+
+/// One control transfer as the fake saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FakeRequest {
+    pub request_type: u8,
+    pub request: u8,
+    pub interface: u8,
+    pub unit: u8,
+    pub selector: u16,
+    pub channel: u8,
+}
+
+fn default_range() -> RawRange {
+    RawRange {
+        min: -80 * 256,
+        max: 0,
+        resolution: 256,
+    }
+}
+
+impl FakeDac {
+    /// Every transfer addressed to `unit`.
+    pub(crate) fn requests_to(&self, unit: u8) -> Vec<FakeRequest> {
+        self.requests
+            .iter()
+            .copied()
+            .filter(|request| request.unit == unit)
+            .collect()
+    }
 }
 
 pub(crate) type Dac = Arc<StdMutex<FakeDac>>;
@@ -62,18 +123,49 @@ fn answer(
     index: u16,
     data: &mut [u8],
 ) -> std::io::Result<usize> {
-    if dac.lock().unwrap().unreachable {
-        return Err(std::io::Error::other("DAC unreachable"));
-    }
-    let addressed = (index & 0xff, index >> 8);
-    // UAC2 GET_CUR and SET_CUR are both request 0x01.
-    if addressed != (u16::from(INTERFACE), u16::from(UNIT)) || request != UAC2_REQUEST_SET_CUR {
-        return Err(std::io::Error::other(format!(
-            "unexpected request 0x{request:02x} to {addressed:?}"
-        )));
-    }
+    let (interface, unit) = ((index & 0xff) as u8, (index >> 8) as u8);
     let (selector, channel) = (value & 0xff00, usize::from(value & 0xff));
     let reading = request_type & USB_DIR_IN != 0;
+    {
+        let mut fake = dac.lock().unwrap();
+        fake.requests.push(FakeRequest {
+            request_type,
+            request,
+            interface,
+            unit,
+            selector,
+            channel: channel as u8,
+        });
+        if fake.unreachable {
+            return Err(std::io::Error::other("DAC unreachable"));
+        }
+        let known = interface == INTERFACE && (unit == UNIT || fake.units.contains_key(&unit));
+        if !known || channel > 2 {
+            return Err(std::io::Error::other(format!(
+                "unexpected request 0x{request:02x} to {:?}",
+                (interface, unit)
+            )));
+        }
+    }
+    if unit != UNIT {
+        return answer_unit(dac, unit, request, selector, channel, reading, data);
+    }
+    // UAC2 GET_CUR and SET_CUR are both request 0x01; UAC1 GET_CUR is 0x81.
+    match (request, selector, reading) {
+        (
+            UAC2_REQUEST_GET_RANGE | UAC1_REQUEST_GET_MIN..=UAC1_REQUEST_GET_RES,
+            VOLUME_SELECTOR,
+            true,
+        ) => {
+            let range = dac.lock().unwrap().range.unwrap_or_else(default_range);
+            return answer_range(range, request, data);
+        }
+        (UAC2_REQUEST_SET_CUR | UAC1_REQUEST_GET_CUR, _, _) => {}
+        _ => return Err(std::io::Error::other("unexpected request")),
+    }
+    if request == UAC1_REQUEST_GET_CUR && !reading {
+        return Err(std::io::Error::other("GET_CUR sent as OUT"));
+    }
     match (selector, reading) {
         (VOLUME_SELECTOR, true) => {
             let mut dac = dac.lock().unwrap();
@@ -109,6 +201,62 @@ fn answer(
     Ok(data.len())
 }
 
+/// UAC2 GET_RANGE (the two-byte count first, then the whole block) or one of
+/// UAC1 GET_MIN, GET_MAX and GET_RES.
+fn answer_range(range: RawRange, request: u8, data: &mut [u8]) -> std::io::Result<usize> {
+    let mut block = vec![1u8, 0];
+    for value in [range.min, range.max, range.resolution] {
+        block.extend_from_slice(&value.to_le_bytes());
+    }
+    let bytes: &[u8] = match request {
+        UAC2_REQUEST_GET_RANGE => &block,
+        UAC1_REQUEST_GET_MIN => &block[2..4],
+        UAC1_REQUEST_GET_MAX => &block[4..6],
+        _ => &block[6..8],
+    };
+    let length = data.len().min(bytes.len());
+    data[..length].copy_from_slice(&bytes[..length]);
+    Ok(length)
+}
+
+fn answer_unit(
+    dac: &Dac,
+    unit: u8,
+    request: u8,
+    selector: u16,
+    channel: usize,
+    reading: bool,
+    data: &mut [u8],
+) -> std::io::Result<usize> {
+    let mut dac = dac.lock().unwrap();
+    let state = dac.units.get_mut(&unit).expect("checked above");
+    match (request, selector, reading) {
+        (
+            UAC2_REQUEST_GET_RANGE | UAC1_REQUEST_GET_MIN..=UAC1_REQUEST_GET_RES,
+            VOLUME_SELECTOR,
+            true,
+        ) => {
+            return answer_range(state.range, request, data);
+        }
+        (UAC2_REQUEST_GET_CUR | UAC1_REQUEST_GET_CUR, VOLUME_SELECTOR, true) => {
+            data.copy_from_slice(&state.volume[channel].to_le_bytes());
+        }
+        (UAC2_REQUEST_SET_CUR, VOLUME_SELECTOR, false) => {
+            let raw = i16::from_le_bytes([data[0], data[1]]);
+            if !state.ignore_volume_writes {
+                state.volume[channel] = raw;
+            }
+            state.volume_writes.push((channel as u16, raw));
+        }
+        (UAC2_REQUEST_GET_CUR | UAC1_REQUEST_GET_CUR, MUTE_SELECTOR, true) => {
+            data[0] = u8::from(state.muted);
+        }
+        (UAC2_REQUEST_SET_CUR, MUTE_SELECTOR, false) => state.muted = data[0] != 0,
+        _ => return Err(std::io::Error::other("unexpected request")),
+    }
+    Ok(data.len())
+}
+
 pub(crate) const FD: RawFd = -9_001;
 pub(crate) const START_RAW: i16 = -64 * 256;
 pub(crate) const ORIGINAL_RAW: i16 = -20 * 256;
@@ -119,11 +267,7 @@ pub(super) fn control() -> HardwareVolumeControl {
         feature_unit_id: UNIT,
         protocol: AudioControlProtocol::Uac2,
         volume_channels: vec![1, 2],
-        ranges: vec![RawRange {
-            min: -80 * 256,
-            max: 0,
-            resolution: 256,
-        }],
+        ranges: vec![default_range()],
         mute_channel: Some(0),
         min_volume_raw: -80 * 256,
         max_volume_raw: 0,

@@ -3541,3 +3541,324 @@ fn active_clock_evidence_keeps_a_mismatch_until_verified_retry() {
         (Some(48_000), false)
     );
 }
+
+/// Hand-built AudioControl topologies for volume discovery, answered by the
+/// fake DAC: which Feature Units a playback terminal's volume route drives, and
+/// which control transfers reach each unit.
+#[cfg(test)]
+mod volume_topology_fixtures {
+    use super::fake_dac::{self, FakeUnit, Registered, INTERFACE};
+    use super::*;
+
+    /// The USB streaming Input Terminal every fixture plays into.
+    pub(crate) const USB_IT: u8 = 1;
+    /// UAC2 bmaControls: mute read/write (bits 0-1), volume read/write (2-3).
+    pub(crate) const UAC2_MUTE_VOLUME: u32 = 0b1111;
+    /// UAC1 bmaControls: mute (bit 0), volume (bit 1).
+    pub(crate) const UAC1_MUTE_VOLUME: u32 = 0b11;
+    pub(crate) const UAC1_VOLUME: u32 = 0b10;
+
+    /// `units` are (id, source, bmaControls); `outputs` are (id, source, wTerminalType).
+    pub(crate) fn topology(
+        protocol: AudioControlProtocol,
+        units: &[(u8, u8, &[u32])],
+        outputs: &[(u8, u8, u16)],
+    ) -> AudioControlTopology {
+        let mut sources = Vec::new();
+        let feature_units = units
+            .iter()
+            .map(|&(id, source, controls)| {
+                sources.push((id, vec![source]));
+                FeatureUnit {
+                    b_unit_id: id,
+                    b_source_id: source,
+                    b_control_size: if protocol == AudioControlProtocol::Uac1 {
+                        1
+                    } else {
+                        4
+                    },
+                    bma_controls: controls.to_vec(),
+                }
+            })
+            .collect();
+        let output_terminals = outputs
+            .iter()
+            .map(|&(id, source, terminal_type)| {
+                sources.push((id, vec![source]));
+                OutputTerminal {
+                    b_terminal_id: id,
+                    w_terminal_type: terminal_type,
+                    b_assoc_terminal: 0,
+                    b_source_id: source,
+                    i_terminal: 0,
+                }
+            })
+            .collect();
+        AudioControlTopology {
+            interface_number: INTERFACE,
+            protocol,
+            streaming_interfaces: vec![1],
+            input_terminals: vec![InputTerminal {
+                b_terminal_id: USB_IT,
+                w_terminal_type: 0x0101,
+                b_assoc_terminal: 0,
+                b_c_source_id: 0,
+                b_nr_channels: 2,
+                w_channel_config: 0,
+                i_terminal: 0,
+            }],
+            feature_units,
+            output_terminals,
+            sources,
+        }
+    }
+
+    /// The fake device as a DAC with this VID:PID (read from its fd at open).
+    pub(crate) fn device_with_id(vendor_id: u16, product_id: u16) -> UsbDevice {
+        let mut device = fake_dac::device();
+        device.vendor_id = vendor_id;
+        device.product_id = product_id;
+        device
+    }
+
+    /// A registration with no control installed whose Feature Units `extra`
+    /// (besides `fake_dac::UNIT`) start at `raw`.
+    pub(crate) fn registered(extra: &[u8], raw: i16) -> Registered {
+        let dac = Registered::new(false, false);
+        dac.set_levels(raw, raw);
+        {
+            let mut fake = dac.dac.lock().unwrap();
+            fake.volume[0] = raw;
+            for &unit in extra {
+                fake.units.insert(unit, FakeUnit::at(raw));
+            }
+        }
+        dac
+    }
+
+    /// Discovery for `terminal` on `topology`, then what open does with it.
+    pub(crate) fn discover_and_adopt(
+        dac: &Registered,
+        device: &UsbDevice,
+        topology: &AudioControlTopology,
+        channels: u16,
+    ) {
+        dac.configure(crate::config::DacConfig::default());
+        let _hold = HARDWARE_VOLUME_MUTEX.lock();
+        let discovered =
+            discover_hardware_volume_control_for_terminal(device, topology, USB_IT, channels)
+                .expect("discovery");
+        adopt_volume_control(device, discovered);
+    }
+}
+
+/// ALSA's per-device Feature Unit rules (VOL-1, VOL-4): exact VID:PID, and
+/// discovery sends nothing to a unit ALSA never touches.
+#[cfg(test)]
+mod volume_unit_rule_tests {
+    use super::fake_dac::{self, UNIT};
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    const DB: i16 = 256;
+    const VOLUME: u16 = 0x0200;
+
+    fn pcm2702_topology() -> AudioControlTopology {
+        // linex_map (mixer_maps.c:212-216): "FU: master volume - left / right / mute".
+        topology(
+            AudioControlProtocol::Uac1,
+            &[(3, USB_IT, &[UAC1_MUTE_VOLUME, UAC1_VOLUME, UAC1_VOLUME])],
+            &[(2, 3, 0x0301)],
+        )
+    }
+
+    #[test]
+    fn pcm2702_is_attenuated_per_channel_not_through_its_dead_master_volume() {
+        let dac = registered(&[3], 0);
+        let device = device_with_id(0x08bb, 0x2702);
+        discover_and_adopt(&dac, &device, &pcm2702_topology(), 2);
+
+        let fake = dac.dac.lock().unwrap();
+        let to_unit = fake.requests_to(3);
+        assert!(
+            to_unit
+                .iter()
+                .all(|request| request.selector != VOLUME || request.channel != 0),
+            "the master volume is never read or written: {to_unit:?}"
+        );
+        assert_eq!(
+            fake.units[&3].volume_writes,
+            vec![(1, -40 * DB), (2, -40 * DB)],
+            "left and right are lowered"
+        );
+        assert_eq!(fake.units[&3].volume[0], 0, "the master is left alone");
+        drop(fake);
+        assert!(has_hardware_volume());
+        assert!(startup_report().unwrap().attenuated);
+    }
+
+    #[test]
+    fn the_pcm2702_rule_is_exact_another_dac_keeps_its_master_volume() {
+        let dac = registered(&[3], 0);
+        let device = device_with_id(0x08bb, 0x2703);
+        discover_and_adopt(&dac, &device, &pcm2702_topology(), 2);
+        assert_eq!(
+            dac.dac.lock().unwrap().units[&3].volume_writes,
+            vec![(0, -40 * DB)]
+        );
+    }
+
+    #[test]
+    fn tenx_tp6911_per_channel_volume_is_never_used() {
+        // mixer.c:2274-2279: "disable non-functional volume control", channels = 0.
+        let per_channel_only = topology(
+            AudioControlProtocol::Uac1,
+            &[(3, USB_IT, &[0b01, UAC1_VOLUME, UAC1_VOLUME])],
+            &[(2, 3, 0x0301)],
+        );
+        let dac = registered(&[3], 0);
+        let device = device_with_id(0x1130, 0xf211);
+        discover_and_adopt(&dac, &device, &per_channel_only, 2);
+        assert!(!has_hardware_volume(), "no usable volume channel");
+        assert!(
+            dac.dac.lock().unwrap().requests_to(3).is_empty(),
+            "nothing to probe"
+        );
+        assert_eq!(
+            ensure_volume_if_required(true),
+            Err(crate::Error::VolumeUnavailable)
+        );
+        drop(dac);
+
+        // ALSA still builds the master controls of that unit.
+        let dac = registered(&[3], 0);
+        discover_and_adopt(&dac, &device, &pcm2702_topology(), 2);
+        assert_eq!(
+            dac.dac.lock().unwrap().units[&3].volume_writes,
+            vec![(0, -40 * DB)]
+        );
+    }
+
+    fn assert_untouched(dac: &fake_dac::Registered, unit: u8) {
+        let requests = dac.dac.lock().unwrap().requests_to(unit);
+        assert!(
+            requests.is_empty(),
+            "no control transfer may reach unit {unit}: {requests:?}"
+        );
+    }
+
+    #[test]
+    fn scms_usb3318_fu_10_is_never_touched() {
+        // mixer_maps.c:325-331, 659-666: "a firmware lock up when anything
+        // attempts to access FU 10".
+        for (vendor, product) in [(0x27ac, 0x1000), (0x25c4, 0x0003)] {
+            let only_fu_10 = topology(
+                AudioControlProtocol::Uac2,
+                &[(10, USB_IT, &[UAC2_MUTE_VOLUME])],
+                &[(2, 10, 0x0301)],
+            );
+            let dac = registered(&[10], 0);
+            discover_and_adopt(&dac, &device_with_id(vendor, product), &only_fu_10, 2);
+            assert_untouched(&dac, 10);
+            assert!(!has_hardware_volume());
+            drop(dac);
+
+            // A unit behind it is still found, and FU 10 is still not touched.
+            let behind = topology(
+                AudioControlProtocol::Uac2,
+                &[
+                    (10, USB_IT, &[UAC2_MUTE_VOLUME]),
+                    (UNIT, 10, &[UAC2_MUTE_VOLUME]),
+                ],
+                &[(2, UNIT, 0x0301)],
+            );
+            let dac = registered(&[10], 0);
+            discover_and_adopt(&dac, &device_with_id(vendor, product), &behind, 2);
+            assert_untouched(&dac, 10);
+            assert!(has_hardware_volume());
+            assert_eq!(dac.dac.lock().unwrap().volume[0], -40 * DB);
+        }
+    }
+
+    #[test]
+    fn the_scms_rule_is_exact_to_the_device_and_the_unit() {
+        let fu_10 = topology(
+            AudioControlProtocol::Uac2,
+            &[(10, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(2, 10, 0x0301)],
+        );
+        let dac = registered(&[10], 0);
+        discover_and_adopt(&dac, &device_with_id(0x27ac, 0x1001), &fu_10, 2);
+        assert!(has_hardware_volume(), "another product's FU 10 is used");
+        drop(dac);
+        let fu_11 = topology(
+            AudioControlProtocol::Uac2,
+            &[(11, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(2, 11, 0x0301)],
+        );
+        let dac = registered(&[11], 0);
+        discover_and_adopt(&dac, &device_with_id(0x27ac, 0x1000), &fu_11, 2);
+        assert!(has_hardware_volume(), "the KEF's other units are used");
+    }
+
+    #[test]
+    fn dell_alc4020_fus_16_and_19_are_never_touched() {
+        // mixer_maps.c:364-375: "got screwed up when zero volume is passed".
+        let dock = topology(
+            AudioControlProtocol::Uac1,
+            &[
+                (16, USB_IT, &[UAC1_MUTE_VOLUME]),
+                (19, USB_IT, &[UAC1_MUTE_VOLUME]),
+            ],
+            &[(2, 16, 0x0301), (3, 19, 0x0302)],
+        );
+        let dac = registered(&[16, 19], 0);
+        discover_and_adopt(&dac, &device_with_id(0x0bda, 0x4014), &dock, 2);
+        assert_untouched(&dac, 16);
+        assert_untouched(&dac, 19);
+        assert!(!has_hardware_volume());
+    }
+
+    #[test]
+    fn audient_fu_12_is_not_a_master_volume() {
+        // mixer_maps.c:516-540: FU 12 "does not apply volume to all of its
+        // channels"; ALSA renames it so that userspace does not adopt it.
+        for product in [0x0002, 0x0008, 0x000d] {
+            let only_fu_12 = topology(
+                AudioControlProtocol::Uac2,
+                &[(12, USB_IT, &[UAC2_MUTE_VOLUME])],
+                &[(2, 12, 0x0301)],
+            );
+            let dac = registered(&[12], 0);
+            discover_and_adopt(&dac, &device_with_id(0x2708, product), &only_fu_12, 2);
+            assert_untouched(&dac, 12);
+            assert!(!has_hardware_volume(), "product {product:04x}");
+            assert_eq!(dac.dac.lock().unwrap().units[&12].volume, [0; 3]);
+        }
+        // The EVO4 (2708:0006) has no such rule.
+        let dac = registered(&[12], 0);
+        let only_fu_12 = topology(
+            AudioControlProtocol::Uac2,
+            &[(12, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(2, 12, 0x0301)],
+        );
+        discover_and_adopt(&dac, &device_with_id(0x2708, 0x0006), &only_fu_12, 2);
+        assert!(has_hardware_volume());
+    }
+
+    #[test]
+    fn the_rules_apply_under_the_default_policy() {
+        assert_eq!(
+            crate::config::DacConfig::default().quirk_policy,
+            crate::quirk::QuirkPolicy::VerifiedOnly
+        );
+        let dac = registered(&[10], 0);
+        let only_fu_10 = topology(
+            AudioControlProtocol::Uac2,
+            &[(10, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(2, 10, 0x0301)],
+        );
+        discover_and_adopt(&dac, &device_with_id(0x27ac, 0x1000), &only_fu_10, 2);
+        assert_untouched(&dac, 10);
+    }
+}

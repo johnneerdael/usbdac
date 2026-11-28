@@ -4,7 +4,9 @@
 //! project this library was extracted from. A host can add its own entries
 //! through [`DacConfig::quirks`](crate::DacConfig::quirks).
 
+mod mixer_units;
 mod source;
+pub(crate) use mixer_units::{feature_unit_channel_rule, feature_unit_rule};
 pub(crate) use source::resolve as source_quirks;
 pub use source::{AlsaQuirkFlag, QuirkPolicy, SourceQuirkEntry, SOURCE_QUIRKS};
 
