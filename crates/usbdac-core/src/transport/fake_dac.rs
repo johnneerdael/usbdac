@@ -72,6 +72,12 @@ pub(crate) struct FakeRequest {
     pub channel: u8,
 }
 
+impl FakeRequest {
+    pub(crate) fn is_set(&self) -> bool {
+        self.request_type & USB_DIR_IN == 0
+    }
+}
+
 fn default_range() -> RawRange {
     RawRange {
         min: -80 * 256,

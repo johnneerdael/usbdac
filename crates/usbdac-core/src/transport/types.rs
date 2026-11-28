@@ -155,9 +155,10 @@ pub(super) struct ClockApplyOutcome {
     pub(super) message: Option<String>,
 }
 
-/// The Feature Units one playback route drives together: every unit with a
-/// usable volume on a path from the stream's USB Input Terminal to a non-USB
-/// Output Terminal (VOL-2 of the 2026-11-28 grounding review). The start-up
+/// The Feature Units one playback route drives together: one per path from the
+/// stream's USB Input Terminal to a non-USB Output Terminal, the first with a
+/// usable volume walking from the IT (VOL-2 of the 2026-11-28 grounding review
+/// and its controller ruling; units in series behind it are not touched). The start-up
 /// step, the original-level record, hand-back, writes and mute cover all of
 /// them; the route counts as controlled only if all of them were made safe.
 ///

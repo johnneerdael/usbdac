@@ -887,19 +887,19 @@ terminal resolves, from the descriptors, to the same units and channel count;
 otherwise the route is dropped, so with `require_hardware_volume` the stream is
 refused rather than played through a unit that was never lowered.
 
-The route is every Feature Unit with a usable volume on any path from the
-stream's USB Input Terminal to an output that is not a USB streaming terminal,
-as Linux builds a control for each of them (`mixer.c` `parse_audio_unit`). A
-terminal that feeds a headphone and a speaker output through a unit each has a
-route of two units. The first unit the topology walk meets is the primary: its
-range is `range()` and its level is what `get()` reports. Writes drive every
-unit: a unit with the primary's ranges takes the same raw value; a unit with
-other ranges takes the primary's level in dB, rounded down to its own step and
-clamped to its own range, so it is never louder than the level reported. Units
-in series on one path are each driven too, so the output there is quieter than
-the reported level (their dB add up). `set_mute` needs a writable master mute on
-every unit, and `muted` reads true only when every unit is muted. A one-unit
-route behaves exactly as before.
+The route is one Feature Unit per path from the stream's USB Input Terminal to
+an output that is not a USB streaming terminal: the first unit on that path
+with a usable volume, walking from the input. A unit above a fan-out is the unit
+of every path through it; units in series behind the chosen one are not touched
+(no start-up step, no writes, no hand-back). A terminal that feeds a headphone
+and a speaker output through a separate unit each has a route of two units. The
+first unit the topology walk meets is the primary: its range is `range()` and
+its level is what `get()` reports. Writes drive every unit of the route: a unit
+with the primary's ranges takes the same raw value; a unit with other ranges
+takes the primary's level in dB, rounded down to its own step and clamped to its
+own range, so it is never louder than the level reported. `set_mute` needs a
+writable master mute on every unit, and `muted` reads true only when every unit
+is muted. A one-unit route behaves exactly as before.
 
 ```rust
 volume.range() -> Result<VolumeRange>             // { min_db, max_db, res_db }

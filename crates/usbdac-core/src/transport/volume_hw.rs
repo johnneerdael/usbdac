@@ -368,25 +368,16 @@ pub(super) fn build_hardware_volume_control_from_feature_unit(
     feature_unit: &FeatureUnit,
     channels: u16,
 ) -> Result<Option<HardwareVolumeControl>, String> {
-    // The master and channel quirks of parse_audio_feature_unit
-    // (references/linux/sound/usb/mixer.c:2265-2280), exact VID:PID, read from
-    // the opened device. They apply under every quirk policy: they keep the
-    // start-up step off a control that takes the write but does nothing.
-    let controls = match crate::quirk::feature_unit_channel_rule(
-        device.vendor_id,
-        device.product_id,
-    ) {
-        Some(rule) => {
-            log_info!(
-                "[USB] Feature unit {} of {:04x}:{:04x}: {rule:?} (mixer.c parse_audio_feature_unit)",
-                feature_unit.b_unit_id,
-                device.vendor_id,
-                device.product_id
-            );
-            rule.apply(&feature_unit.bma_controls)
-        }
-        None => feature_unit.bma_controls.clone(),
-    };
+    if let Some(rule) = crate::quirk::feature_unit_channel_rule(device.vendor_id, device.product_id)
+    {
+        log_info!(
+            "[USB] Feature unit {} of {:04x}:{:04x}: {rule:?} (mixer.c parse_audio_feature_unit)",
+            feature_unit.b_unit_id,
+            device.vendor_id,
+            device.product_id
+        );
+    }
+    let controls = unit_controls(device, feature_unit);
     let Some(volume_channels) = topology.protocol.volume_channels(&controls, channels) else {
         return Ok(None);
     };
@@ -431,29 +422,34 @@ pub(super) fn build_hardware_volume_control_from_feature_unit(
     }))
 }
 
-/// The Feature Units on a path from the USB streaming Input Terminal
-/// `terminal_link` to an Output Terminal that is not a USB streaming terminal,
-/// in the order the walk meets them, without the units an exact-ID rule keeps
-/// out of the volume (quirk/mixer_units.rs). Descriptors only: no control
-/// transfer is sent. Every unit is listed, usable or not; whether one has a
-/// usable volume is for [`build_hardware_volume_control_from_feature_unit`].
+/// Walks the paths from the USB streaming Input Terminal `terminal_link` to the
+/// Output Terminals that are not USB streaming terminals, and offers each
+/// Feature Unit it meets, in walk order, to `take`, without the units an exact-ID
+/// rule keeps out of the volume (quirk/mixer_units.rs), which the walk passes
+/// through untouched. A unit `take` accepts ends every path through it: units
+/// behind it (in series, or after a fan-out below it) are never offered. A unit
+/// it refuses is passed through, so the next unit on that path is offered.
 ///
-/// ALSA builds a control for every Feature Unit reachable from every Output
-/// Terminal (references/linux/sound/usb/mixer.c:3183-3241 parse_audio_unit,
-/// 2221-2353 parse_audio_feature_unit), so a terminal that fans out to two
-/// outputs has two volumes (the KTMicro map, mixer_maps.c:396-401, names a
-/// "Speaker Playback" and a "Headphone Playback" unit). A Volume Control is
-/// addressed per unit (UAC2 §5.2.5.7.2); nothing ties a stream to one unit.
-pub(super) fn volume_unit_candidates<'a>(
+/// So the route is one unit per path, the first usable one walking from the IT
+/// (controller ruling on VOL-2, 2026-11-28 grounding review). A unit shared by
+/// several paths is the unit of all of them; only parallel branches whose first
+/// unit differs give more than one. ALSA builds a control for every Feature
+/// Unit reachable from every Output Terminal (references/linux/sound/usb/
+/// mixer.c:3183-3241 parse_audio_unit, 2221-2353 parse_audio_feature_unit) and
+/// leaves the choice to userspace; the KTMicro map (mixer_maps.c:396-401) names
+/// a "Speaker Playback" and a "Headphone Playback" unit fed from one input. A
+/// Volume Control is addressed per unit (UAC2 §5.2.5.7.2).
+fn walk_volume_paths<'a, E>(
     device: &UsbDevice,
     topology: &'a AudioControlTopology,
     terminal_link: u8,
-) -> Vec<&'a FeatureUnit> {
+    mut take: impl FnMut(&'a FeatureUnit) -> Result<bool, E>,
+) -> Result<(), E> {
     // An OUT streaming terminal must be a USB input terminal, not capture.
     if !topology.input_terminals.iter().any(|terminal| {
         terminal.b_terminal_id == terminal_link && terminal.w_terminal_type == 0x0101
     }) {
-        return Vec::new();
+        return Ok(());
     }
     let mut ancestors = HashSet::new();
     let mut pending: Vec<u8> = topology
@@ -471,7 +467,6 @@ pub(super) fn volume_unit_candidates<'a>(
     }
     let mut pending = vec![terminal_link];
     let mut visited = HashSet::new();
-    let mut candidates = Vec::new();
 
     while let Some(entity_id) = pending.pop() {
         if !visited.insert(entity_id) {
@@ -497,20 +492,58 @@ pub(super) fn volume_unit_candidates<'a>(
                     device.vendor_id,
                     device.product_id
                 ),
-                None => candidates.push(feature_unit),
+                // The first usable unit on these paths: nothing behind it.
+                None if take(feature_unit)? => continue,
+                None => {}
             }
         }
 
-        // Past a usable unit too: a unit in series behind it, or on another
-        // branch, is part of the route as well.
         for (id, sources) in &topology.sources {
             if sources.contains(&entity_id) && ancestors.contains(id) {
                 pending.push(*id);
             }
         }
     }
+    Ok(())
+}
 
+/// The units [`walk_volume_paths`] would make the route of `terminal_link`,
+/// judged from the descriptors alone: a unit counts as usable when its
+/// bmaControls (after the exact-ID channel rule) give a writable volume for
+/// `channels`. No control transfer is sent. The RANGE read can still find such
+/// a unit unusable (MIN == MAX), and discovery then goes on past it; the list
+/// is a deterministic function of the descriptors and `channels`, which is what
+/// [`VolumeUnitSet`] needs.
+pub(super) fn volume_unit_candidates<'a>(
+    device: &UsbDevice,
+    topology: &'a AudioControlTopology,
+    terminal_link: u8,
+    channels: u16,
+) -> Vec<&'a FeatureUnit> {
+    let mut candidates = Vec::new();
+    let _ = walk_volume_paths(device, topology, terminal_link, |unit| {
+        let usable = topology
+            .protocol
+            .volume_channels(&unit_controls(device, unit), channels)
+            .is_some();
+        if usable {
+            candidates.push(unit);
+        }
+        Ok::<_, std::convert::Infallible>(usable)
+    });
     candidates
+}
+
+/// `unit`'s bmaControls after the exact-ID master and channel quirks of
+/// parse_audio_feature_unit (references/linux/sound/usb/mixer.c:2265-2280),
+/// keyed on the VID:PID read from the opened device. They apply under every
+/// quirk policy: they keep the start-up step off a control that takes the write
+/// but does nothing.
+fn unit_controls(device: &UsbDevice, unit: &FeatureUnit) -> Vec<u32> {
+    match crate::quirk::feature_unit_channel_rule(device.vendor_id, device.product_id) {
+        Some(rule) => rule.apply(&unit.bma_controls),
+        None => unit.bma_controls.clone(),
+    }
 }
 
 /// A volume discovery that failed, with the unit set the stream's terminal
@@ -540,8 +573,10 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
     terminal_link: u8,
     channels: u16,
 ) -> Result<Option<HardwareVolumeRoute>, VolumeDiscoveryError> {
-    let candidates = volume_unit_candidates(device, topology, terminal_link);
-    let mut unit_ids: Vec<u8> = candidates.iter().map(|unit| unit.b_unit_id).collect();
+    let mut unit_ids: Vec<u8> = volume_unit_candidates(device, topology, terminal_link, channels)
+        .iter()
+        .map(|unit| unit.b_unit_id)
+        .collect();
     unit_ids.sort_unstable();
     let unit_set = VolumeUnitSet {
         interface_number: topology.interface_number,
@@ -549,30 +584,33 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
         channels,
     };
     let mut units = Vec::new();
-    for feature_unit in candidates {
+    walk_volume_paths(device, topology, terminal_link, |feature_unit| {
         match build_hardware_volume_control_from_feature_unit(
             device,
             topology,
             feature_unit,
             channels,
         ) {
-            Ok(Some(control)) => units.push(control),
-            Ok(None) => (),
+            Ok(Some(control)) => {
+                units.push(control);
+                Ok(true)
+            }
+            // No usable volume here: the next unit on the path is offered.
+            Ok(None) => Ok(false),
             Err(error)
                 if settings().has(crate::Quirk::IgnoreOptionalControlErrors)
                     && !crate::error::is_device_gone(&error) =>
             {
                 log_warn!("[USB] Optional mixer unit {} unavailable: {}; startup attenuation and mandatory control failures remain strict",
                     feature_unit.b_unit_id,error);
+                Ok(false)
             }
-            Err(message) => {
-                return Err(VolumeDiscoveryError {
-                    message,
-                    unit_set: Some(unit_set),
-                })
-            }
+            Err(message) => Err(VolumeDiscoveryError {
+                message,
+                unit_set: Some(unit_set.clone()),
+            }),
         }
-    }
+    })?;
     Ok(HardwareVolumeRoute::new(units, unit_set))
 }
 

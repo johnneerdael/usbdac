@@ -4092,8 +4092,10 @@ mod volume_unit_set_tests {
         assert_eq!(cached_volume_state().unwrap().muted, None);
     }
 
+    /// Controller ruling on VOL-2: one unit per path, the first usable one
+    /// walking from the IT. A unit in series behind it is not touched at all.
     #[test]
-    fn units_in_series_on_one_path_are_all_attenuated() {
+    fn only_the_first_unit_in_series_is_touched() {
         let series = topology(
             AudioControlProtocol::Uac2,
             &[
@@ -4104,7 +4106,85 @@ mod volume_unit_set_tests {
         );
         let dac = registered(&[SECOND], 0);
         open(&dac, &series);
-        assert_eq!(levels(&dac), (-40 * DB, -40 * DB));
+        write_volume_db(-20.0).unwrap();
+        write_mute(true).unwrap();
+        hand_back_original_volume().unwrap();
+        assert_eq!(levels(&dac), (0, 0));
+        let fake = dac.dac.lock().unwrap();
+        assert!(
+            fake.requests_to(SECOND).is_empty(),
+            "no transfer reaches the unit behind the first: {:?}",
+            fake.requests_to(SECOND)
+        );
+        assert_eq!(
+            fake.volume_writes,
+            vec![(0, -40 * DB), (0, -20 * DB), (0, 0)]
+        );
+    }
+
+    /// IT -> FU 7 -> (FU 5 -> OT headphones, FU 6 -> OT speaker): FU 7 is the
+    /// first unit on both paths, so it is the route, as before the unit set.
+    #[test]
+    fn a_shared_upstream_unit_is_the_only_unit() {
+        const SHARED: u8 = 7;
+        let shared = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (SHARED, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (UNIT, SHARED, &[UAC2_MUTE_VOLUME]),
+                (SECOND, SHARED, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(10, UNIT, 0x0302), (11, SECOND, 0x0301)],
+        );
+        let dac = registered(&[SECOND, SHARED], 0);
+        open(&dac, &shared);
+        let route = crate::transport::api::volume_route_signature().unwrap();
+        assert_eq!(route.units().len(), 1);
+        assert_eq!(route.primary().feature_unit_id, SHARED);
+        let fake = dac.dac.lock().unwrap();
+        assert_eq!(fake.units[&SHARED].volume[0], -40 * DB);
+        assert!(fake.requests_to(UNIT).is_empty() && fake.requests_to(SECOND).is_empty());
+    }
+
+    /// The first unit on a path has no usable volume (no volume bit, or a
+    /// RANGE with MIN == MAX): the next unit on that path is the one used.
+    #[test]
+    fn an_unusable_first_unit_hands_the_path_to_the_next_one() {
+        let behind = |first: &'static [u32]| {
+            topology(
+                AudioControlProtocol::Uac2,
+                &[(SECOND, USB_IT, first), (UNIT, SECOND, &[UAC2_MUTE_VOLUME])],
+                &[(10, UNIT, 0x0302)],
+            )
+        };
+        // Mute only: nothing to probe on FU 6.
+        let dac = registered(&[SECOND], 0);
+        open(&dac, &behind(&[0b0011]));
+        assert_eq!(levels(&dac), (-40 * DB, 0));
+        assert!(dac.dac.lock().unwrap().requests_to(SECOND).is_empty());
+        drop(dac);
+        // A fixed level: FU 6 is probed once (RANGE) and passed over.
+        let dac = registered(&[SECOND], 0);
+        dac.dac
+            .lock()
+            .unwrap()
+            .units
+            .get_mut(&SECOND)
+            .unwrap()
+            .range = RawRange {
+            min: -10 * DB,
+            max: -10 * DB,
+            resolution: 0,
+        };
+        open(&dac, &behind(&[UAC2_MUTE_VOLUME]));
+        assert_eq!(levels(&dac), (-40 * DB, 0));
+        let to_second = dac.dac.lock().unwrap().requests_to(SECOND);
+        assert!(
+            to_second
+                .iter()
+                .all(|request| request.request == 2 && !request.is_set()),
+            "{to_second:?}"
+        );
     }
 
     #[test]
