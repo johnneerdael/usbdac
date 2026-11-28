@@ -178,6 +178,7 @@ pub(crate) mod usbfs;
 pub use usbfs::{badd_descriptor_witness, try_badd_descriptor_witness};
 mod vendor_pcm;
 pub(crate) mod volume_hw;
+mod volume_route;
 
 use clock::*;
 use encode::*;
@@ -194,6 +195,7 @@ use stream_open::*;
 use types::*;
 use usbfs::*;
 use volume_hw::*;
+use volume_route::*;
 
 mod implicit;
 mod implicit_ranges;

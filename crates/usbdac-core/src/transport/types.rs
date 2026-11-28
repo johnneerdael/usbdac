@@ -155,36 +155,6 @@ pub(super) struct ClockApplyOutcome {
     pub(super) message: Option<String>,
 }
 
-/// The Feature Units one playback route drives together: one per path from the
-/// stream's USB Input Terminal to a non-USB Output Terminal, the first with a
-/// usable volume walking from the IT (VOL-2 of the 2026-11-28 grounding review
-/// and its controller ruling; units in series behind it are not touched). The start-up
-/// step, the original-level record, hand-back, writes and mute cover all of
-/// them; the route counts as controlled only if all of them were made safe.
-///
-/// Never empty. The first unit is the primary: its range is the control's range
-/// and its level is the level the volume state reports. The others follow it in
-/// dB (see `HardwareVolumeRoute::targets`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HardwareVolumeRoute {
-    pub(super) units: Vec<HardwareVolumeControl>,
-    /// The candidate units the descriptors put on the route, which `units`
-    /// were built from.
-    pub(super) unit_set: VolumeUnitSet,
-}
-
-/// The Feature Units a stream's terminal resolves to from the descriptors
-/// alone, before any control transfer: the AudioControl interface, the unit
-/// IDs, sorted, and the stream's channel count (a unit without a master volume
-/// is driven per channel, so a wider stream needs more of its channels). Two
-/// streams with the same set play through the same units and channels.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct VolumeUnitSet {
-    pub(super) interface_number: u8,
-    pub(super) unit_ids: Vec<u8>,
-    pub(super) channels: u16,
-}
-
 /// One Feature Unit of a [`HardwareVolumeRoute`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HardwareVolumeControl {
