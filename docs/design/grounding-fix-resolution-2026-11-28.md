@@ -118,12 +118,20 @@ Two failures exist outside this change and were already present: clippy on the l
 | CAP-2 | Medium | An adaptive capture endpoint that is its alternate's only endpoint is offered. A multi-rate adaptive endpoint with no rate control must pass the live rate proof. | `b7c4cc3` | |
 | CAP-3 | Medium | Host-paced UAC1 capture drops only a bad packet's frames, which are counted as lost. Rate tracking ignores that packet. | `2342681` | |
 
+## Pass-2 fixes
+
+Findings of the [second grounding pass](grounding-pass2-2026-11-28.md) fixed on this branch.
+
+| ID | Sev | Resolution | Commit | Deviation or residual |
+|---|---|---|---|---|
+| VOL2-2 | High | Plantronics GameCom 780 `047f:c010` FU 9 is a do-not-touch unit (`mixer_maps.c` 319-322, 578-581), under every policy (ruling 10). No request reaches it and it is never counted as controlled: its headset path has no other unit, so the device has no hardware volume and `requireHardwareVolume` refuses the stream. | VOL2-2 commit | Linux's boot write of the fixed level (`quirks.c` 801-811) is not ported: on Android the kernel sends it at probe (`card.c` 952), and the library never changes it afterwards. On a host without that kernel driver, with `requireHardwareVolume = false`, the headset plays at whatever level its firmware holds. |
+
 ## Behaviour that changes under the default configuration
 
 Release notes should call these out:
 
 1. **88 exact ALSA rows now apply by default:** 58 add control-message or interface delays (TEAC/Esoteric, Denon/Marantz, Luxman and others), and 32 skip the rate read-back (`GET_SAMPLE_RATE`). Those devices now open, capture and duplex rate-unverified instead of being refused.
-2. **Volume:** every playback path gets its own unit. Routes are refused when a unit-free bypass merges into a controlled output, or when a unit-free path reaches a listener output (speaker, headphones, headset, handset, speakerphone or telephone). Dead or harmful units (PCM2702 master, KEF/Arcam FU 10, Dell, Audient FU 12) are never touched. Some devices that had a volume route now report `VOLUME_UNAVAILABLE` by default. That is the safe direction.
+2. **Volume:** every playback path gets its own unit. Routes are refused when a unit-free bypass merges into a controlled output, or when a unit-free path reaches a listener output (speaker, headphones, headset, handset, speakerphone or telephone). Dead or harmful units (PCM2702 master, KEF/Arcam FU 10, Dell, Audient FU 12, and after pass 2 the Plantronics GameCom 780 FU 9) are never touched. Some devices that had a volume route now report `VOLUME_UNAVAILABLE` by default. That is the safe direction.
 3. **Clock:** fixed-rate UAC2 DACs now open. A clock that reports invalid after programming is refused.
 4. **Feedback:** full-speed UAC1 asynchronous DACs now start. Streams no longer die after 1 s on feedback that is slightly over capacity.
 5. **Formats:** M-Audio big-endian alternates play correctly. Format-0 alternates play as PCM.

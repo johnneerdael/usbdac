@@ -3944,6 +3944,101 @@ mod volume_unit_rule_tests {
         assert!(has_hardware_volume());
     }
 
+    /// The Plantronics GameCom 780 (CM6302): UAC1, FU 9 ("speaker out",
+    /// mixer_maps.c:321) with master mute and volume, the only unit on the
+    /// headset's playback path.
+    fn gamecom780_topology(terminal_type: u16) -> AudioControlTopology {
+        topology(
+            AudioControlProtocol::Uac1,
+            &[(9, USB_IT, &[UAC1_MUTE_VOLUME, UAC1_VOLUME, UAC1_VOLUME])],
+            &[(2, 9, terminal_type)],
+        )
+    }
+
+    #[test]
+    fn gamecom780_fu_9_is_never_touched() {
+        // VOL2-2. mixer_maps.c:319-322 (gamecom780_map, applied at 578-581):
+        // "Plantronics Gamecom 780 has a broken volume control, better to
+        // disable it", { 9, NULL }; quirks.c:802-811: "other values are either
+        // too loud or silent due to firmware bug". No request may reach FU 9:
+        // not the RANGE read, not the original record, not the start-up step.
+        for terminal_type in [0x0301, 0x0402] {
+            let dac = registered(&[9], 0);
+            let device = device_with_id(0x047f, 0xc010);
+            discover_and_adopt(&dac, &device, &gamecom780_topology(terminal_type), 2);
+            assert_untouched(&dac, 9);
+            assert!(
+                !has_hardware_volume(),
+                "FU 9 is not counted as a controlled unit"
+            );
+            assert!(startup_report().is_none(), "no start-up step was run");
+            assert_eq!(
+                ensure_volume_if_required(true),
+                Err(crate::Error::VolumeUnavailable),
+                "the headset is refused when a hardware volume is required"
+            );
+            assert_eq!(ensure_volume_if_required(false), Ok(()));
+            // No control reaches FU 9 afterwards either.
+            assert!(write_volume_fraction(0.5).is_err());
+            assert!(write_volume_db(-20.0).is_err());
+            assert!(step_volume(1, 1).is_err());
+            assert!(write_mute(true).is_err());
+            assert_eq!(hand_back_original_volume(), Ok(false));
+            assert_untouched(&dac, 9);
+            assert_eq!(dac.dac.lock().unwrap().units[&9].volume, [0; 3]);
+        }
+    }
+
+    #[test]
+    fn gamecom780_rule_applies_under_every_policy_and_is_exact() {
+        // A safety rule (ruling 10): SourceBacked does not lift it.
+        let dac = registered(&[9], 0);
+        let device = device_with_id(0x047f, 0xc010);
+        dac.configure(crate::config::DacConfig {
+            quirk_policy: crate::quirk::QuirkPolicy::SourceBacked,
+            ..crate::config::DacConfig::default()
+        });
+        {
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            let discovered = discover_hardware_volume_control_for_terminal(
+                &device,
+                &gamecom780_topology(0x0301),
+                USB_IT,
+                2,
+            )
+            .expect("discovery");
+            adopt_volume_control(&device, discovered);
+        }
+        assert_untouched(&dac, 9);
+        assert!(!has_hardware_volume());
+        drop(dac);
+
+        // Another Plantronics product's FU 9 is used.
+        let dac = registered(&[9], 0);
+        discover_and_adopt(
+            &dac,
+            &device_with_id(0x047f, 0xc011),
+            &gamecom780_topology(0x0301),
+            2,
+        );
+        assert!(has_hardware_volume());
+        drop(dac);
+
+        // A unit behind FU 9 on the same path is still found.
+        let behind = topology(
+            AudioControlProtocol::Uac1,
+            &[
+                (9, USB_IT, &[UAC1_MUTE_VOLUME]),
+                (UNIT, 9, &[UAC1_MUTE_VOLUME]),
+            ],
+            &[(2, UNIT, 0x0301)],
+        );
+        let dac = registered(&[9], 0);
+        discover_and_adopt(&dac, &device_with_id(0x047f, 0xc010), &behind, 2);
+        assert_untouched(&dac, 9);
+        assert!(has_hardware_volume());
+    }
+
     #[test]
     fn the_rules_apply_under_the_default_policy() {
         assert_eq!(

@@ -57,6 +57,18 @@ use FeatureUnitRule::{DoNotTouch, NotMasterVolume};
 /// unit. Rename-only rows that do not bear on volume adoption, dB-map rows
 /// (VOL-6) and capture-only units are not here.
 pub(crate) const FEATURE_UNIT_RULES: &[FeatureUnitRuleEntry] = &[
+    // mixer_maps.c:319-322 (gamecom780_map, used at 578-581): "Plantronics
+    // Gamecom 780 has a broken volume control, better to disable it",
+    // { 9, NULL } /* FU, speaker out */. quirks.c:801-811
+    // (snd_usb_gamecon780_boot_quirk) says why: "set the initial volume and
+    // don't change; other values are either too loud or silent due to
+    // firmware bug (bko#65251)". A start-up cut or slider write to FU 9 could
+    // be one of the loud values while the read-back still matches (VOL2-2 of
+    // the second grounding pass). The boot write itself is not ported: the
+    // Linux kernel already sends it at probe (card.c:952,
+    // snd_usb_apply_boot_quirk) before an Android app can claim the device;
+    // see docs/sdk/source-backed-quirks.md.
+    entry(0x047f, 0xc010, 9, DoNotTouch, 321),
     // mixer_maps.c:325-331 (scms_usb3318_map): "some (all?) SCMS USB3318
     // devices are affected by a firmware lock up when anything attempts to
     // access FU 10 (control)". KEF X300A (658-662) and Arcam rPAC (663-667).
@@ -436,6 +448,10 @@ mod tests {
         assert_eq!(feature_unit_rule(0x0bda, 0x4014, 16), Some(DoNotTouch));
         assert_eq!(feature_unit_rule(0x0bda, 0x4014, 19), Some(DoNotTouch));
         assert_eq!(feature_unit_rule(0x0bda, 0x4015, 16), None);
+        // VOL2-2: Plantronics GameCom 780, mixer_maps.c:319-322, 578-581.
+        assert_eq!(feature_unit_rule(0x047f, 0xc010, 9), Some(DoNotTouch));
+        assert_eq!(feature_unit_rule(0x047f, 0xc010, 10), None);
+        assert_eq!(feature_unit_rule(0x047f, 0xc011, 9), None);
         for product in [0x0002, 0x0008, 0x000d] {
             assert_eq!(
                 feature_unit_rule(0x2708, product, 12),
