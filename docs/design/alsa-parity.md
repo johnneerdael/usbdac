@@ -1180,7 +1180,10 @@ correct the documented deviation in high-speed four-byte reports before
 the normal plausibility and packet-ceiling checks. For Playback Designs
 VID `23ba`, disregard the first four explicit isochronous feedback
 packet opportunities. A discarded report cannot establish or extend
-feedback lock. [ALSA start rules](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/quirks.c#L1930-L1956), [ALSA report correction](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/endpoint.c#L1825-L1864)
+feedback lock. On the Mayflower ARC AMP `0493:4170` (exact identity),
+replace any report more than 1/128 from nominal with the nominal rate,
+as upstream's `snap_fb_quirk` does; this rule is active, the TEAC, T+A
+and Playback Designs rules remain deferred. [ALSA snap rule](../../references/linux/sound/usb/quirks.c) (`snd_usb_endpoint_start_quirk`, pinned snapshot lines 2209-2217; applied in `endpoint.c` 1914-1928) [ALSA start rules](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/quirks.c#L1930-L1956), [ALSA report correction](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/endpoint.c#L1825-L1864)
 
 The Rust workspace, Android arm64 NDK check, Kotlin unit tests,
 sample build and SDK snippet check passed. The local AAR contains the

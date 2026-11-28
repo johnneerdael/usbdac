@@ -746,24 +746,65 @@ impl InterruptTransferSlot {
     }
 }
 
-/// Private deferred compatibility state; release construction is neutral.
+/// Private device feedback compatibility state. Release construction is
+/// neutral except for the exact device rules in `for_device`.
 #[derive(Default, Debug)]
 pub(super) struct FeedbackCompatibility {
     tenor_nominal_q16: Option<u32>,
     startup_packets_remaining: u8,
+    /// ALSA `snap_fb_quirk`: replace a report beyond +/-1/128 of nominal with
+    /// nominal (references/linux/sound/usb/endpoint.c:1914-1928).
+    snap_to_nominal: bool,
+    snapped_reports: u64,
 }
+
+/// Mayflower ARC AMP DAC (MAG Technology USB front-end):
+/// references/linux/sound/usb/quirks.c:2209-2217 (snd_usb_endpoint_start_quirk)
+/// sets `snap_fb_quirk` on its sync endpoint, exact USB_ID(0x0493, 0x4170).
+const MAYFLOWER_ARC_AMP: (u16, u16) = (0x0493, 0x4170);
 
 impl FeedbackCompatibility {
     pub(super) fn for_device(
-        _vendor: u16,
-        _product: u16,
+        vendor: u16,
+        product: u16,
         _speed: Speed,
         _endpoint: FeedbackEndpoint,
         _sample_rate: u32,
     ) -> Self {
         // Shared-parity release keeps universal feedback/timebase handling.
         // Tenor correction and Playback Designs startup skipping are deferred.
-        Self::default()
+        Self {
+            // "the feedback can get stuck at nominal+1 sample per frame,
+            // causing pops every 1-2 sec until stream restart" (quirks.c:2210).
+            snap_to_nominal: (vendor, product) == MAYFLOWER_ARC_AMP,
+            ..Self::default()
+        }
+    }
+
+    /// endpoint.c:1914-1928: with `snap_fb_quirk`, feedback outside
+    /// nominal +/- nominal/128 "deviates from nominal far beyond what real
+    /// clock differences can explain" and is replaced by nominal.
+    fn snap(&mut self, (frames, rate): (f64, f64), nominal: f64, service_us: u32) -> (f64, f64) {
+        if !self.snap_to_nominal || (frames - nominal).abs() <= nominal / 128.0 {
+            return (frames, rate);
+        }
+        self.snapped_nominal(frames, nominal, service_us)
+    }
+
+    fn snapped_nominal(&mut self, frames: f64, nominal: f64, service_us: u32) -> (f64, f64) {
+        self.snapped_reports = self.snapped_reports.saturating_add(1);
+        if self.snapped_reports == 1 || self.snapped_reports % 1024 == 0 {
+            log_warn!(
+                "[USB] Ignoring implausible explicit feedback {:.4} frames (nominal {:.4}); using nominal ({} reports)",
+                frames,
+                nominal,
+                self.snapped_reports
+            );
+        }
+        (
+            nominal,
+            nominal * 1_000_000.0 / f64::from(service_us.max(1)),
+        )
     }
 
     fn skip_packet(&mut self) -> bool {
@@ -1683,7 +1724,23 @@ fn inspect_feedback_packets_with_compatibility(
                         Outcome::TimebaseCandidate
                     } else if let Some(shifted) = padded {
                         counters.feedback_shift = Some(PADDED_Q10_14_SHIFT);
-                        decoded = Some(shifted);
+                        decoded = Some(compatibility.snap(
+                            shifted,
+                            scheduler.nominal_frames_per_packet(),
+                            service_us,
+                        ));
+                        newest = decoded;
+                        counters.record_valid_bytes(bytes);
+                        Outcome::Valid
+                    } else if compatibility.snap_to_nominal {
+                        // ALSA shifts the value into -25%..+50% and then snaps
+                        // it (endpoint.c:1894-1928): a report out of our window
+                        // is beyond 1/128, so it becomes nominal and accepted.
+                        decoded = Some(compatibility.snapped_nominal(
+                            frames,
+                            scheduler.nominal_frames_per_packet(),
+                            service_us,
+                        ));
                         newest = decoded;
                         counters.record_valid_bytes(bytes);
                         Outcome::Valid
@@ -1703,6 +1760,24 @@ fn inspect_feedback_packets_with_compatibility(
                         Outcome::RateOutOfRange
                     }
                 }
+                Some(report)
+                    if compatibility.snap_to_nominal && report.0.ceil() > max_frames as f64 =>
+                {
+                    // endpoint.c:1914-1930: the snapped nominal rate fits
+                    // (admission requires ceil(nominal) frames).
+                    decoded = Some(compatibility.snap(
+                        report,
+                        scheduler.nominal_frames_per_packet(),
+                        service_us,
+                    ));
+                    newest = decoded.filter(|(frames, _)| frames.ceil() <= max_frames as f64);
+                    if newest.is_some() {
+                        counters.record_valid_bytes(bytes);
+                        Outcome::Valid
+                    } else {
+                        Outcome::PacketCapacityExceeded
+                    }
+                }
                 Some((frames, _)) if frames.ceil() > max_frames as f64 => {
                     if shift_eligible {
                         counters.feedback_shift = None;
@@ -1713,10 +1788,15 @@ fn inspect_feedback_packets_with_compatibility(
                     counters.alive_report = true;
                     Outcome::PacketCapacityExceeded
                 }
-                Some(_) => {
+                Some(report) => {
                     if shift_eligible && locked_shift.is_none() {
                         counters.feedback_shift = Some(0);
                     }
+                    decoded = Some(compatibility.snap(
+                        report,
+                        scheduler.nominal_frames_per_packet(),
+                        service_us,
+                    ));
                     newest = decoded;
                     counters.record_valid_bytes(bytes);
                     Outcome::Valid
@@ -2998,6 +3078,48 @@ mod explicit_feedback_tests {
         )
     }
 
+    /// ISO-7: references/linux/sound/usb/quirks.c:2209-2217 sets snap_fb_quirk
+    /// on the Mayflower ARC AMP (0493:4170) sync endpoint, and
+    /// endpoint.c:1914-1928 replaces any report beyond +/-1/128 of nominal
+    /// with nominal. Its firmware can stick at nominal+1 sample per frame.
+    #[test]
+    fn mayflower_arc_amp_snaps_implausible_feedback_to_nominal() {
+        let mayflower = || {
+            FeedbackCompatibility::for_device(0x0493, 0x4170, Speed::High, feedback_pipe(), 48_000)
+        };
+        // HS 48 kHz: 6 frames per microframe; nominal+1 per 1 ms frame is
+        // 6.125, inside the 7/8..3/2 window but beyond 1/128.
+        for (report, max_frames, expected) in [
+            (q16(6.125), 7, (6.0, 48_000.0)),
+            // Within 1/128 (0.78 %) of nominal: kept as reported.
+            (q16(6.03), 7, (6.03, 48_240.0)),
+            // Out of the window: snapped to nominal and applied, as in ALSA.
+            (q16(12.0), 16, (6.0, 48_000.0)),
+            // Over capacity: the nominal rate it is snapped to fits.
+            (q16(6.1), 6, (6.0, 48_000.0)),
+        ] {
+            let (frames, rate) =
+                compatible_report(&report, 125, max_frames, false, &mut mayflower())
+                    .unwrap_or_else(|| panic!("{report:02x?}"));
+            assert!((frames - expected.0).abs() < 1e-4, "{frames}");
+            assert!((rate - expected.1).abs() < 1.0, "{rate}");
+        }
+        // Exact identity only: a sibling product keeps the shared rules.
+        for (vendor, product) in [(0x0493, 0x4171), (0x0494, 0x4170)] {
+            let mut other = FeedbackCompatibility::for_device(
+                vendor,
+                product,
+                Speed::High,
+                feedback_pipe(),
+                48_000,
+            );
+            assert_eq!(
+                compatible_report(&q16(6.125), 125, 7, false, &mut other),
+                Some((6.125, 49_000.0))
+            );
+        }
+    }
+
     #[test]
     fn shared_release_keeps_device_specific_feedback_profiles_inactive() {
         for (vendor, product) in [(0x0644, 0x8038), (0x1852, 0x5034), (0x23ba, 1)] {
@@ -3029,6 +3151,7 @@ mod explicit_feedback_tests {
         let mut compatibility = FeedbackCompatibility {
             tenor_nominal_q16: Some(0x60000),
             startup_packets_remaining: 0,
+            ..Default::default()
         };
         for raw in [0, 1, 0xf0060000, 0x80000] {
             assert!(
@@ -3058,6 +3181,7 @@ mod explicit_feedback_tests {
         let mut tenor = FeedbackCompatibility {
             tenor_nominal_q16: Some(0x60000),
             startup_packets_remaining: 0,
+            ..Default::default()
         };
         let mut counters = FeedbackCounters {
             infer_service_interval: true,
@@ -3083,6 +3207,7 @@ mod explicit_feedback_tests {
         let mut playback = FeedbackCompatibility {
             tenor_nominal_q16: None,
             startup_packets_remaining: 4,
+            ..Default::default()
         };
         let mut counters = FeedbackCounters {
             infer_service_interval: true,
@@ -3138,6 +3263,7 @@ mod explicit_feedback_tests {
         let mut compatibility = FeedbackCompatibility {
             tenor_nominal_q16: None,
             startup_packets_remaining: 4,
+            ..Default::default()
         };
         let mut counters = FeedbackCounters::default();
         let prior_lock = Instant::now();
@@ -3209,6 +3335,7 @@ mod explicit_feedback_tests {
         let fresh = FeedbackCompatibility {
             tenor_nominal_q16: None,
             startup_packets_remaining: 4,
+            ..Default::default()
         };
         assert_eq!(fresh.startup_packets_remaining, 4);
     }
@@ -3218,6 +3345,7 @@ mod explicit_feedback_tests {
         let mut compatibility = FeedbackCompatibility {
             tenor_nominal_q16: None,
             startup_packets_remaining: 4,
+            ..Default::default()
         };
         let mut counters = FeedbackCounters::default();
         assert!(select_feedback_report_with_compatibility(
@@ -3565,6 +3693,7 @@ mod explicit_feedback_tests {
         let compatibility = FeedbackCompatibility {
             tenor_nominal_q16: None,
             startup_packets_remaining: 4,
+            ..Default::default()
         };
         let mut transfers =
             FeedbackTransfers::new(endpoint, Speed::High, 4, compatibility).unwrap();
