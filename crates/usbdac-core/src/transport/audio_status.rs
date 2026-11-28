@@ -1,6 +1,6 @@
 //! In-stream audio status notifications, scoped to the owning AC endpoint.
 
-use super::alternate_controls::advertised_controls;
+use super::alternate_controls::advisory_controls;
 use super::iso::InterruptTransferSlot;
 use super::uac1_status::{StreamWatch, Uac1Status};
 use super::usbfs::{source_control, ClaimedHandle, UsbfsControlTransfer};
@@ -595,8 +595,15 @@ impl AudioStatus {
                             "Invalid audio status streaming target".into(),
                         ));
                     }
-                    let controls = advertised_controls(target.protocol, descriptor.extra())
-                        .map_err(Error::Control)?;
+                    // A reserved bmControls pair is ignored, not fatal: the
+                    // control is optional and Linux never reads it
+                    // (`alternate_controls::live_availability`).
+                    let controls = advisory_controls(
+                        target.protocol,
+                        descriptor.extra(),
+                        interface,
+                        alternate,
+                    );
                     for &(_, _, address) in target
                         .data_endpoints
                         .iter()

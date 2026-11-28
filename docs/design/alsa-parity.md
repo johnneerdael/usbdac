@@ -148,26 +148,43 @@ Capture and implicit feedback can share one IN endpoint only when they use the s
 ### Live AudioStreaming alternate admission
 
 After clock setup, read the standard Valid Alternate Settings control
-when the selected UAC2 or full ADC3 AudioStreaming descriptor advertises
-it. Check the bitmap against that USB interface and require the selected
-alternate to be valid before sending SET_INTERFACE. If the interface
-also advertises Active Alternate Setting, read it back before starting
-transfers. Alternate zero remains available for cleanup after control
-failure. Negotiation still selects from static candidates. Reselecting an
-alternate after a live rejection would require renegotiating the exposed
-format and endpoint geometry. [USB-IF UAC2 §5.2.6.1](https://www.usb.org/sites/default/files/Audio2_with_Errata_and_ECN_through_Sep_14_2026.pdf), [USB-IF ADC3 §5.2.2.1 via IEC](https://www.iteh.eu/catalog/standards/clc/777313ac-7790-430c-8e99-17c611c46dd2/en-iec-62680-1-5-2019)
+when the selected UAC2 or full ADC3 AudioStreaming descriptor (or a
+sibling alternate of the same interface) advertises it. Check the bitmap
+against that USB interface. A well-formed reply that clears the selected
+alternate refuses it before SET_INTERFACE, and the recovery paths below
+then try another alternate. Alternate zero remains available for cleanup.
+Negotiation still selects from static candidates. [USB-IF UAC2 §5.2.6.1](https://www.usb.org/sites/default/files/Audio2_with_Errata_and_ECN_through_Sep_14_2026.pdf), [USB-IF ADC3 §5.2.2.1 via IEC](https://www.iteh.eu/catalog/standards/clc/777313ac-7790-430c-8e99-17c611c46dd2/en-iec-62680-1-5-2019)
+
+The control is a hint, not a gate (grounding finding LIFE-3/DESC-4).
+Linux reads it only for devices with `QUIRK_FLAG_VALIDATE_RATES` and
+warns that the request "may lead to unexpected USB bus behavior"
+([`format.c` 556-561](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/format.c#L556-L561));
+even then a failed read means "not valid", never a fatal error
+(`check_valid_altsetting_v2v3`, `format.c` 524-538). So a reserved
+bmControls pair (UAC2 §4.9.2: 0b10 and 0b11 are not allowed), Active
+advertised without Valid, a stall, or a short, padded or inconsistent
+bitmap (wrong bSize, D0 clear, an undeclared alternate set) is logged as
+`Valid Alternate Settings unavailable (...)` or `AS_GENERAL bmControls
+ignored (...)`, and the alternate the descriptors chose is selected. A
+gone device is still an error. The request is sent only where its answer
+decides something: before each SET_INTERFACE to a non-zero AudioStreaming
+alternate, and in the live-alternate recovery paths below
+(`alternate_controls::live_availability`).
+
+The Active Alternate Setting control is no longer read after
+SET_INTERFACE. The readback decided nothing that SET_INTERFACE had not,
+Linux never sends it (`endpoint_set_interface`, `endpoint.c` 920-955),
+and a stall or a wrong byte failed the open. The AudioControl status
+monitor still reads it when the device itself sends an interrupt for the
+active alternate (see "AudioControl notifications during a stream"); a
+reserved pair there is read as no control instead of failing the stream
+start.
 
 For hardware acceptance, capture the Valid Alternate Settings read after
-clock selection and the Active Alternate Setting read after activation
-on a device that advertises both. Exercise an unavailable alternate and
-a failed readback, then verify that the stream submits no transfers and
-cleanup returns the interface to alternate zero.
-
-Rust workspace tests, the Android arm64 target, Kotlin unit tests, and
-the four-ABI AAR and sample builds passed. Both packages contain the
-same native library per ABI. The AAR SHA-256 is
-`c81fef47bdda8dc448169f755d82ed50ac10d6a5456308d2f34c51dd53272453`.
-Physical alternate-control validation remains pending.
+clock selection on a device that advertises it. Exercise an unavailable
+alternate, a stalled request and a malformed reply: the first must refuse
+before any transfer with the interface back at alternate zero, the other
+two must play. Physical alternate-control validation remains pending.
 
 ### SET_INTERFACE retry on a protocol error
 
@@ -191,8 +208,9 @@ Read Valid Alternate Settings once the requested clock is configured.
 The reply applies to the streaming interface and can govern sibling
 alternates that omit the control from their own descriptor. A valid
 bitmap can exclude an otherwise compatible setting. That result
-allows another candidate. A failed request or malformed reply stops
-the attempt. [USB-IF ADC3 §5.2.2.1.2 via IEC](https://webstore.iec.ch/en/publication/63921),
+allows another candidate. A failed request or malformed reply is no
+information: the current candidate is kept (see "Live AudioStreaming
+alternate admission"). [USB-IF ADC3 §5.2.2.1.2 via IEC](https://webstore.iec.ch/en/publication/63921),
 [USB-IF UAC2 §5.2.6.1.2](https://www.usb.org/sites/default/files/Audio2_with_Errata_and_ECN_through_Sep_14_2026.pdf)
 
 For playback, consider sibling OUT settings and eligible alternates
@@ -206,7 +224,7 @@ transaction before moving to its next matching candidate.
 For hardware acceptance, configure a rate whose live bitmap excludes
 the preferred alternate. Verify the selected replacement, repeat for
 an implicit feedback IN alternate, and confirm that a failed bitmap
-read aborts with clock and alternate ownership restored.
+read keeps the descriptor-selected candidate.
 
 Rust workspace tests, the Android arm64 target check, Kotlin unit
 tests, and the four-ABI AAR and sample builds passed. Both Android
@@ -246,7 +264,8 @@ their live availability controls. A valid bitmap with a clear bit
 permits another compatible alternate on the same terminal and resolved
 clock. Keep the pacing family and, for implicit feedback, the same
 physical IN pipe. Rank only the descriptor-supported pairs that can
-carry the exact rate. Control errors and malformed replies abort the
+carry the exact rate. A stalled request or malformed reply is no
+information and keeps the preferred alternate; a gone device aborts the
 check. [USB-IF UAC2 §5.2.6.1.2](https://www.usb.org/sites/default/files/Audio2_with_Errata_and_ECN_through_Sep_14_2026.pdf)
 
 Format negotiation returns the replacement's actual endpoint and

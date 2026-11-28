@@ -1,8 +1,5 @@
 use super::*;
-use alternate_controls::{
-    AlternateControls, AS_ACTIVE_ALT_SETTING_CONTROL, AS_VALID_ALT_SETTINGS_CONTROL,
-    MAX_VALID_ALTERNATES_REPLY_LEN,
-};
+use alternate_controls::{AlternateAdvertisement, AlternateBus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum DeviceKey {
@@ -605,18 +602,32 @@ impl ClaimedHandle {
         }
     }
 
-    /// Return false only for a validated clear availability bit, before SET.
-    /// Control errors and failures after attempting SET remain hard errors.
+    /// Return false only for a well-formed Valid Alternate Settings reply that
+    /// clears the alternate, before SET. A stalled or malformed reply, or a
+    /// reserved bmControls pair, is only logged
+    /// (`alternate_controls::live_availability`); a gone device and a failed
+    /// SET_INTERFACE remain errors.
     pub(super) fn try_set_alternate_setting(
         &self,
         interface_number: u8,
         alternate_setting: u8,
     ) -> Result<bool, String> {
-        let (controls, available) =
-            self.inspect_alternate_availability(interface_number, alternate_setting)?;
-        if !available {
-            return Ok(false);
-        }
+        let advertisement = self.alternate_advertisement(interface_number, alternate_setting)?;
+        alternate_controls::select_alternate(
+            &mut ClaimedAlternateBus(self),
+            interface_number,
+            alternate_setting,
+            advertisement.as_ref(),
+        )
+    }
+
+    /// SET_INTERFACE through the owning source, then the bookkeeping the
+    /// hand-back reset relies on and the interface delay.
+    fn send_set_interface(
+        &self,
+        interface_number: u8,
+        alternate_setting: u8,
+    ) -> Result<(), String> {
         let request = UsbfsSetInterface {
             interface: interface_number.into(),
             altsetting: alternate_setting.into(),
@@ -653,6 +664,8 @@ impl ClaimedHandle {
             )
             .map_err(|error| error.to_string())?;
         }
+        // Record the successful SET_INTERFACE before any later check: callers'
+        // rollback paths must reset this interface if one fails.
         let mut active = self.active_interfaces.lock();
         active.retain(|number| *number != interface_number);
         if alternate_setting != 0 {
@@ -660,18 +673,7 @@ impl ClaimedHandle {
         }
         drop(active);
         itf_interface_delay(&self.handle.device(), interface_number);
-        // Record the successful SET_INTERFACE before verification: callers'
-        // existing rollback paths must reset this interface if readback fails.
-        if controls.active {
-            let mut response = [0u8; 1];
-            let length = self.read_alternate_control(
-                interface_number,
-                AS_ACTIVE_ALT_SETTING_CONTROL,
-                &mut response,
-            )?;
-            alternate_controls::validate_active_alt(&response[..length], alternate_setting)?;
-        }
-        Ok(true)
+        Ok(())
     }
 
     /// Inspect live availability without selecting an alternate setting.
@@ -680,19 +682,26 @@ impl ClaimedHandle {
         interface: u8,
         alternate: u8,
     ) -> Result<bool, String> {
-        self.inspect_alternate_availability(interface, alternate)
-            .map(|(_, available)| available)
+        let advertisement = self.alternate_advertisement(interface, alternate)?;
+        alternate_controls::live_availability(
+            &mut ClaimedAlternateBus(self),
+            interface,
+            alternate,
+            advertisement.as_ref(),
+        )
     }
 
-    fn inspect_alternate_availability(
+    /// The descriptors' standard-control advertisement for a non-zero
+    /// AudioStreaming alternate; `None` for alternate 0 (always permitted,
+    /// for recovery even after a control failure) and other interfaces.
+    fn alternate_advertisement(
         &self,
         interface_number: u8,
         alternate_setting: u8,
-    ) -> Result<(AlternateControls, bool), String> {
+    ) -> Result<Option<AlternateAdvertisement>, String> {
         self.ensure_interface_claimed(interface_number)?;
         if alternate_setting == 0 {
-            // Always permit alt zero for recovery, even after a control failure.
-            return Ok((AlternateControls::default(), true));
+            return Ok(None);
         }
         let config = self
             .handle
@@ -712,50 +721,35 @@ impl ClaimedHandle {
                 )
             })?;
         if descriptor.class_code() != 1 || descriptor.sub_class_code() != 2 {
-            return Ok((AlternateControls::default(), true));
+            return Ok(None);
         }
-
-        let controls = alternate_controls::advertised_controls(
-            descriptor.protocol_code(),
-            descriptor.extra(),
-        )?;
         // Valid Alternate Settings describes the whole AS interface. A sibling
         // can advertise it even when this alternate omits its own control field.
-        // Keep Active Alternate Setting readback scoped to the selected alternate.
-        let valid_control = controls.valid
-            || interface.descriptors().any(|sibling| {
-                sibling.setting_number() != 0
-                    && sibling.setting_number() != alternate_setting
-                    && sibling.class_code() == 1
-                    && sibling.sub_class_code() == 2
-                    && sibling.protocol_code() == descriptor.protocol_code()
-                    && matches!(
-                        alternate_controls::advertised_controls(
-                            sibling.protocol_code(),
-                            sibling.extra(),
-                        ),
-                        Ok(sibling_controls) if sibling_controls.valid
-                    )
-            });
-        if valid_control {
-            let declared: Vec<u8> = interface
+        let sibling_valid = interface.descriptors().any(|sibling| {
+            sibling.setting_number() != 0
+                && sibling.setting_number() != alternate_setting
+                && sibling.class_code() == 1
+                && sibling.sub_class_code() == 2
+                && sibling.protocol_code() == descriptor.protocol_code()
+                && matches!(
+                    alternate_controls::advertised_controls(
+                        sibling.protocol_code(),
+                        sibling.extra(),
+                    ),
+                    Ok(sibling_controls) if sibling_controls.valid
+                )
+        });
+        Ok(Some(AlternateAdvertisement {
+            own: alternate_controls::advertised_controls(
+                descriptor.protocol_code(),
+                descriptor.extra(),
+            ),
+            sibling_valid,
+            declared: interface
                 .descriptors()
                 .map(|descriptor| descriptor.setting_number())
-                .collect();
-            let mut response = [0; MAX_VALID_ALTERNATES_REPLY_LEN];
-            let length = self.read_alternate_control(
-                interface_number,
-                AS_VALID_ALT_SETTINGS_CONTROL,
-                &mut response,
-            )?;
-            let available = alternate_controls::valid_alternate_is_available(
-                &response[..length],
-                &declared,
-                alternate_setting,
-            )?;
-            return Ok((controls, available));
-        }
-        Ok((controls, true))
+                .collect(),
+        }))
     }
 
     fn read_alternate_control(
@@ -784,6 +778,24 @@ impl ClaimedHandle {
             return Err("Alternate control response exceeds requested length".into());
         }
         Ok(length)
+    }
+}
+
+/// The alternate-setting checks' requests on a claimed handle.
+struct ClaimedAlternateBus<'a>(&'a ClaimedHandle);
+
+impl AlternateBus for ClaimedAlternateBus<'_> {
+    fn get_alternate_control(
+        &mut self,
+        interface: u8,
+        value: u16,
+        response: &mut [u8],
+    ) -> Result<usize, String> {
+        self.0.read_alternate_control(interface, value, response)
+    }
+
+    fn set_interface(&mut self, interface: u8, alternate: u8) -> Result<(), String> {
+        self.0.send_set_interface(interface, alternate)
     }
 }
 
