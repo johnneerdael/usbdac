@@ -5,7 +5,6 @@
 //! [`walk_volume_paths`].
 
 use super::*;
-use crate::volume_control::SameRoute;
 
 /// The Feature Units one playback route drives together: one per path from the
 /// stream's USB Input Terminal to a non-USB Output Terminal, the first with a
@@ -815,11 +814,5 @@ impl HardwareVolumeRoute {
                 }
             })
             .collect()
-    }
-}
-
-impl SameRoute for HardwareVolumeRoute {
-    fn same_route(&self, other: &Self) -> bool {
-        HardwareVolumeRoute::same_route(self, other)
     }
 }

@@ -369,9 +369,17 @@ pub(crate) fn step_target_raw(
     target
 }
 
-/// Whether two controls drive the same Feature Unit the same way.
-pub(crate) trait SameRoute {
-    fn same_route(&self, other: &Self) -> bool;
+/// How hand-back originals are keyed: per (Feature Unit, channel). The unit
+/// identity leaves out the channel set, ranges and curve, which a later
+/// adoption of the same unit may change; the level a channel had before this
+/// library first wrote to it does not.
+pub(crate) trait OriginalKey: Clone {
+    /// Whether `other` is the same Feature Unit (interface and unit ID).
+    fn same_unit(&self, other: &Self) -> bool;
+    /// The channels this control writes, in its order.
+    fn channels(&self) -> Vec<u16>;
+    /// This control restricted to `channels`, a subset of its own in its order.
+    fn with_channels(&self, channels: &[u16]) -> Self;
 }
 
 /// The level every channel of one control had before this library first changed
@@ -382,7 +390,8 @@ pub(crate) trait SameRoute {
 ///
 /// One entry per channel, in the control's channel order: channels that disagreed
 /// when the DAC connected are restored one by one. A DAC whose streams play
-/// through more than one Feature Unit has one entry per unit.
+/// through more than one Feature Unit has one record per unit; a unit adopted
+/// again with more channels gets a further record for those channels only.
 #[derive(Debug)]
 pub(crate) struct OriginalVolume<C> {
     pub(crate) device: String,
@@ -390,17 +399,10 @@ pub(crate) struct OriginalVolume<C> {
     pub(crate) channels: Vec<i16>,
 }
 
-impl<C> OriginalVolume<C> {
-    /// The one level every channel had, or None if they disagreed.
-    pub(crate) fn common(&self) -> Option<i16> {
-        common_channel_volume(&self.channels)
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct OriginalVolumeSlot<C>(Vec<OriginalVolume<C>>);
 
-impl<C: SameRoute> OriginalVolumeSlot<C> {
+impl<C: OriginalKey> OriginalVolumeSlot<C> {
     pub(crate) const fn new() -> Self {
         Self(Vec::new())
     }
@@ -413,35 +415,69 @@ impl<C: SameRoute> OriginalVolumeSlot<C> {
         self.0.iter().any(|original| original.device == device)
     }
 
-    /// Whether the level of `control`'s own Feature Unit is recorded for `device`.
-    pub(crate) fn is_route_recorded(&self, device: &str, control: &C) -> bool {
-        self.peek(device, control).is_some()
+    /// The recorded original of one channel of `control`'s Feature Unit.
+    fn channel_original(&self, device: &str, control: &C, channel: u16) -> Option<i16> {
+        self.0
+            .iter()
+            .filter(|original| original.device == device && original.control.same_unit(control))
+            .find_map(|original| {
+                original
+                    .control
+                    .channels()
+                    .iter()
+                    .position(|&recorded| recorded == channel)
+                    .and_then(|index| original.channels.get(index).copied())
+            })
     }
 
-    /// Records `channels` as the original of `control` on `device` unless one is
-    /// already recorded for that Feature Unit: later readings are this library's
-    /// own writes. Another DAC's records go.
+    /// Whether the level of every channel of `control`'s Feature Unit is
+    /// recorded for `device`.
+    pub(crate) fn is_route_recorded(&self, device: &str, control: &C) -> bool {
+        self.originals(device, control).is_some()
+    }
+
+    /// Records `channels` (one level per channel of `control`, in its order)
+    /// as the originals of the channels of that Feature Unit that have none on
+    /// record for `device`. A channel already recorded keeps its first
+    /// original: a later reading is this library's own write. Another DAC's
+    /// records go.
     pub(crate) fn note(&mut self, device: &str, control: C, channels: Vec<i16>) {
         if !self.is_recorded(device) {
             self.0.clear();
         }
-        if !self.is_route_recorded(device, &control) {
-            self.0.push(OriginalVolume {
-                device: device.to_string(),
-                control,
-                channels,
-            });
+        let (new_channels, levels): (Vec<u16>, Vec<i16>) = control
+            .channels()
+            .into_iter()
+            .zip(channels)
+            .filter(|&(channel, _)| self.channel_original(device, &control, channel).is_none())
+            .unzip();
+        if levels.is_empty() {
+            return;
         }
+        let control = if new_channels == control.channels() {
+            control
+        } else {
+            control.with_channels(&new_channels)
+        };
+        self.0.push(OriginalVolume {
+            device: device.to_string(),
+            control,
+            channels: levels,
+        });
     }
 
-    /// The record of `control` on `device`, without ending it.
-    pub(crate) fn peek(&self, device: &str, control: &C) -> Option<&OriginalVolume<C>> {
-        self.0
-            .iter()
-            .find(|original| original.device == device && original.control.same_route(control))
+    /// The recorded original of every channel of `control`, in its channel
+    /// order, without ending the records; None unless every one is recorded.
+    pub(crate) fn originals(&self, device: &str, control: &C) -> Option<Vec<i16>> {
+        control
+            .channels()
+            .into_iter()
+            .map(|channel| self.channel_original(device, control, channel))
+            .collect()
     }
 
-    /// Every record of `device`, ending them. Another DAC's records are left alone.
+    /// Every record of `device`, ending them: each channel is in exactly one.
+    /// Another DAC's records are left alone.
     pub(crate) fn take_all(&mut self, device: &str) -> Vec<OriginalVolume<C>> {
         let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.0)
             .into_iter()
@@ -922,16 +958,87 @@ mod tests {
         }
     }
 
-    impl SameRoute for &str {
-        fn same_route(&self, other: &Self) -> bool {
+    /// A test unit with two channels.
+    impl OriginalKey for &str {
+        fn same_unit(&self, other: &Self) -> bool {
             self == other
+        }
+        fn channels(&self) -> Vec<u16> {
+            vec![1, 2]
+        }
+        fn with_channels(&self, _: &[u16]) -> Self {
+            self
         }
     }
 
-    impl SameRoute for () {
-        fn same_route(&self, _other: &Self) -> bool {
+    impl OriginalKey for () {
+        fn same_unit(&self, _other: &Self) -> bool {
             true
         }
+        fn channels(&self) -> Vec<u16> {
+            vec![1]
+        }
+        fn with_channels(&self, _: &[u16]) -> Self {}
+    }
+
+    /// One Feature Unit (`.0`) driving the channels `.1`.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Unit(u8, Vec<u16>);
+
+    impl OriginalKey for Unit {
+        fn same_unit(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+        fn channels(&self) -> Vec<u16> {
+            self.1.clone()
+        }
+        fn with_channels(&self, channels: &[u16]) -> Self {
+            Unit(self.0, channels.to_vec())
+        }
+    }
+
+    // VOL-2 hand-back: a unit adopted again with more channels records only
+    // the channels it had none for; each channel keeps its first original and
+    // is in exactly one record.
+    #[test]
+    fn a_unit_adopted_again_with_more_channels_keeps_each_first_original() {
+        let mut slot = OriginalVolumeSlot::new();
+        slot.note("dac", Unit(5, vec![1, 2]), vec![-1280, -1536]);
+        // The library lowered 1-2 to -40 dB; the six-channel stream reads that.
+        let wide = Unit(5, vec![1, 2, 3, 4, 5, 6]);
+        assert!(!slot.is_route_recorded("dac", &wide));
+        slot.note(
+            "dac",
+            wide.clone(),
+            vec![-10240, -10240, -768, -1024, -1792, -2048],
+        );
+        assert!(slot.is_route_recorded("dac", &wide));
+        assert_eq!(
+            slot.originals("dac", &wide),
+            Some(vec![-1280, -1536, -768, -1024, -1792, -2048])
+        );
+        // A narrower or reordered view reads the same per-channel originals.
+        assert_eq!(
+            slot.originals("dac", &Unit(5, vec![4, 1])),
+            Some(vec![-1024, -1280])
+        );
+        assert_eq!(
+            slot.originals("dac", &Unit(6, vec![1])),
+            None,
+            "another unit"
+        );
+        // Adopting again changes nothing.
+        slot.note("dac", wide.clone(), vec![-10240; 6]);
+        let taken = slot.take_all("dac");
+        assert_eq!(taken.len(), 2);
+        assert_eq!(
+            (&taken[0].control, &taken[0].channels),
+            (&Unit(5, vec![1, 2]), &vec![-1280, -1536])
+        );
+        assert_eq!(
+            (&taken[1].control, &taken[1].channels),
+            (&Unit(5, vec![3, 4, 5, 6]), &vec![-768, -1024, -1792, -2048])
+        );
     }
 
     #[test]
@@ -961,27 +1068,30 @@ mod tests {
         let original = slot.take_all("dac").remove(0);
         assert_eq!(original.channels, vec![-2560, -12800]);
         assert_eq!(
-            original.common(),
+            common_channel_volume(&original.channels),
             None,
             "no single level when they disagree"
         );
         let mut slot = OriginalVolumeSlot::new();
         slot.note("dac", "control", vec![-2560, -2560]);
-        assert_eq!(slot.take_all("dac")[0].common(), Some(-2560));
+        assert_eq!(
+            common_channel_volume(&slot.take_all("dac")[0].channels),
+            Some(-2560)
+        );
     }
 
     #[test]
     fn a_second_feature_unit_of_the_same_dac_has_its_own_record() {
         let mut slot = OriginalVolumeSlot::new();
-        slot.note("dac", "headphones", vec![-1000]);
-        slot.note("dac", "line", vec![-5000]);
+        slot.note("dac", "headphones", vec![-1000, -1001]);
+        slot.note("dac", "line", vec![-5000, -5001]);
         // Each unit's first reading is its original; later ones are ours.
-        slot.note("dac", "line", vec![-9000]);
+        slot.note("dac", "line", vec![-9000, -9001]);
         assert_eq!(
-            slot.peek("dac", &"headphones").unwrap().channels,
-            vec![-1000]
+            slot.originals("dac", &"headphones"),
+            Some(vec![-1000, -1001])
         );
-        assert_eq!(slot.peek("dac", &"line").unwrap().channels, vec![-5000]);
+        assert_eq!(slot.originals("dac", &"line"), Some(vec![-5000, -5001]));
         assert_eq!(slot.take_all("dac").len(), 2);
     }
 

@@ -15,6 +15,9 @@ const VOLUME_SELECTOR: u16 = 0x0200;
 pub(crate) struct FakeDac {
     /// Raw level per channel; index 0 is the master channel.
     pub volume: [i16; 3],
+    /// Raw level of channels 3 to 6 of unit `UNIT` (index 0 is channel 3),
+    /// for a stream wider than stereo.
+    pub surround: [i16; 4],
     pub muted: bool,
     /// Every volume SET_CUR, in order, as (channel, raw).
     pub volume_writes: Vec<(u16, i16)>,
@@ -117,6 +120,21 @@ fn default_range() -> RawRange {
 }
 
 impl FakeDac {
+    /// The raw level of `channel` of unit `UNIT`.
+    pub(crate) fn level(&self, channel: usize) -> i16 {
+        match channel {
+            0..=2 => self.volume[channel],
+            _ => self.surround[channel - 3],
+        }
+    }
+
+    fn level_mut(&mut self, channel: usize) -> &mut i16 {
+        match channel {
+            0..=2 => &mut self.volume[channel],
+            _ => &mut self.surround[channel - 3],
+        }
+    }
+
     /// Every transfer addressed to `unit`.
     pub(crate) fn requests_to(&self, unit: u8) -> Vec<FakeRequest> {
         self.requests
@@ -176,7 +194,7 @@ fn answer(
             return Err(std::io::Error::other("DAC unreachable"));
         }
         let known = interface == INTERFACE && (unit == UNIT || fake.units.contains_key(&unit));
-        if !known || channel > 2 {
+        if !known || channel > if unit == UNIT { 6 } else { 2 } {
             return Err(std::io::Error::other(format!(
                 "unexpected request 0x{request:02x} to {:?}",
                 (interface, unit)
@@ -221,7 +239,7 @@ fn answer(
         (VOLUME_SELECTOR, true) => {
             let mut dac = dac.lock().unwrap();
             dac.reads += 1;
-            data.copy_from_slice(&dac.volume[channel].to_le_bytes());
+            data.copy_from_slice(&dac.level(channel).to_le_bytes());
         }
         (VOLUME_SELECTOR, false) => {
             let gate = dac.lock().unwrap().hold_next_volume_write.take();
@@ -240,7 +258,7 @@ fn answer(
                     }
                     None => i32::from(raw),
                 } + i32::from(dac.readback_offset);
-                dac.volume[channel] =
+                *dac.level_mut(channel) =
                     applied.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             }
             dac.volume_writes.push((channel as u16, raw));

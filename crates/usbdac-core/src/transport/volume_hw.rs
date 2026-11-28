@@ -4,7 +4,7 @@ use crate::volume::StartupVolumeReport;
 use crate::volume::{raw_to_db, VolumeRange as PublicVolumeRange, VolumeState};
 use crate::volume_control::{
     plan_startup_attenuation, readback_matches, single_level, step_target_raw,
-    HardwareVolumeSnapshot, SameRoute, VolumeCurve,
+    HardwareVolumeSnapshot, VolumeCurve,
 };
 
 pub(super) fn playback_volume_curve() -> VolumeCurve {
@@ -557,9 +557,23 @@ pub(super) fn refresh_android_usb_hardware_volume_snapshot(
     Err(last_err.unwrap_or_else(|| "GET_CUR failed with no error recorded".to_string()))
 }
 
-impl SameRoute for HardwareVolumeControl {
-    fn same_route(&self, other: &Self) -> bool {
-        HardwareVolumeControl::same_route(self, other)
+/// Hand-back originals are kept per (interface, Feature Unit, channel): a
+/// unit adopted again with another channel set, range or curve is still the
+/// same unit, whose channels keep the level they had before this library
+/// first wrote to them.
+impl crate::volume_control::OriginalKey for HardwareVolumeControl {
+    fn same_unit(&self, other: &Self) -> bool {
+        self.interface_number == other.interface_number
+            && self.feature_unit_id == other.feature_unit_id
+    }
+    fn channels(&self) -> Vec<u16> {
+        self.volume_channels.clone()
+    }
+    fn with_channels(&self, channels: &[u16]) -> Self {
+        Self {
+            volume_channels: channels.to_vec(),
+            ..self.clone()
+        }
     }
 }
 
@@ -1483,7 +1497,10 @@ pub(super) fn read_channel_volumes(
 
 /// Remembers the level every channel of a DAC has the first time its volume
 /// control is found during an attachment, which is before this library has
-/// written to it. Caller holds HARDWARE_VOLUME_MUTEX.
+/// written to it. Kept per (interface, unit, channel): a channel already on
+/// record keeps its first original, so a unit adopted again with more
+/// channels records only the new ones, never this library's own level.
+/// Caller holds HARDWARE_VOLUME_MUTEX.
 pub(super) fn note_original_hardware_volume(device: &UsbDevice, control: &HardwareVolumeControl) {
     let key = original_volume_device_key(device);
     if ORIGINAL_HARDWARE_VOLUME
@@ -1529,8 +1546,8 @@ pub(crate) fn original_volume_db() -> Option<f64> {
     };
     ORIGINAL_HARDWARE_VOLUME
         .lock()
-        .peek(&original_volume_device_key(&device), &control)
-        .and_then(|original| original.common())
+        .originals(&original_volume_device_key(&device), &control)
+        .and_then(|channels| crate::volume_control::common_channel_volume(&channels))
         .map(|raw| control.curve().db(raw, &control.ranges))
 }
 
@@ -1832,10 +1849,7 @@ fn align_route_units(
             .zip(&targets)
             .zip(&current)
             .any(|((unit, targets), now)| {
-                let originals = records
-                    .peek(&key, unit)
-                    .map(|original| original.channels.clone())
-                    .unwrap_or_else(|| now.clone());
+                let originals = records.originals(&key, unit).unwrap_or_else(|| now.clone());
                 targets
                     .iter()
                     .zip(&originals)
@@ -1853,8 +1867,7 @@ fn run_unit_startup_volume(
     let current = read_channel_volumes(device, control)?;
     let originals = ORIGINAL_HARDWARE_VOLUME
         .lock()
-        .peek(&original_volume_device_key(device), control)
-        .map(|original| original.channels.clone())
+        .originals(&original_volume_device_key(device), control)
         .unwrap_or_else(|| current.clone());
     apply_startup_volume(
         startup,

@@ -4987,6 +4987,52 @@ mod volume_rediscovery_tests {
         assert!(!has_hardware_volume());
     }
 
+    // VOL-2 hand-back: an original is the level a channel had before this
+    // library first wrote to it, kept per (interface, unit, channel). A
+    // per-channel unit adopted for a stereo stream, lowered, and adopted
+    // again for a six-channel stream must not record channels 1-2 at the
+    // library's own -40 dB as originals: hand-back restores channels 1-2 to
+    // their true originals and channels 3-6 to theirs.
+    #[test]
+    fn a_wider_stream_on_the_same_unit_hands_back_every_channel_to_its_true_original() {
+        let mut per_channel = topology(
+            AudioControlProtocol::Uac2,
+            &[(
+                UNIT,
+                USB_IT,
+                &[0, 0b1100, 0b1100, 0b1100, 0b1100, 0b1100, 0b1100],
+            )],
+            &[(10, UNIT, 0x0302)],
+        );
+        per_channel.input_terminals[0].b_nr_channels = 6;
+        let dac = registered(&[], 0);
+        let originals = [-5, -6, -3, -4, -7, -8].map(|db: i16| db * 256);
+        {
+            let mut fake = dac.dac.lock().unwrap();
+            fake.volume[1..].copy_from_slice(&originals[..2]);
+            fake.surround.copy_from_slice(&originals[2..]);
+        }
+        let levels = || {
+            let fake = dac.dac.lock().unwrap();
+            (1..=6)
+                .map(|channel| fake.level(channel))
+                .collect::<Vec<_>>()
+        };
+        discover_and_adopt(&dac, &fake_dac::device(), &per_channel, 2);
+        assert_eq!(
+            levels()[..2],
+            [-40 * 256; 2],
+            "the stereo stream lowered 1-2"
+        );
+        assert_eq!(levels()[2..], originals[2..]);
+        discover_and_adopt(&dac, &fake_dac::device(), &per_channel, 6);
+        assert_eq!(levels(), vec![-40 * 256; 6], "the wider stream lowered 3-6");
+
+        assert_eq!(hand_back_original_volume(), Ok(true));
+        assert_eq!(levels(), originals.to_vec());
+        assert!(!dac.original_recorded(), "each channel restored once");
+    }
+
     #[test]
     fn a_failure_before_the_units_are_known_drops_the_route() {
         let dac = registered(&[], 0);
