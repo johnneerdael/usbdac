@@ -29,7 +29,8 @@ pub(crate) const FLUSH_CANCEL_TIMEOUT: Duration = Duration::from_millis(1_000);
 /// alone keeps the DAC locked on silence. When there is music to cut, every
 /// transfer of an earlier epoch goes with it (the silence queued behind it
 /// would otherwise play after a hole); transfers filled after the flush are
-/// never touched.
+/// never touched here. A DoP stream also cuts held silence filled after the
+/// flush, to restamp its markers (`transport::dop_phase::with_held_dop_transfers`).
 pub(crate) fn flush_cancel_targets(
     current_epoch: u64,
     slots: impl IntoIterator<Item = (bool, u64, usize)>,

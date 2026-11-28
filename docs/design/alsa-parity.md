@@ -1786,3 +1786,22 @@ refused. `OutputSelector` plans the alternate as a conversion to its own valid
 bits, so a 24-bit source on a 20-bit alternate is lossy and a 16-bit source is
 bit-exact. Full UAC3 playback (`transport/adc3.rs`) still requires 16, 24 or
 32 bits.
+
+### DoP marker phase across a cancelling flush
+
+Linux stamps the DoP marker when it fills a URB
+(`references/linux/sound/usb/pcm.c:1446-1457`, `fill_playback_urb_dsd_dop`)
+and never cancels the URBs of a running stream: a seek is drop and prepare,
+which stops the endpoint. The library stamps at fill time too, but its flush
+cancels the transfers on the bus (`cancel_in_flight_on_flush`), whose frames
+had already used up phase. `transport/dop_phase.rs` records each DoP transfer's
+first-frame phase, frame count and submission order. On a flush with
+cancellation it also cancels the held silence filled after the flush, holds
+every refill until all cancelled transfers are back, and then sets the ring's
+phase to follow the last frame that reached the bus: a transfer that completed
+before its cancellation counts as played, a cancelled one as not played at
+all, even if the controller had sent part of it. A transfer of the new epoch
+that already carries music is left on the bus, and the phase follows it; if
+cancelled frames before it were odd in number, its first frame still repeats
+a marker. Both remaining cases need the per-packet results of a partly sent
+transfer or hardware evidence to close.

@@ -2795,6 +2795,7 @@ impl FeedforwardPool {
                     frame_count: 0,
                     music_frames: 0,
                     epoch: 0,
+                    dop_span: None,
                 },
                 self.deadline.as_millis().min(u128::from(u32::MAX)) as u32,
             )

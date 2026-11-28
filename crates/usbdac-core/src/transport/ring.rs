@@ -129,6 +129,8 @@ pub(crate) struct PcmRing {
     pub(super) write_index: usize,
     pub(super) len_samples: usize,
     pub(super) dop_marker_is_fa: bool,
+    /// DoP transfers stamped so far: the submission order of `DopSpan`s.
+    pub(super) dop_sequence: u64,
     /// Set by `clear`: hold wire silence until the ring can fill a transfer, so
     /// a flush never shows up as an underrun or a half-padded transfer.
     pub(super) refill_pending: bool,
@@ -358,6 +360,7 @@ impl PcmRing {
             write_index: 0,
             len_samples: 0,
             dop_marker_is_fa: false,
+            dop_sequence: 0,
             refill_pending: false,
             flush_epoch: 0,
         }
@@ -372,7 +375,9 @@ impl PcmRing {
     }
 
     /// Drops every queued sample (seek). The DoP marker phase is wire state and
-    /// survives, so the stream stays continuous across the flush.
+    /// survives, so the stream stays continuous across the flush. When the
+    /// flush cancels transfers already on the bus, the output loop moves the
+    /// phase back to the last frame that reached it (`dop_phase`).
     pub(super) fn clear(&mut self) {
         self.read_index = 0;
         self.write_index = 0;
@@ -527,6 +532,24 @@ impl PcmRing {
         self.stamp_dop_markers(output, dsd_transport);
     }
 
+    /// Opens the marker span of the next DoP transfer: the phase of its first
+    /// frame and its place in submission order (`dop_phase::DopSpan`). The
+    /// caller stamps `samples` samples right after, under the same lock.
+    pub(super) fn next_dop_span(&mut self, samples: usize) -> DopSpan {
+        self.dop_sequence = self.dop_sequence.wrapping_add(1);
+        DopSpan {
+            sequence: self.dop_sequence,
+            first_is_fa: self.dop_marker_is_fa,
+            frames: samples / self.channels,
+        }
+    }
+
+    /// Continues the marker phase from the last frame that reached the bus
+    /// after a flush cancelled transfers (`dop_phase::phase_after_flush`).
+    pub(super) fn set_dop_marker_phase(&mut self, next_is_fa: bool) {
+        self.dop_marker_is_fa = next_is_fa;
+    }
+
     // The final USB stream owns marker phase. Decoder restarts and inserted
     // silence must not reset it or give L/R different markers.
     pub(super) fn stamp_dop_markers(
@@ -573,7 +596,9 @@ pub(super) fn effective_ring_rate(playback_format: &PlaybackFormat) -> u32 {
 
 /// Drops everything queued and starts a new flush epoch (the rest of the audio
 /// path notices through the epoch). Returns the samples dropped. The DoP marker
-/// phase survives, so the stream stays continuous across the flush.
+/// phase survives, so the stream stays continuous across the flush (and is
+/// rewound by the output loop if transfers on the bus are cancelled,
+/// `dop_phase`).
 pub(super) fn flush_ring(ring: &Mutex<PcmRing>, stats: &RuntimeStats) -> usize {
     let dropped_samples = {
         let mut guard = ring.lock();

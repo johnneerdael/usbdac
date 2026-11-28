@@ -6413,3 +6413,189 @@ mod bit_resolution_container_tests {
         assert_eq!(encode(3, 32, 0x1234_5678), [0x56, 0x34, 0x12]);
     }
 }
+
+#[cfg(test)]
+mod dop_flush_phase_tests {
+    use super::pcm_ring_hold_tests::pcm_candidate;
+    use super::*;
+
+    /// DoP on a 3-byte stereo alternate, one packet of three frames (an odd
+    /// number) per transfer.
+    struct Wire {
+        ring: Arc<Mutex<PcmRing>>,
+        stats: RuntimeStats,
+        scheduler: IsoPacketScheduler,
+        candidate: IsoStreamCandidate,
+    }
+
+    impl Wire {
+        fn new() -> Self {
+            let mut candidate = pcm_candidate();
+            candidate.subslot_size = 3;
+            candidate.bit_resolution = 24;
+            let stats = RuntimeStats::new(24_000, 2, 100, 50, 0, 10);
+            // Held silence: the markers alternate exactly as for music.
+            stats.paused.store(true, Ordering::Release);
+            Self {
+                ring: Arc::new(Mutex::new(PcmRing::new(4_800, 2))),
+                stats,
+                scheduler: IsoPacketScheduler::new(24_000, 6, 125),
+                candidate,
+            }
+        }
+
+        fn prepare(&mut self) -> IsoTransferPayload {
+            self.scheduler.set_packet_pattern(vec![18]);
+            prepare_iso_transfer_payload(
+                &mut self.scheduler,
+                &self.ring,
+                &self.stats,
+                &self.candidate,
+                3,
+                2,
+                6,
+                DsdTransportMode::DoP,
+                false,
+                false,
+            )
+            .unwrap()
+            .unwrap()
+        }
+    }
+
+    /// The marker byte of every frame on the wire.
+    fn markers(payload: &IsoTransferPayload) -> Vec<u8> {
+        payload
+            .transfer_buffer
+            .chunks_exact(6)
+            .map(|frame| {
+                assert_eq!(frame[2], frame[5], "both channels share the marker");
+                frame[2]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn after_a_cancelling_flush_the_next_frame_follows_the_last_frame_played() {
+        let mut wire = Wire::new();
+        let played = wire.prepare();
+        let cancelled: Vec<_> = (0..3).map(|_| wire.prepare()).collect();
+        assert_eq!(markers(&played).len(), 3, "odd frame count per transfer");
+
+        flush_ring(&wire.ring, &wire.stats);
+        let mut rewind = DopFlushRewind::default();
+        rewind.begin(
+            cancelled
+                .iter()
+                .enumerate()
+                .map(|(index, payload)| (index + 1, payload.dop_span)),
+            std::iter::empty(),
+        );
+        assert!(rewind.holds_refills());
+        assert!(rewind.waits_for(2));
+        assert_eq!(
+            rewind.resolve(3, false),
+            None,
+            "two cancellations outstanding"
+        );
+        assert_eq!(
+            rewind.resolve(1, false),
+            None,
+            "one cancellation outstanding"
+        );
+        assert!(rewind.holds_refills());
+        let phase = rewind
+            .resolve(2, false)
+            .expect("last cancellation returned");
+        assert!(!rewind.holds_refills());
+        let last_played = *markers(&played).last().unwrap();
+        // Without the rewind the ring would continue after the nine cancelled
+        // frames and repeat the last marker that played (FMT-1).
+        let unrewound = if wire.ring.lock().dop_marker_is_fa {
+            0xFA
+        } else {
+            0x05
+        };
+        assert_eq!(unrewound, last_played);
+        wire.ring.lock().set_dop_marker_phase(phase);
+
+        let next = wire.prepare();
+        let first_sent = markers(&next)[0];
+        assert_ne!(
+            first_sent, last_played,
+            "the first frame after the flush must not repeat the last marker on the bus"
+        );
+    }
+
+    #[test]
+    fn a_transfer_that_finished_before_its_cancellation_counts_as_played() {
+        let mut wire = Wire::new();
+        let _before = wire.prepare();
+        let finished = wire.prepare();
+        let cancelled = wire.prepare();
+
+        flush_ring(&wire.ring, &wire.stats);
+        let mut rewind = DopFlushRewind::default();
+        rewind.begin(
+            [(1, finished.dop_span), (2, cancelled.dop_span)],
+            std::iter::empty(),
+        );
+        assert_eq!(rewind.resolve(1, true), None);
+        let phase = rewind.resolve(2, false).unwrap();
+        wire.ring.lock().set_dop_marker_phase(phase);
+
+        let next = wire.prepare();
+        assert_ne!(markers(&next)[0], *markers(&finished).last().unwrap());
+    }
+
+    #[test]
+    fn a_transfer_the_flush_kept_on_the_bus_sets_the_phase() {
+        let mut wire = Wire::new();
+        let cancelled = wire.prepare();
+        let kept = wire.prepare();
+
+        let mut rewind = DopFlushRewind::default();
+        rewind.begin([(0, cancelled.dop_span)], [kept.dop_span]);
+        let phase = rewind.resolve(0, false).unwrap();
+        wire.ring.lock().set_dop_marker_phase(phase);
+
+        let next = wire.prepare();
+        assert_ne!(markers(&next)[0], *markers(&kept).last().unwrap());
+    }
+
+    #[test]
+    fn a_dop_flush_also_cuts_held_silence_filled_after_it() {
+        // (in_flight, epoch, music frames); the flush is epoch 2.
+        let slots = [(true, 1, 5), (true, 2, 0), (true, 2, 4), (false, 2, 0)];
+        let base = flush_cancel_targets(2, slots);
+        assert_eq!(base, vec![0]);
+        assert_eq!(with_held_dop_transfers(base, 2, slots), vec![0, 1]);
+        // Nothing to cut: nothing extra either.
+        assert!(with_held_dop_transfers(vec![], 2, slots).is_empty());
+    }
+
+    #[test]
+    fn the_phase_rule_continues_from_the_last_transfer_on_the_bus() {
+        let span = |sequence, first_is_fa, frames| DopSpan {
+            sequence,
+            first_is_fa,
+            frames,
+        };
+        // Nothing cancelled: the ring's own phase is right.
+        assert_eq!(phase_after_flush(&[span(1, false, 3)], &[]), None);
+        // Everything after transfer 1 cancelled: continue where 2 began.
+        assert_eq!(
+            phase_after_flush(&[span(1, false, 3)], &[span(2, true, 3), span(3, false, 3)]),
+            Some(true)
+        );
+        // A transfer after the first cancelled one still played: follow it.
+        assert_eq!(
+            phase_after_flush(&[span(3, false, 3)], &[span(2, true, 3)]),
+            Some(true)
+        );
+        assert_eq!(
+            phase_after_flush(&[span(3, false, 2)], &[span(2, true, 3)]),
+            Some(false)
+        );
+    }
+}

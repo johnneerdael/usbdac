@@ -27,6 +27,7 @@ pub(super) fn nominal_pcm_silence(
         frame_count: 0,
         music_frames: 0,
         epoch,
+        dop_span: None,
     })
 }
 
@@ -226,8 +227,10 @@ fn prepare_iso_transfer_payload_held(
     // clock lock) running. They neither consume the ring nor count as an
     // underrun, and they skip the payload audit: silence is expected there and
     // must not clear the verified state.
-    let (underrun, held, music_samples, epoch) = {
+    let (underrun, held, music_samples, epoch, dop_span) = {
         let mut guard = pcm_buffer.lock();
+        let dop_span =
+            (dsd_transport == DsdTransportMode::DoP).then(|| guard.next_dop_span(total_samples));
         // After a flush, wait for the same small threshold that starts the
         // stream (never less than one whole transfer), not the deep target.
         // A draining stream plays out whatever is left, however short.
@@ -258,7 +261,7 @@ fn prepare_iso_transfer_payload_held(
         runtime_stats
             .buffered_samples
             .store(guard.len_samples(), Ordering::Release);
-        (underrun, held, music_samples, guard.flush_epoch())
+        (underrun, held, music_samples, guard.flush_epoch(), dop_span)
     };
     runtime_stats
         .last_transfer_held
@@ -322,6 +325,7 @@ fn prepare_iso_transfer_payload_held(
         held,
         music_frames: music_samples / channels.max(1),
         epoch,
+        dop_span,
     }))
 }
 
@@ -472,9 +476,10 @@ pub(super) fn drain_feedback_transfer_slots(context: &Context, slots: &mut [Feed
     }
 }
 
-/// Cancels the transfers the flush left on the bus and waits until libusb has
-/// handed every one back. Returns how many were cancelled (0 when the bus holds
-/// nothing of the old position, see `flush_cancel_targets`).
+/// Cancels `targets`, the transfers the flush left on the bus
+/// (`flush_cancel_targets`, plus `with_held_dop_transfers` on DoP), and waits
+/// until libusb has handed every one back. Returns how many were cancelled (0
+/// when the bus holds nothing of the old position).
 ///
 /// The cancelled slots are only flagged here: their completions are taken by
 /// the output loop, which recognises them (`classify_completion`), skips loss
@@ -485,18 +490,12 @@ pub(super) fn drain_feedback_transfer_slots(context: &Context, slots: &mut [Feed
 pub(super) fn cancel_stale_transfers_for_flush(
     context: &Context,
     slots: &mut [IsoTransferSlot],
-    current_epoch: u64,
+    targets: &[usize],
 ) -> Result<usize, String> {
-    let targets = flush_cancel_targets(
-        current_epoch,
-        slots
-            .iter()
-            .map(|slot| (slot.in_flight, slot.queued_epoch, slot.queued_music_frames)),
-    );
     if targets.is_empty() {
         return Ok(0);
     }
-    for &index in &targets {
+    for &index in targets {
         slots[index].cancel_for_flush();
     }
     let slots_ref: &[IsoTransferSlot] = slots;
@@ -1078,6 +1077,9 @@ pub(super) fn run_usb_output_loop(
     let mut active_slots = 0usize;
     let mut explicit_feedback_fault = feedback_start_error.is_some();
     let mut out_flush_deadline: Option<Instant> = None;
+    // DoP marker phase across a flush that cancels transfers (`dop_phase`).
+    let dop_stream = playback_format.dsd_transport == DsdTransportMode::DoP;
+    let mut dop_rewind = DopFlushRewind::default();
     let mut fatal_error: Option<String> = feedback_start_error;
     let mut implicit_feedback_fault = false;
     let mut capture_failure: Option<Error> = None;
@@ -1622,23 +1624,40 @@ pub(super) fn run_usb_output_loop(
             }
         }
         // A flush since the last look: cut what is still queued of the old
-        // position. Only transfers filled before the flush are touched; their
-        // completions come back below as `CancelledByFlush`.
+        // position. Only transfers filled before the flush are touched (and,
+        // on DoP, held silence filled after it, `with_held_dop_transfers`);
+        // their completions come back below as `CancelledByFlush`.
         let flush_epoch = runtime_stats.flush_epoch.load(Ordering::Acquire);
         if flush_epoch != handled_flush_epoch {
             handled_flush_epoch = flush_epoch;
             if bus_config.cancel_in_flight_on_flush {
                 let started = Instant::now();
+                let slot_state = |slots: &[IsoTransferSlot]| {
+                    slots
+                        .iter()
+                        .map(|slot| (slot.in_flight, slot.queued_epoch, slot.queued_music_frames))
+                        .collect::<Vec<_>>()
+                };
+                let mut targets = flush_cancel_targets(flush_epoch, slot_state(&slots));
+                if dop_stream {
+                    targets = with_held_dop_transfers(targets, flush_epoch, slot_state(&slots));
+                    // Record the marker phase of everything on the bus before
+                    // any of it comes back; refills wait until it all has.
+                    dop_rewind.begin(
+                        targets
+                            .iter()
+                            .map(|&index| (slots[index].slot_index, slots[index].queued_dop_span)),
+                        slots
+                            .iter()
+                            .enumerate()
+                            .filter(|(index, slot)| slot.in_flight && !targets.contains(index))
+                            .map(|(_, slot)| slot.queued_dop_span),
+                    );
+                }
                 let cancel_result = if implicit.is_some()
                     || feedback_transfers.is_some()
                     || capture_uses_implicit_feedforward
                 {
-                    let targets = flush_cancel_targets(
-                        flush_epoch,
-                        slots.iter().map(|slot| {
-                            (slot.in_flight, slot.queued_epoch, slot.queued_music_frames)
-                        }),
-                    );
                     for &index in &targets {
                         slots[index].cancel_for_flush();
                     }
@@ -1647,7 +1666,7 @@ pub(super) fn run_usb_output_loop(
                     }
                     Ok(targets.len())
                 } else {
-                    cancel_stale_transfers_for_flush(context, &mut slots, flush_epoch)
+                    cancel_stale_transfers_for_flush(context, &mut slots, &targets)
                 };
                 intentional_wait += started.elapsed();
                 // Synchronous flush retirement can pump another event batch.
@@ -1893,6 +1912,17 @@ pub(super) fn run_usb_output_loop(
                     Some("OUT flush cancellation acknowledgement deadline expired".into());
             }
 
+            // DoP: once the last transfer of a cancelling flush is back, the
+            // marker phase continues from the last frame that reached the bus
+            // (`dop_phase`). Until then nothing is refilled.
+            if dop_rewind.waits_for(slot.slot_index) {
+                let reached_bus = classify_completion(status, slot.cancelled_for_flush)
+                    != Completion::CancelledByFlush;
+                if let Some(next_is_fa) = dop_rewind.resolve(slot.slot_index, reached_bus) {
+                    pcm_buffer.lock().set_dop_marker_phase(next_is_fa);
+                }
+            }
+
             // Cancelled because the stream was flushed: the audio was never
             // played, so it is neither lost nor an underrun nor counted as
             // played, and it must not touch the loss or stability bounds. The
@@ -1908,7 +1938,11 @@ pub(super) fn run_usb_output_loop(
                     .fetch_add(1, Ordering::Relaxed);
                 slot.mark_completed();
                 active_slots = active_slots.saturating_sub(1);
-                if fatal_error.is_none() && !usb_stop_requested(&stop) && implicit.is_none() {
+                if fatal_error.is_none()
+                    && !usb_stop_requested(&stop)
+                    && implicit.is_none()
+                    && !dop_rewind.holds_refills()
+                {
                     match submit_next_transfer(
                         slot,
                         handle,
@@ -2203,6 +2237,7 @@ pub(super) fn run_usb_output_loop(
             if fatal_error.is_none()
                 && !usb_stop_requested(&stop)
                 && implicit.is_none()
+                && !dop_rewind.holds_refills()
                 && active_slots < adaptive_queue.slots
             {
                 match submit_next_transfer(
@@ -2348,7 +2383,11 @@ pub(super) fn run_usb_output_loop(
                 crate::iso_packet_scheduler::PACKET_FLIGHT_LIMIT - 1
             );
         }
-        if implicit.is_none() && fatal_error.is_none() && !usb_stop_requested(&stop) {
+        if implicit.is_none()
+            && fatal_error.is_none()
+            && !usb_stop_requested(&stop)
+            && !dop_rewind.holds_refills()
+        {
             for slot in slots.iter_mut().filter(|slot| !slot.in_flight) {
                 if active_slots >= adaptive_queue.slots {
                     break;
@@ -2416,7 +2455,12 @@ pub(super) fn run_usb_output_loop(
                     fatal_error = Some(error.into());
                     break;
                 }
-                for slot in slots.iter_mut().filter(|slot| !slot.in_flight) {
+                // DoP flush rewind outstanding: no marker phase to stamp yet.
+                let refill_held = dop_rewind.holds_refills();
+                for slot in slots
+                    .iter_mut()
+                    .filter(|slot| !slot.in_flight && !refill_held)
+                {
                     if usb_stop_requested(&stop) {
                         break;
                     }

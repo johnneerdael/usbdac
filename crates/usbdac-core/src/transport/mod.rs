@@ -148,6 +148,7 @@ use adc3::*;
 mod alternate_controls;
 mod audio_status;
 mod clock;
+mod dop_phase;
 mod encode;
 mod endpoint_geometry;
 mod endpoint_lock;
@@ -181,6 +182,7 @@ pub(crate) mod volume_hw;
 mod volume_route;
 
 use clock::*;
+use dop_phase::*;
 use encode::*;
 use iso::*;
 use negotiate::*;

@@ -97,6 +97,8 @@ pub(super) struct IsoTransferSlot {
     pub(super) queued_music_frames: usize,
     /// Flush epoch the queued transfer was filled in.
     pub(super) queued_epoch: u64,
+    /// DoP marker phase of the queued transfer (`dop_phase`).
+    pub(super) queued_dop_span: Option<DopSpan>,
     pub(super) submitted_at: Option<Instant>,
     pub(super) in_flight: bool,
     retirement_pending: bool,
@@ -161,6 +163,8 @@ pub(super) struct IsoTransferPayload {
     pub(super) music_frames: usize,
     /// Flush epoch of the ring when this transfer was filled.
     pub(super) epoch: u64,
+    /// DoP marker phase this transfer was stamped with (`dop_phase`).
+    pub(super) dop_span: Option<DopSpan>,
 }
 
 /// Validate the complete descriptor schedule before exposing it to libusb.
@@ -238,6 +242,7 @@ impl IsoTransferSlot {
             queued_held: false,
             queued_music_frames: 0,
             queued_epoch: 0,
+            queued_dop_span: None,
             submitted_at: None,
             in_flight: false,
             retirement_pending: false,
@@ -343,6 +348,7 @@ impl IsoTransferSlot {
         self.queued_held = payload.held;
         self.queued_music_frames = payload.music_frames;
         self.queued_epoch = payload.epoch;
+        self.queued_dop_span = payload.dop_span;
         self.packet_sizes.copy_from_slice(&payload.packet_sizes);
         self.submitted_at = Some(Instant::now());
         self.in_flight = true;
@@ -560,6 +566,7 @@ impl IsoTransferSlot {
         self.queued_underrun = false;
         self.queued_held = false;
         self.queued_music_frames = 0;
+        self.queued_dop_span = None;
         self.submitted_at = None;
         self.cancelled_for_flush = false;
     }
@@ -4620,6 +4627,7 @@ mod tx_length_prefix_tests {
                 frame_count: 2,
                 music_frames: if held { 0 } else { 2 },
                 epoch: 7,
+                dop_span: None,
             };
             add_tx_length_prefix(&mut payload).unwrap();
             assert_eq!(payload.packet_sizes, vec![10, 10]);
