@@ -1310,9 +1310,11 @@ pub(super) struct FeedbackCounters {
     pub(super) rejected: u64,
     pub(super) last_report_at: Option<Instant>,
     /// Newest completion whose report decoded in an accepted encoding and
-    /// lay in ALSA's rate window but was not adopted (packet capacity, the
-    /// narrower unverified-clock window, or a pending timebase confirmation).
-    /// It proves the pipe is alive, so it renews only the terminal lease.
+    /// passed this stream's plausibility window but was not adopted (packet
+    /// capacity, a padding shift not yet locked, or a pending timebase
+    /// confirmation). It proves the pipe is alive, so it renews only the
+    /// terminal lease. A report outside that window, including the narrower
+    /// unverified-clock window (`rejected_report_is_alive`), is not alive.
     pub(super) last_alive_at: Option<Instant>,
     /// Set by the intake when the transfer just inspected held such a report.
     alive_report: bool,

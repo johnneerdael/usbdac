@@ -178,9 +178,11 @@ a feasible PCM carrier; marker decoding still needs device evidence.
   pacing by default; the explicit `allow_unsynchronized_async` option permits
   a broader fallback. Either is unverified.
   See [clock and pacing](docs/sdk/decisions-clock.md#feedback).
-- Volume: the Feature Unit's volume and mute, with read-back verification, a dB
-  and a 0..1 view, the level the DAC had before, and a hand-back on close. The
-  volume is lowered to at most -40 dB when the DAC opens (never raising a
+- Volume: the volume and mute of the Feature Units on the stream's paths (one
+  per path from the USB input to each output; a fan-out with a unit per branch
+  has several, driven together from one control), with read-back verification,
+  a dB and a 0..1 view, the level the DAC had before, and a hand-back on close.
+  Every unit is lowered to at most -40 dB when the DAC opens (never raising a
   channel, verified by reading it back), and a DAC without a usable hardware
   volume refuses to stream unless the host allows a fixed level.
 - Rates: `StreamRequest` defaults to `RatePolicy::Exact`, which refuses a rate

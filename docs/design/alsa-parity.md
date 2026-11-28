@@ -1247,8 +1247,8 @@ programming now refuses the open (Linux `clock.c` `set_sample_rate_v2v3`
 `-ENXIO`), a rate change on these two MOTU identities that has not
 settled within the three programming attempts is refused rather than
 played through the former fixed-clock fallback.
-[Linux v7.3 quirk table](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks.c#L2423-L2553),
-[Linux v7.3 MOTU validity settling](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/clock.c#L208-L246)
+[Quirk table at the pinned snapshot](https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2484-L2952),
+[MOTU validity settling at the pinned snapshot](https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/clock.c#L210-L248)
 
 ### Flag table at the pinned snapshot and its default tier
 
