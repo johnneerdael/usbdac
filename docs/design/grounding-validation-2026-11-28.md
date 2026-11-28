@@ -2,6 +2,8 @@
 
 **Date:** 2026-11-28 · **Code reviewed:** branch `grounding-references` at `e347026` (= `main` `d45fbae`, usbdac 0.1.20, plus the reference snapshot) · **Method:** static source review, no hardware runs
 
+> **Resolution (2026-11-28):** every Critical, High and Medium finding below is fixed on branch `fix/grounding-findings`. See [grounding-fix-resolution-2026-11-28.md](grounding-fix-resolution-2026-11-28.md) for per-finding commits, deviations, follow-ups and the rulings made.
+
 ## Grounding sources
 
 | Source | Location | Pin |

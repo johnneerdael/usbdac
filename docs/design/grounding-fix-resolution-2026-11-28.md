@@ -1,0 +1,141 @@
+# Grounding fixes: resolution handover
+
+**Date:** 2026-11-28 · **Branch:** `fix/grounding-findings` (local, not pushed) · **Range:** `3025f25..325dc07` (61 commits)
+**Report this resolves:** [`grounding-validation-2026-11-28.md`](grounding-validation-2026-11-28.md) · **Plan:** [`grounding-fix-plan-2026-11-28.md`](grounding-fix-plan-2026-11-28.md)
+
+All 30 Critical, High and Medium findings are fixed: 1 Critical, 8 High and 21 Medium rows. Each fix follows the pinned ALSA source (`references/linux/`, mainline `7cd8495c0f16`) or the USB-IF spec text (`references/usb-if/`). Each was test-first, then reviewed for spec compliance and code quality, and taken through fix rounds until approved. A final whole-branch review and one fix wave followed. **Nothing has been tested on hardware.**
+
+## Verification at head `325dc07`
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | clean |
+| `cargo +1.91.1 clippy --workspace --all-targets --locked -- -D warnings` (the toolchain CI pins) | clean |
+| `cargo test --workspace --locked` | 1379 passed, 0 failed (baseline 1161) |
+| `./gradlew --offline :usbdac:testDebugUnitTest` | 382 passed, 0 failed, 2 skipped (run at `7501e66`; the fix wave changed no Kotlin or JNI code) |
+| Trial merge with `origin/main` (PR #25, Topping D10) | textually clean; usbdac-core tests pass on the merge (final review, `7501e66`) |
+
+Two failures exist outside this change and were already present: clippy on the local stable toolchain (1.100) at `playback.rs:300`, and Android-target-only clippy at `crates/usbdac-jni/src/aaudio/ffi.rs:143`. CI runs neither.
+
+## Per-finding resolution
+
+| ID | Sev | Resolution | Commits | Deviation or residual |
+|---|---|---|---|---|
+| ISO-1 | Critical | A feedback request is `min(wMaxPacketSize, 4)` (8 only for SuperSpeed Q32.32). 3-byte 10.14 full-speed feedback now works. | `b0787e9` | Interrupt feedback keeps `max(4)`. |
+| CLK-1 | High | A read-only clock is never written to. Its current rate is read back: a match is verified, a mismatch is refused with the rate reported. | `a35a93c` | Bit pair `0b10` counts as not writable (UAC2 §4.7.2.1). Linux tests only bit 1. |
+| VOL-1 | High | PCM2702 `08bb:2702` uses per-channel volume. TP6911 `1130:f211` has no usable channels. Both apply under the default policy. | `07a54c1` | |
+| VOL-2 | High | One Feature Unit per USB IT→OT path: the first usable unit from the IT. Start-up attenuation, originals and hand-back cover every unit chosen. The reported level is the loudest unit's. Rollback only for raises. Nothing is ever raised without a request. | `7b4228c` `088a58c` `ca39f7e` `093c3e2` `ac3cc83` `e0a7ab1` `7c16328` `6b6ee9a` | A route is refused when a unit-free path reaches a speaker or headphone OT (0x03xx). See F1 and F2 under follow-ups. |
+| VOL-4 | High | ALSA `mixer_maps.c` "do not touch" units: SCMS FU 10 on KEF X300A and Arcam rPAC, the Dell ALC4020 units, and Audient FU 12 (not a master). These units get no transfer at all. Applies under the default policy. | `07a54c1` | Audient iD14/iD24 may end up with no hardware volume. |
+| FMT-2 | High | Big-endian PCM for `0763:2003` (all alternates), `0763:2012` (alternates 2/3/5/6) and capture on `0763:2001`. Applies under the default policy. DSD is refused on those alternates. | `430e966` | `device_setup` is treated as 0. The Quattro may be vendor class. |
+| ISO-2 | High | A report that decodes but cannot be used (over capacity, or a pending format/timebase) keeps the feedback lease alive. A report the unverified window rejects does not. | `851ffe4` `893d971` | The documented 1 s deadline is narrower now. A stale stream plays unlocked at the nominal rate (Linux behaviour). |
+| LIFE-1 | High | Exact rows with pure delay flags (`CTL_MSG_DELAY*`, `IFACE_DELAY`) and with `GET_SAMPLE_RATE` now apply under the default policy: 88 rows. `GET_SAMPLE_RATE` opens rate-unverified, never reported verified. | `d4ae191` `325dc07` | Vendor-wide rows stay off. There is no opt-out from the default delays. |
+| CAP-1 | High | UAC1 capture and duplex use the shared `rate_gate`, so an endpoint that cannot be read back captures unverified. New additive `rate_verified` on capture (Rust, JSON, Kotlin). | `e1bcb00` | Duplex cannot hand back an original rate it could not read (Linux parity). |
+| CLK-2 + CLK-11 | Medium | A clock that reports invalid after programming is refused, with ALSA's single-rate exception. A FALSE after the alternate switch makes the stream rate-unverified, and it is refused when a verified rate is required, for DSD or multiplied clocks, and under `RequireVerifiedRate`. `SkipClockValidation` ignores it. | `85503e8` `637565c` `5a9929f` `f4b260f` | The post-switch check has no Linux counterpart. The MOTU settling loop is still test-only (CLK-6, Low). |
+| CLK-3 | Medium | Each UAC1 alternate has its own rate table. | `6cc12d6` | |
+| CLK-4 / DESC-5 | Medium | Focusrite and PreSonus per-alternate rate filters, SourceBacked. | `e11ff78` | Capture alternates are not filtered (follow-up). |
+| CLK-5 (in LIFE-6) | Medium | `SWAP_RATES` and NUX NAI-24 `3703:2000`, SourceBacked. Playback is never reported verified. UAC2 and UAC3 capture and duplex are refused. Originals are restored raw. | `e76a650` `e8aafdf` `5a9929f` `9f1caa8` | Capture on that device is refused, not unverified. |
+| ISO-7 (in LIFE-6) | Medium | Mayflower ARC AMP `0493:4170` snaps implausible feedback to nominal, SourceBacked. | `6e824c0` `893d971` | Logged only, not in diagnostics. |
+| FMT-4 / LIFE-6 | Medium | `quirk/source.rs` and the published flag JSON are regenerated from the pinned `quirk_flags_table`: 222 rows, 21 of them new. The provenance is explicit, and a test compares the table with `quirks.c`. | `b04cda0` | The JSON was renamed to `alsa-quirk-flags-7cd8495c.json` (site build and migration notes updated). |
+| FMT-1 | Medium | The DoP marker phase after a cancelling flush continues from the last frame that reached the bus (`transport/dop_phase.rs`). Implicit DoP no longer fails with an xrun on a seek. | `01a20a1` `620319f` | A partly sent cancelled transfer can still repeat one marker. |
+| DESC-1 / FMT-3 | Medium | UAC2 `bmFormats == 0` and UAC1 `wFormatTag` 0 or ≥ 64 play as PCM. RAW_DATA stays non-PCM. | `c3d1e59` `c997a60` | |
+| DESC-2 | Medium | The container is sized from `bSubslotSize`. Non-standard resolutions are packed left-justified. Resolution > slot is clamped. | `a0a561a` | A 20-bit alternate is never claimed bit-perfect. |
+| LIFE-3 / DESC-4 | Medium | The Valid/Active Alternate Setting controls are advisory. The diagnostic Active read-back after SET_INTERFACE was removed. | `e3a7808` | An Active Alternate interrupt with a stalled revalidation still stops the stream. |
+| LIFE-4 | Medium | SET_INTERFACE is retried on EPROTO up to 5 times, 5/10/20/40/80 ms. | `d9e2fd8` | The Kotlin `setInterface` hand-back is not retried. |
+| LIFE-5 | Medium | `FORCE_IFACE_RESET` flush sets alt 0 and then alt N, then replays the UAC1 rate. The feedback lease restarts, and the DoP phase continues. New-position music the reset discards is counted. | `d4685f1` `eec7e0d` | Not applied to implicit, duplex, playback-first or vendor-PCM streams on flagged rows. |
+| ISO-3 | Medium | An oversize implicit IN packet is clamped to the OUT maximum. | `ba27c68` | |
+| ISO-4 | Medium | The high-speed per-frame shift (-3) is adopted after three confirmations. | `f1a05dc` | The -1/-2 shifts still need read-back proof. |
+| ISO-5 | Medium | `bSynchAddress` is matched with the IN bit forced, as in `pcm.c`. A named endpoint with usage 00 was already accepted (regression test only). | `187b212` | The implicit-source lookup still uses the raw address. |
+| VOL-3 | Medium | A stale route is kept only when the failure names the same unit set. A refusal the descriptors cause never keeps one. | `f8c8e5e` `039b25f` `a027425` | |
+| VOL-5 | Medium | A read-back up to one DAC step quieter is accepted; a louder one never is. | `0c3bd1a` | |
+| VOL-6 | Medium | ALSA's per-device range and dB corrections. The default tier holds only rows that make reporting more accurate and are never louder than before. The rest are SourceBacked. | `be3280d` | |
+| VOL-7 | Medium | GET_RES falls back to 1. A failed unit is passed over. A path left without a unit refuses the route. | `a4c7805` | |
+| VOL-8 / CAP-U1 | Medium | The walk passes through Mixer, Selector, Processing, Extension and Effect units (UAC1/2/3). A unit-free bypass into a controlled output refuses the route. | `9349690` `c533e13` `46ad0d0` | A Selector passes all its inputs; its state is not read. |
+| LIFE-2 | Medium | On close, interfaces still bound to `snd-usb-audio` are force-claimed and released, so Android re-binds the microphone and MIDI. This is gated on `USBDEVFS_GETDRIVER`; any other answer, including no answer, skips the interface. | `eebbda7` `7501e66` | The [Flick note on libusb's kernel-driver check](../sdk/decisions-library.md) hints the query may not report `snd-usb-audio` on the OnePlus 15. The interface is then skipped safely and needs a replug. Hardware check required. |
+| CAP-2 | Medium | An adaptive capture endpoint that is its alternate's only endpoint is offered. A multi-rate adaptive endpoint with no rate control must pass the live rate proof. | `b7c4cc3` | |
+| CAP-3 | Medium | Host-paced UAC1 capture drops only a bad packet's frames, which are counted as lost. Rate tracking ignores that packet. | `2342681` | |
+
+## Behaviour that changes under the default configuration
+
+Release notes should call these out:
+
+1. **88 exact ALSA rows now apply by default:** 58 add control-message or interface delays (TEAC/Esoteric, Denon/Marantz, Luxman and others), and 32 skip the rate read-back (`GET_SAMPLE_RATE`). Those devices now open, capture and duplex rate-unverified instead of being refused.
+2. **Volume:** every playback path gets its own unit. Routes are refused when a unit-free bypass merges into a controlled output, or when a unit-free path reaches a speaker or headphone output. Dead or harmful units (PCM2702 master, KEF/Arcam FU 10, Dell, Audient FU 12) are never touched. Some devices that had a volume route now report `VOLUME_UNAVAILABLE` by default. That is the safe direction.
+3. **Clock:** fixed-rate UAC2 DACs now open. A clock that reports invalid after programming is refused.
+4. **Feedback:** full-speed UAC1 asynchronous DACs now start. Streams no longer die after 1 s on feedback that is slightly over capacity.
+5. **Formats:** M-Audio big-endian alternates play correctly. Format-0 alternates play as PCM.
+6. **Android:** closing a session hands capture and MIDI back to Android where the kernel reports `snd-usb-audio`.
+
+## Public API changes
+
+- **Not additive:** `AlsaQuirkFlag` is now `#[non_exhaustive]`. **The next release that carries this branch must be 0.2.0**, because Cargo treats `0.1.x → 0.1.y` as compatible. This branch bumps no version (`docs/sdk/migration.md`).
+- **Additive:**
+  - Rust: `DacCaptureStream::rate_verified()`, `AlsaQuirkFlag::applies_under`, `AlsaQuirkFlag::SWAP_RATES`, `Quirk::SwapBaseRate`, `Quirk::ForceInterfaceReset` and `usbfs_interface_driver`.
+  - JSON: `captureFormat.rate_verified`.
+  - Kotlin: `DacCaptureStream.rateVerified`.
+- **Data:**
+  - The contents of `SOURCE_QUIRKS` now come from the pinned snapshot, and the published JSON was renamed.
+  - `VerifiedOnly` now applies the delay and `GET_SAMPLE_RATE` tiers.
+
+## Follow-ups (not on this branch)
+
+Recommended before release (small, hearing-safety adjacent; found by the last re-review after the single fix wave):
+
+- **F1.** A single-unit unmute whose SET fails still leaves `muted = Some(true)` cached (`transport/volume_hw.rs` ~1199-1212). Call `publish_or_forget(gen, None)` on that path, and test it.
+- **F2.** `is_listener_output` (`transport/volume_route.rs` ~375) counts only 0x03xx terminals. Headset 0x0402, handset 0x0401 and speakerphones 0x0403-0x0405 (`uac2_termt20.txt` Table 2-4) also play to the listener and should refuse a unit-free path the same way. That is a one-line predicate change. Fix the "non-listener" wording in `decisions-volume.md` at the same time.
+
+Later:
+
+- CLK-4 filters for capture alternates.
+- Hand-back originals keyed by (interface, unit, channel). A unit re-adopted with a different channel count can currently record the library's own -40 dB as "original".
+- An Active Alternate interrupt with a stalled revalidation still stops the stream.
+- UAC3 playback on a `SWAP_RATES` device does not swap (pre-existing).
+- No `VolumeChanged` event is sent after a failed write; the getter is the truth (document).
+- Test depth: a full fake-device open for the default `GET_SAMPLE_RATE` path; a `fake_dac` duplex test for an unreadable original; call-site tests for the `SWAP_RATES` capture refusals.
+- **After rebasing onto main (PR #25):** run one test of the feedback-period cap on a usage-00 feedback endpoint (ISO-5 finds more feedback endpoints now). Re-run `pin_release_adapter.py` / `generate_evidence.py` for `release_adapters.json` and `docs/sdk/status.md`.
+
+Hardware validation still needed:
+- a full-speed UAC1 asynchronous DAC with 3-byte feedback (ISO-1);
+- a fixed-rate UAC2 DAC (CLK-1);
+- a PCM2702 DAC (VOL-1);
+- a fan-out device such as KTMicro (VOL-2);
+- one TEAC/Denon delay row and one `GET_SAMPLE_RATE` row (LIFE-1);
+- a webcam with `GET_SAMPLE_RATE` (CAP-1);
+- a DoP DAC seek, explicit and implicit (FMT-1);
+- an Android microphone and MIDI hand-back on two phones, checking logcat for `left USB interface N alone` (LIFE-2).
+
+## Rulings made during implementation
+
+Decisions the implementation needed and the plan did not settle, in the order they were made, each with its cost if wrong:
+
+1. **SWAP_RATES ownership.** Task 2 owns the flag and the NUX row; Task 7 does not duplicate them.
+2. **ISO-4 shift.** Adopt only the -3 shift without a read-back. Cost: 250/500 µs per-service devices without a read-back stay refused.
+3. **ISO-2 deadline.** It is narrower than the documented 1 s rule. Cost: a stale-feedback stream plays unlocked at the nominal rate, as on Linux.
+4. **ISO-2 "alive" reports.** Only capacity rejections and timebase candidates count; a report the unverified window rejects does not. Cost: unverified-clock DACs drifting more than 3 % still stop at 1 s.
+5. **ISO-7 tier.** SourceBacked only. Cost: Mayflower users must opt in to stop the pops.
+6. **SWAP_RATES verification.** Never reported rate-verified, on any path. Cost: the NAI-24 never shows bit-perfect-verified.
+7. **Clock invalid after the switch.** Becomes rate-unverified. It is refused when a verified rate is required, for DSD or multiplied clocks, and under `RequireVerifiedRate`; `SkipClockValidation` ignores it. Cost: such clocks are refused under the default configuration.
+8. **`AlsaQuirkFlag`.** Made `#[non_exhaustive]`. Cost: downstream exhaustive matches need a wildcard arm, and a 0.2.0 release.
+9. **SWAP_RATES admission.** Admitted despite `require_verified_rate`, because it is an opt-in row (the same precedent as `SkipSampleRateReadback`). Cost: an opted-in user who requires a verified rate gets an unverified stream.
+10. **VOL-1 and VOL-4 tier.** These rules apply under the default policy because they are safety rules. Cost: a listed unit is skipped even where it would have worked.
+11. **VOL-2 unit choice.** Exactly one unit per path: the first usable one from the IT; units in series further down are untouched. Cost: a path relies on its first unit alone, as before.
+12. **Volume failures.** On a partial multi-unit failure the loudest unit is reported. Rollback happens only when raising; a cut or mute keeps whatever it already achieved. Cost: a partial mute stays partial and is reported as `muted = None`.
+13. **No raise at the bottom.** A step or a write at or below the minimum never raises a unit sitting at 0x8000 silence, on one unit or several. Cost: the one-unit transfer sequence differs only at silence.
+14. **VOL-6 tiers.** A correction is in the default tier only when it is reporting-only and never louder than before; everything else is SourceBacked. A SourceBacked correction may write a louder raw value, because the ceiling is in corrected dB. Cost: an opted-in device whose ALSA correction is itself wrong starts above -40 dB true.
+15. **VOL-5 tolerance.** Only in the attenuating direction.
+16. **VOL-8 selectors.** A Selector passes all its inputs. Merge topologies keep the unit behind the merge, and a route with no exactly-one-unit set is refused.
+17. **Unit-free outputs.** Accepted, except listener outputs 0x03xx, which refuse the route. That exception was narrowed after the final review. Cost: a DAC with an uncontrolled headphone or speaker branch gets `VOLUME_UNAVAILABLE`; a line or digital branch plays at its fixed level.
+18. **FMT-2 tier.** Applies under the default policy (otherwise the result is noise); where it does not apply, those alternates are refused.
+19. **DESC-1 and RAW_DATA.** RAW_DATA alternates never become PCM (consistent with main's D10 change).
+20. **FMT-1 residuals.** Accepted: a repeated marker after a partly sent transfer and a short refill gap. The implicit DoP seek xrun was not accepted and was fixed.
+21. **LIFE-3.** The alternate setting controls are advisory, and the diagnostic reads are gone.
+22. **LIFE-4.** Retry only on `LIBUSB_ERROR_IO`, with backoff of 5/10/20/40/80 ms.
+23. **LIFE-5.** Not applied to implicit, duplex, playback-first or vendor-PCM streams on flagged rows. Cost: a little old audio after a seek on those streams. The clock is not re-read after the reset (ALSA parity).
+24. **Discarded music on a reset flush.** Counted as diagnostics, not as loss.
+25. **LIFE-1 default tier.** Pure delays and `GET_SAMPLE_RATE` only. Cost: those devices play unverified by default, as on Linux, with a 20 ms delay on 58 rows.
+26. **CAP-1.** Reuses `rate_gate`. The new `rate_verified` field is additive. Duplex does not hand back an unreadable original.
+27. **CAP-2.** Only alternates with a single endpoint. Multi-rate alternates with no rate control need the live rate proof, which is stricter than Linux.
+28. **CAP-3.** Drop only the bad packet's frames.
+29. **LIFE-2.** Detach only when `USBDEVFS_GETDRIVER` reports `snd-usb-audio`; skip on any other answer or an error. Cost: on builds that refuse the query, the microphone and MIDI return only after a replug.
+30. **SWAP_RATES capture.** UAC2 and UAC3 capture and duplex are refused, and originals are restored raw. Cost: NAI-24 capture is unavailable.
+31. **No version bump on this branch.** The next release must be 0.2.0.
+32. **F1 and F2 surfaced, not fixed.** They were found after the single fix wave, so they are listed as follow-ups.
