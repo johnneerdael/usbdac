@@ -950,7 +950,8 @@ through another terminal. If that lookup fails on a transfer (a RANGE read
 STALLs), the route found before stays only when the stream's terminal resolves,
 from the descriptors, to the same units and channel count. A refusal the
 descriptors cause (an ambiguous topology, a path with no unit merging into a
-controlled output or reaching a speaker or headphone output, no set with one
+controlled output or reaching a listener output such as a speaker, headphones,
+a headset or a telephone, no set with one
 unit per path) never keeps it. Otherwise the
 route is dropped, so with `require_hardware_volume` the stream is refused rather
 than played through a unit that was never lowered.
@@ -967,11 +968,14 @@ route is also refused when a path from the input with no volume unit (a
 selector or mixer input fed straight from the input) merges into an output that
 a chosen unit feeds. An output reached only by such paths does not refuse it
 when it is a line connector, S/PDIF or other external or digital terminal
-(wTerminalType 0x06xx and other non-listener types): its fixed level feeds other
-equipment. It does refuse the route when it is a listener terminal, an Output
+(wTerminalType 0x06xx), a phone line (0x0501) or an embedded sink (0x07xx): its
+level feeds other equipment or a line. It does refuse the route when it is a
+listener terminal, which would play at a level nothing lowered: an Output
 Terminal of type 0x0300-0x03FF (speaker, headphones, head-mounted display audio,
-desktop, room, communication or LFE speaker; UAC2 Terminal Types §2.3), which
-would play at a level nothing lowered. A
+desktop, room, communication or LFE speaker; UAC2 Terminal Types §2.3), a
+bi-directional terminal 0x0400-0x04FF (handset, headset, speakerphone; §2.4),
+or a telephone set (0x0502 Telephone, 0x0503 Down Line Phone, and the undefined
+0x0500; §2.5). A
 unit whose range cannot be read or used is passed over for the next unit on its
 path; a path left with none makes discovery fail, so the route is not
 controlled. A

@@ -6195,6 +6195,60 @@ mod volume_bypass_tests {
         for listener in [
             0x0300, 0x0301, 0x0302, 0x0303, 0x0304, 0x0305, 0x0306, 0x0307,
         ] {
+            assert_bare_listener_output_refused(listener);
+        }
+        // A route whose only Output Terminal is the controlled one is unchanged.
+        let only = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(10, UNIT, 0x0302)],
+        );
+        let dac = registered(&[], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &only, 2);
+        assert!(has_hardware_volume());
+        assert_eq!(dac.dac.lock().unwrap().volume[0], -40 * 256);
+    }
+
+    /// Follow-up F2 (hearing safety): the bi-directional types play to the
+    /// user's ear or room ("Hand-held", "Head-mounted bi-directional audio
+    /// device", "hands-free audio device", uac2_termt20.txt:360-394 §2.4
+    /// Table 2-4; uac1_termt10.txt:294-328), and so do the telephony terminals
+    /// with a handset or telephone set (0x0502, 0x0503, uac2_termt20.txt:
+    /// 411-418 §2.5 Table 2-5; uac1_termt10.txt:346-353). One the USB input reaches with no
+    /// unit refuses the route as a speaker or headphone output does.
+    #[test]
+    fn a_separate_headset_handset_speakerphone_or_telephone_with_no_unit_is_not_controlled() {
+        for listener in [
+            0x0400, 0x0401, 0x0402, 0x0403, 0x0404, 0x0405, 0x0500, 0x0502, 0x0503,
+        ] {
+            assert_bare_listener_output_refused(listener);
+        }
+    }
+
+    /// Follow-up F2: a phone line (0x0501, "an analog telephone line jack, an
+    /// ISDN line, a proprietary PBX interface, or a wireless link",
+    /// uac2_termt20.txt:407-409) and the embedded sinks (0x07xx, "connections
+    /// to internal audio sources or sinks", :476-480) are lines, not listener
+    /// transducers: a unit-free one beside the controlled output is accepted.
+    #[test]
+    fn a_separate_phone_line_or_embedded_sink_with_no_unit_is_still_accepted() {
+        for line in [0x0501, 0x0701, 0x0702, 0x0711] {
+            let separate = topology(
+                AudioControlProtocol::Uac2,
+                &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+                &[(10, UNIT, 0x0402), (11, USB_IT, line)],
+            );
+            let dac = registered(&[], 0);
+            discover_and_adopt(&dac, &fake_dac::device(), &separate, 2);
+            assert!(has_hardware_volume(), "{line:#06x}");
+            assert_eq!(dac.dac.lock().unwrap().volume[0], -40 * 256, "{line:#06x}");
+        }
+    }
+
+    /// IT -> FU 5 -> line out; IT -> `listener` with no unit: the route is
+    /// refused from the descriptors alone and nothing is written.
+    fn assert_bare_listener_output_refused(listener: u16) {
+        {
             // IT -> FU 5 -> line out; IT -> headphones (or speaker) with no unit.
             let separate = topology(
                 AudioControlProtocol::Uac2,
@@ -6230,16 +6284,6 @@ mod volume_bypass_tests {
                 "{listener:#06x}: no cut is reported or written"
             );
         }
-        // A route whose only Output Terminal is the controlled one is unchanged.
-        let only = topology(
-            AudioControlProtocol::Uac2,
-            &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
-            &[(10, UNIT, 0x0302)],
-        );
-        let dac = registered(&[], 0);
-        discover_and_adopt(&dac, &fake_dac::device(), &only, 2);
-        assert!(has_hardware_volume());
-        assert_eq!(dac.dac.lock().unwrap().volume[0], -40 * 256);
     }
 }
 

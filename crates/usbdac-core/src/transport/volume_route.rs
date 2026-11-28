@@ -369,12 +369,40 @@ impl<'a> PathGraph<'a> {
             .any(|terminal| terminal.b_terminal_id == entity && terminal.w_terminal_type != 0x0101)
     }
 
-    /// Whether `entity` is an Output Terminal meant to be heard by the user:
-    /// wTerminalType 0x0300-0x03FF (Output Terminal Types, uac2_termt20.txt
-    /// §2.3 :319-358; uac1_termt10.txt §2.3 :253-290).
+    /// Whether `entity` is an Output Terminal meant to be heard by the user.
+    /// The groups, from references/usb-if/text/uac2_termt20.txt (UAC1
+    /// uac1_termt10.txt has the same tables):
+    ///
+    /// - 0x0300-0x03FF, Output Terminal Types: "audible signals that are
+    ///   intended to be heard by the user" (§2.3 :319-358; UAC1 :253-291).
+    /// - 0x0400-0x04FF, Bi-directional Terminal Types, "for voice
+    ///   communication": Handset "Hand-held", Headset "Head-mounted", the
+    ///   three speakerphones "hands-free audio device" (§2.4 Table 2-4
+    ///   :360-394; UAC1 :294-328). Follow-up F2. Undefined 0x0400 counts, as
+    ///   Output Undefined 0x0300 does.
+    /// - 0x0502 Telephone ("handset is used as a bi-directional audio
+    ///   device", :411-413; UAC1 :346-348) and 0x0503 Down Line Phone ("A
+    ///   standard telephone set ... can be used as a bi-directional audio
+    ///   device", :415-418; UAC1 :350-353): both hold an earpiece. Telephony
+    ///   Undefined 0x0500 (:405) could be either, so it counts (hearing
+    ///   safety: refusing costs a hardware slider, the other way could play
+    ///   unlowered into an ear). Follow-up F2.
+    ///
+    /// Not listener terminals: 0x0501 Phone line, "an analog telephone line
+    /// jack, an ISDN line, a proprietary PBX interface, or a wireless link"
+    /// (:407-409; UAC1 :342-344), a line to the far end; External 0x06xx,
+    /// which "do not necessarily translate acoustic signals to or from the
+    /// user" (§2.6 :421-424; UAC1 :356-359); Embedded 0x07xx, "connections
+    /// to internal audio sources or sinks in a device" (§2.7 :476-480; UAC1
+    /// :399-403), none of whose output types (noise sources 0x0701/0x0702,
+    /// Radio Transmitter 0x0711, recorders) is a transducer at the user.
     fn is_listener_output(&self, entity: u8) -> bool {
         self.topology.output_terminals.iter().any(|terminal| {
-            terminal.b_terminal_id == entity && terminal.w_terminal_type & 0xff00 == 0x0300
+            terminal.b_terminal_id == entity
+                && matches!(
+                    terminal.w_terminal_type,
+                    0x0300..=0x04ff | 0x0500 | 0x0502 | 0x0503
+                )
         })
     }
 
@@ -558,7 +586,9 @@ pub(super) fn walk_volume_paths<'a, E>(
     // intended to be heard by the user", references/usb-if/text/
     // uac2_termt20.txt:319-323 §2.3, uac1_termt10.txt:253-259) would play into
     // the listener's ears at a level nothing lowered, so the route is not
-    // controlled either.
+    // controlled either. Follow-up F2: so would a bi-directional terminal
+    // (headset, handset, speakerphone, 0x04xx) or a telephone set (0x0500,
+    // 0x0502, 0x0503); `is_listener_output` cites the spec for each group.
     if walk.conflict.is_none() && !chosen.is_empty() {
         let bare = graph.outputs_reached_avoiding(terminal_link, &chosen);
         walk.conflict = bare
