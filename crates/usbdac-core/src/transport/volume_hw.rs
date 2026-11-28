@@ -1006,6 +1006,7 @@ pub(super) fn apply_android_usb_hardware_volume(
     route: &HardwareVolumeRoute,
     generation: u64,
     targets: &[i16],
+    keep_quieter: bool,
 ) -> Result<HardwareVolumeSnapshot, String> {
     let primary = route.primary();
     dev_eprintln!(
@@ -1021,10 +1022,32 @@ pub(super) fn apply_android_usb_hardware_volume(
         .map(|unit| read_channel_volumes(device, unit))
         .collect::<Result<Vec<_>, _>>()?;
     let multi = route.units().len() > 1;
+    // Review round 4, fixes 1 and 2: with `keep_quieter` (the bottom of the
+    // control, a step down) each channel takes the lower of its target and
+    // the level it reads now, so no channel is raised, and a channel at CUR
+    // 0x8000 (silence, below MIN: UAC2 5.2.5.7.2) stays silent rather than
+    // rising to MIN. The clamp uses the same read as the rollback below.
+    let channel_targets: Vec<Vec<i16>> = previous
+        .iter()
+        .zip(targets)
+        .map(|(channels, &target)| {
+            channels
+                .iter()
+                .map(|&now| {
+                    if keep_quieter {
+                        target.min(now)
+                    } else {
+                        target
+                    }
+                })
+                .collect()
+        })
+        .collect();
     // What each channel is at, as far as this library knows.
     let mut believed = previous.clone();
     let mut written: Vec<(usize, usize)> = Vec::new();
-    for (unit_index, (unit, &target)) in route.units().iter().zip(targets).enumerate() {
+    for (unit_index, (unit, unit_targets)) in route.units().iter().zip(&channel_targets).enumerate()
+    {
         for (channel_index, &channel) in unit.volume_channels.iter().enumerate() {
             let unchanged = SESSION_STATE
                 .lock()
@@ -1033,12 +1056,24 @@ pub(super) fn apply_android_usb_hardware_volume(
             if !unchanged {
                 let error = "USB volume route changed before write".to_string();
                 return stop_route_write(
-                    device, route, generation, &previous, targets, &written, believed, error,
+                    device,
+                    route,
+                    generation,
+                    &previous,
+                    &channel_targets,
+                    &written,
+                    believed,
+                    error,
                 );
             }
+            let target = unit_targets[channel_index];
             // On a route of several units a channel already at its target is
             // not written (a silent primary is never sent the silence code).
-            if multi && previous[unit_index][channel_index] == target {
+            // On one unit only a channel kept below its target is skipped (a
+            // silent one), so every other one-unit transfer is as before.
+            if previous[unit_index][channel_index] == target
+                && (multi || target != targets[unit_index])
+            {
                 continue;
             }
             written.push((unit_index, channel_index));
@@ -1057,7 +1092,14 @@ pub(super) fn apply_android_usb_hardware_volume(
                 let known = &mut believed[unit_index][channel_index];
                 *known = (*known).max(target);
                 return stop_route_write(
-                    device, route, generation, &previous, targets, &written, believed, error,
+                    device,
+                    route,
+                    generation,
+                    &previous,
+                    &channel_targets,
+                    &written,
+                    believed,
+                    error,
                 );
             }
             // Not confirmed by a read yet (review round 3, fix 1): the unit may
@@ -1071,7 +1113,14 @@ pub(super) fn apply_android_usb_hardware_volume(
         Ok(read) => read,
         Err(error) if multi => {
             return stop_route_write(
-                device, route, generation, &previous, targets, &written, believed, error,
+                device,
+                route,
+                generation,
+                &previous,
+                &channel_targets,
+                &written,
+                believed,
+                error,
             )
         }
         Err(error) => return Err(error),
@@ -1080,8 +1129,16 @@ pub(super) fn apply_android_usb_hardware_volume(
     for (known, &raw) in believed.iter_mut().zip(&raws) {
         known.iter_mut().for_each(|level| *level = raw);
     }
-    for ((unit, &target), raw) in route.units().iter().zip(targets).zip(raws) {
-        if raw != target {
+    for (((unit, &requested), channels), raw) in route
+        .units()
+        .iter()
+        .zip(targets)
+        .zip(&channel_targets)
+        .zip(raws)
+    {
+        let expected = crate::volume_control::common_channel_volume(channels);
+        let target = expected.unwrap_or(requested);
+        if expected != Some(raw) {
             dev_eprintln!(
                 "[VolFlow] post-SET_CUR volume mismatch on unit {}: expected raw {target} got {raw}",
                 unit.feature_unit_id
@@ -1096,7 +1153,14 @@ pub(super) fn apply_android_usb_hardware_volume(
                 unit.feature_unit_id
             );
             return stop_route_write(
-                device, route, generation, &previous, targets, &written, believed, error,
+                device,
+                route,
+                generation,
+                &previous,
+                &channel_targets,
+                &written,
+                believed,
+                error,
             );
         }
     }
@@ -1116,7 +1180,7 @@ fn stop_route_write(
     route: &HardwareVolumeRoute,
     generation: u64,
     previous: &[Vec<i16>],
-    targets: &[i16],
+    targets: &[Vec<i16>],
     written: &[(usize, usize)],
     mut believed: Vec<Vec<i16>>,
     error: String,
@@ -1124,7 +1188,7 @@ fn stop_route_write(
     for &(unit_index, channel_index) in written {
         let unit = &route.units()[unit_index];
         let was = previous[unit_index][channel_index];
-        if targets[unit_index] <= was {
+        if targets[unit_index][channel_index] <= was {
             continue;
         }
         if write_feature_unit_i16_control(
@@ -1203,45 +1267,49 @@ pub(crate) fn read_volume_state() -> Result<VolumeState, String> {
 }
 
 /// Sets the primary unit to `target_raw` and every other unit to follow it.
-/// Sets the primary unit to `target_raw` and every other unit to follow it.
-/// Caller holds HARDWARE_VOLUME_MUTEX.
+/// `step_up` is a step up: the host asked to raise the level, also from
+/// silence to the floor. Caller holds HARDWARE_VOLUME_MUTEX.
 fn write_volume_raw_locked(
     state: &SessionState,
     route: &HardwareVolumeRoute,
     target_raw: i16,
+    step_up: bool,
 ) -> Result<VolumeState, String> {
+    let curve = playback_volume_curve();
+    let floor = route.primary_floor_raw(curve);
+    // A level at or below the floor (set_db(-inf) and set_fraction(0) map to
+    // MIN, which is the floor on one unit) is the bottom of the control.
+    let bottom = !step_up && target_raw <= floor;
     // Never below what every unit can follow (review fix 2). A one-unit route
-    // has no such floor. Review round 3, fix 2: a level at or below the floor
-    // lands on the floor or stays where the primary is if that is quieter, so
-    // a silent primary is never lifted out of silence.
+    // has no such floor.
     let target_raw = if route.units().len() > 1 {
-        let floor = route.primary_floor_raw(playback_volume_curve());
-        if target_raw <= floor {
-            let current = read_channel_volumes(&state.device, route.primary())
-                .inspect_err(|e| set_hardware_volume_error(Some(e.clone())))?;
-            floor.min(current.into_iter().min().unwrap_or(floor))
-        } else {
-            target_raw
-        }
+        target_raw.max(floor)
     } else {
         target_raw
     };
-    let targets = route.targets(target_raw, playback_volume_curve());
-    write_targets_locked(state, route, &targets)
+    let targets = route.targets(target_raw, curve);
+    // Review round 4, fixes 1 and 2: at the bottom every unit, the primary
+    // included, keeps its level where that is quieter than its target, as a
+    // step down does (round 3, fix 3). A silent unit is never lifted out of
+    // silence, on one unit or several, and no unit is raised to the floor.
+    write_targets_locked(state, route, &targets, bottom)
 }
 
 /// Writes one level per unit (`targets`, in unit order) and publishes the
-/// state read back. Caller holds HARDWARE_VOLUME_MUTEX.
+/// state read back. With `keep_quieter`, a channel already below its target
+/// stays where it is. Caller holds HARDWARE_VOLUME_MUTEX.
 fn write_targets_locked(
     state: &SessionState,
     route: &HardwareVolumeRoute,
     targets: &[i16],
+    keep_quieter: bool,
 ) -> Result<VolumeState, String> {
     let snapshot = apply_android_usb_hardware_volume(
         &state.device,
         route,
         state.hardware_volume_generation,
         targets,
+        keep_quieter,
     )
     .inspect_err(|e| {
         dev_eprintln!("[VolFlow] SET_CUR failed: {e}");
@@ -1257,14 +1325,14 @@ pub(crate) fn write_volume_db(db: f64) -> Result<VolumeState, String> {
     let _hold = HARDWARE_VOLUME_MUTEX.lock();
     let (state, route) = volume_route()?;
     let target_raw = playback_volume_curve().target_db(db, &route.primary().ranges);
-    write_volume_raw_locked(&state, &route, target_raw)
+    write_volume_raw_locked(&state, &route, target_raw, false)
 }
 
 pub(crate) fn write_volume_fraction(fraction: f64) -> Result<VolumeState, String> {
     let _hold = HARDWARE_VOLUME_MUTEX.lock();
     let (state, route) = volume_route()?;
     let target_raw = playback_volume_curve().target_fraction(fraction, &route.primary().ranges);
-    write_volume_raw_locked(&state, &route, target_raw)
+    write_volume_raw_locked(&state, &route, target_raw, false)
 }
 
 /// Moves the level by `1/steps` of the 0..1 curve, and by at least one DAC
@@ -1320,7 +1388,7 @@ pub(crate) fn step_volume(direction: i8, steps: u8) -> Result<VolumeState, Strin
             .map(|(target, &now)| target.min(now))
             .collect();
         if targets != raws {
-            return write_targets_locked(&state, &route, &targets);
+            return write_targets_locked(&state, &route, &targets, true);
         }
     }
     if target_raw == snapshot.raw {
@@ -1328,7 +1396,7 @@ pub(crate) fn step_volume(direction: i8, steps: u8) -> Result<VolumeState, Strin
         publish_hardware_volume_snapshot(state.hardware_volume_generation, volume)?;
         return Ok(volume);
     }
-    write_volume_raw_locked(&state, &route, target_raw)
+    write_volume_raw_locked(&state, &route, target_raw, direction > 0)
 }
 
 /// Sets the master mute of every unit and verifies it by reading it back.

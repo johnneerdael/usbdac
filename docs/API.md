@@ -903,22 +903,26 @@ route's units (`range().min_db` is that level), so no unit is ever clamped up
 above the primary. After the start-up step every unit is brought down to the
 quietest unit's level (with `StartupVolume::Keep` too), on each unit's own
 steps; alignment only ever lowers. A silent primary (CUR 0x8000) stays silent
-and the other units go to their minimum. A primary below another unit's minimum
+and the other units go to their minimum or stay silent. A primary below another unit's minimum
 could only be made honest by raising it, so such a route is not offered. A step
 down never raises the level (from the silence code, a one-unit route writes
-nothing). When a write fails part-way on one unit, a raise (volume up, unmute)
+nothing); a step up is a raise the host asked for, so from silence it goes to
+the floor. When a write fails part-way on one unit, a raise (volume up, unmute)
 is rolled back on the units already changed, best effort; a cut (volume down,
 mute) keeps the progress made, so a branch the user turned down or silenced is
 not turned back up. Either way the level published is the loudest unit's, from
 a fresh read or, where a unit cannot be read, from what the library last knew,
 counting a write it could not read back at the louder of the level before and
 the level written; `muted` is unknown when the units disagree. A level at or
-below `range().min_db` lands on that floor, or stays where the primary is when
-that is quieter, so a silent primary stays silent (the others go to their
-minimum). A step down moves every unit down to its follow level or leaves it,
+below `range().min_db` (`set_db(f64::NEG_INFINITY)`, `set_fraction(0.0)`) is
+the bottom of the control: every unit goes to its level at that floor, or stays
+where it is when that is quieter, so no unit is raised and a silent unit (CUR
+0x8000) stays silent. A step down moves every unit down to its follow level or leaves it,
 so units out of step after a cut that stopped part-way come down too. `set_mute` needs a
 writable master mute on every unit, and `muted` reads true only when every unit
-is muted. A one-unit route behaves exactly as before.
+is muted. A one-unit route behaves as before, with one exception: from the
+silence code neither a step down nor the bottom of the control writes anything,
+where both used to write MIN and so raise the level.
 
 ```rust
 volume.range() -> Result<VolumeRange>             // { min_db, max_db, res_db }

@@ -4235,6 +4235,111 @@ mod volume_unit_set_tests {
         assert_eq!(write_volume_db(-30.0).unwrap().db, -30.0);
     }
 
+    /// Clears every volume write the fake has recorded so far.
+    fn forget_writes(dac: &Registered) {
+        let mut fake = dac.dac.lock().unwrap();
+        fake.volume_writes.clear();
+        fake.units
+            .values_mut()
+            .for_each(|unit| unit.volume_writes.clear());
+    }
+
+    fn no_volume_writes(dac: &Registered) -> bool {
+        let fake = dac.dac.lock().unwrap();
+        fake.volume_writes.is_empty()
+            && fake
+                .units
+                .values()
+                .all(|unit| unit.volume_writes.is_empty())
+    }
+
+    /// Round 4, fix 1: alignment leaves a silent unit silent, so a DAC whose
+    /// units both come up at 0x8000 is offered with both silent. The bottom of
+    /// the control then writes nothing: no unit rises out of silence.
+    #[test]
+    fn the_bottom_of_the_control_keeps_every_silent_unit_silent() {
+        let silence = crate::volume::RAW_SILENCE;
+        let dac = registered(&[SECOND], silence);
+        open(&dac, &fan_out());
+        assert!(has_hardware_volume());
+        assert_eq!(levels(&dac), (silence, silence));
+        forget_writes(&dac);
+        assert_eq!(
+            write_volume_db(f64::NEG_INFINITY).unwrap().db,
+            f64::NEG_INFINITY
+        );
+        assert_eq!(write_volume_fraction(0.0).unwrap().db, f64::NEG_INFINITY);
+        assert_eq!(write_volume_db(-90.0).unwrap().db, f64::NEG_INFINITY);
+        assert!(no_volume_writes(&dac), "a silent unit was written");
+        assert_eq!(levels(&dac), (silence, silence));
+    }
+
+    /// Round 4, fix 1: the primary at the floor and a silent other unit. The
+    /// bottom of the control does not give the silent unit the floor.
+    #[test]
+    fn the_bottom_of_the_control_does_not_lift_a_silent_other_unit() {
+        let silence = crate::volume::RAW_SILENCE;
+        let dac = registered(&[SECOND], 0);
+        set_unit(&dac, UNIT, silence);
+        open(&dac, &fan_out());
+        let route = crate::transport::api::volume_route_signature().unwrap();
+        assert_eq!(route.primary().feature_unit_id, SECOND);
+        assert_eq!(levels(&dac).0, silence, "alignment leaves FU 5 silent");
+        // -80 dB is the floor too: setting it must not lift FU 5 either.
+        write_volume_db(-80.0).unwrap();
+        assert_eq!(
+            levels(&dac),
+            (silence, -80 * DB),
+            "the primary at the floor"
+        );
+        forget_writes(&dac);
+        write_volume_db(f64::NEG_INFINITY).unwrap();
+        write_volume_fraction(0.0).unwrap();
+        let fake = dac.dac.lock().unwrap();
+        assert!(
+            fake.volume_writes.is_empty(),
+            "FU 5 was written: {:?}",
+            fake.volume_writes
+        );
+        assert_eq!(fake.volume[0], silence);
+        drop(fake);
+        // From above the floor the primary comes down; FU 5 stays silent.
+        write_volume_db(-30.0).unwrap();
+        set_unit(&dac, UNIT, silence);
+        forget_writes(&dac);
+        write_volume_db(f64::NEG_INFINITY).unwrap();
+        assert_eq!(levels(&dac), (silence, -80 * DB));
+        assert!(dac.dac.lock().unwrap().volume_writes.is_empty());
+    }
+
+    /// Round 4, fix 1: a unit below the level it would follow at the floor
+    /// (its own minimum is lower than the route's floor) is not raised to it.
+    #[test]
+    fn the_bottom_of_the_control_does_not_raise_a_unit_below_the_floor() {
+        let dac = registered(&[SECOND], 0);
+        dac.dac
+            .lock()
+            .unwrap()
+            .units
+            .get_mut(&SECOND)
+            .unwrap()
+            .range = RawRange {
+            min: -60 * DB,
+            max: 0,
+            resolution: DB,
+        };
+        set_unit(&dac, UNIT, -80 * DB);
+        open(&dac, &fan_out());
+        let route = crate::transport::api::volume_route_signature().unwrap();
+        assert_eq!(route.primary().feature_unit_id, SECOND);
+        assert_eq!(levels(&dac), (-80 * DB, -60 * DB));
+        forget_writes(&dac);
+        assert_eq!(write_volume_db(f64::NEG_INFINITY).unwrap().db, -60.0);
+        assert_eq!(write_volume_fraction(0.0).unwrap().db, -60.0);
+        assert!(no_volume_writes(&dac), "FU 5 was raised to -60 dB");
+        assert_eq!(levels(&dac), (-80 * DB, -60 * DB));
+    }
+
     /// Round 3, fix 3: after a cut that stopped part-way, a step down brings
     /// the louder branch down instead of stopping at the primary's floor.
     #[test]
@@ -4423,6 +4528,83 @@ mod volume_unit_set_tests {
         let state = step_volume(-1, 16).unwrap();
         assert_eq!(state.db, f64::NEG_INFINITY);
         assert!(dac.dac.lock().unwrap().volume_writes.is_empty());
+    }
+
+    /// Round 4, fix 2 (controller ruling): on a one-unit route the bottom of
+    /// the control from the silence code writes nothing either; MIN would
+    /// raise the level out of silence.
+    #[test]
+    fn the_bottom_of_the_control_from_silence_writes_nothing() {
+        let dac = Registered::new(false, true);
+        dac.dac.lock().unwrap().volume = [crate::volume::RAW_SILENCE; 3];
+        assert_eq!(
+            write_volume_db(f64::NEG_INFINITY).unwrap().db,
+            f64::NEG_INFINITY
+        );
+        assert_eq!(write_volume_fraction(0.0).unwrap().db, f64::NEG_INFINITY);
+        assert_eq!(write_volume_db(-200.0).unwrap().db, f64::NEG_INFINITY);
+        let fake = dac.dac.lock().unwrap();
+        assert!(fake.volume_writes.is_empty(), "{:?}", fake.volume_writes);
+        assert_eq!(fake.volume, [crate::volume::RAW_SILENCE; 3]);
+        drop(fake);
+        // A level above MIN is the host's explicit choice.
+        assert_eq!(write_volume_db(-30.0).unwrap().db, -30.0);
+    }
+
+    /// Round 4: a step up is the host's explicit raise, also from silence,
+    /// where its first step can be MIN itself.
+    #[test]
+    fn a_step_up_from_silence_still_raises() {
+        for steps in [16, 255] {
+            let dac = Registered::new(false, true);
+            dac.dac.lock().unwrap().volume = [crate::volume::RAW_SILENCE; 3];
+            let state = step_volume(1, steps).unwrap();
+            assert!(state.db >= -80.0, "{steps}: {}", state.db);
+            assert!(!dac.dac.lock().unwrap().volume_writes.is_empty());
+        }
+        let silence = crate::volume::RAW_SILENCE;
+        let dac = registered(&[SECOND], silence);
+        open(&dac, &fan_out());
+        for _ in 0..2 {
+            step_volume(1, 255).unwrap();
+        }
+        let (other, primary) = levels(&dac);
+        assert!(
+            primary >= -80 * DB && other >= -80 * DB,
+            "{other} {primary}"
+        );
+    }
+
+    /// Round 4, fix 2: from any level other than silence the bottom of a
+    /// one-unit route sends the transfers it always did, MIN included.
+    #[test]
+    fn the_bottom_of_a_one_unit_route_sends_the_same_transfers_as_before() {
+        const IN: u8 = 0xa1;
+        const OUT: u8 = 0x21;
+        const VOL: u16 = 0x0200;
+        const MUTE: u16 = 0x0100;
+        let (get, set) = (1, 1);
+        for start in [-30 * DB, -80 * DB] {
+            let dac = Registered::new(false, true);
+            dac.set_levels(start, start);
+            dac.dac.lock().unwrap().requests.clear();
+            assert_eq!(write_volume_db(f64::NEG_INFINITY).unwrap().db, -80.0);
+            let fake = dac.dac.lock().unwrap();
+            let transcript: Vec<_> = fake
+                .requests
+                .iter()
+                .map(|r| (r.request_type, r.request, r.unit, r.selector, r.channel))
+                .collect();
+            #[rustfmt::skip]
+            let before = vec![
+                // Rollback snapshot, write, verify.
+                (IN, get, UNIT, VOL, 1), (IN, get, UNIT, VOL, 2),
+                (OUT, set, UNIT, VOL, 1), (OUT, set, UNIT, VOL, 2),
+                (IN, get, UNIT, VOL, 1), (IN, get, UNIT, VOL, 2), (IN, get, UNIT, MUTE, 0),
+            ];
+            assert_eq!(transcript, before, "from {start}");
+            assert_eq!(fake.volume_writes, vec![(1, -80 * DB), (2, -80 * DB)]);
+        }
     }
 
     /// The same on a multi-unit route with a silent primary.
