@@ -1,21 +1,21 @@
 # Grounding fixes: resolution handover
 
-**Date:** 2026-11-28 · **Branch:** `fix/grounding-findings` (local, not pushed) · **Range:** `3025f25..1fb799a` (71 commits, plus this record)
+**Date:** 2026-11-28 · **Branch:** `fix/grounding-findings` (local, not pushed) · **Range:** `3025f25..4258a7b` (76 commits, plus this record)
 **Report this resolves:** [`grounding-validation-2026-11-28.md`](grounding-validation-2026-11-28.md) · **Plan:** [`grounding-fix-plan-2026-11-28.md`](grounding-fix-plan-2026-11-28.md)
 
-All 30 Critical, High and Medium findings are fixed: 1 Critical, 8 High and 21 Medium rows. Each fix follows the pinned ALSA source (`references/linux/`, mainline `7cd8495c0f16`) or the USB-IF spec text (`references/usb-if/`). Each was test-first, then reviewed for spec compliance and code quality, and taken through fix rounds until approved. A final whole-branch review and one fix wave followed, then the two follow-ups F1 and F2 that the last re-review found, then four of the residual items (R1-R4 below) and one follow-up to R1 (`1fb799a`). **Nothing has been tested on hardware.**
+All 30 Critical, High and Medium findings are fixed: 1 Critical, 8 High and 21 Medium rows. Each fix follows the pinned ALSA source (`references/linux/`, mainline `7cd8495c0f16`) or the USB-IF spec text (`references/usb-if/`). Each was test-first, then reviewed for spec compliance and code quality, and taken through fix rounds until approved. A final whole-branch review and one fix wave followed, then the two follow-ups F1 and F2 that the last re-review found, then four of the residual items (R1-R4 below), one follow-up to R1 (`1fb799a`) and four minor follow-ups (M1-M4 below). **Nothing has been tested on hardware.**
 
-## Verification at head `1fb799a`
+## Verification at head `4258a7b`
 
 | Check | Result |
 |---|---|
 | `cargo fmt --all -- --check` | clean |
 | `cargo +1.91.1 clippy --workspace --all-targets --locked -- -D warnings` (the toolchain CI pins) | clean |
-| `cargo test --workspace --locked` | 1398 passed, 0 failed (baseline 1161; 1383 at `0b82938`; 1397 at `cfe5c74`) |
-| `./gradlew --offline :usbdac:testDebugUnitTest` | 382 passed, 0 failed, 2 skipped (run at `7501e66`; the fix wave, the F1/F2 follow-ups, R1-R4 and the R1 follow-up changed no Kotlin or JNI code) |
-| Trial merge with `origin/main` (PR #25, Topping D10) | textually clean; usbdac-core tests pass on the merge (final review, `7501e66`; not repeated for R1-R4) |
+| `cargo test --workspace --locked` | 1400 passed, 0 failed (baseline 1161; 1383 at `0b82938`; 1397 at `cfe5c74`; 1398 at `1fb799a`) |
+| `./gradlew --offline :usbdac:testDebugUnitTest` | 382 passed, 0 failed, 2 skipped (run at `7501e66`; the fix wave, the F1/F2 follow-ups, R1-R4, the R1 follow-up and M1-M4 changed no Kotlin or JNI code) |
+| Trial merge with `origin/main` (PR #25, Topping D10) | textually clean; usbdac-core tests pass on the merge (final review, `7501e66`; not repeated for R1-R4 or M1-M4) |
 
-The fmt, clippy and test rows were run in a clean worktree of `1fb799a`, because the main working tree held another session's uncommitted edits.
+The fmt, clippy and test rows were run in a clean worktree of `4258a7b`, because the main working tree held another session's uncommitted edits.
 
 Two failures exist outside this change and were already present: clippy on the local stable toolchain (1.100) at `playback.rs:300`, and Android-target-only clippy at `crates/usbdac-jni/src/aaudio/ffi.rs:143`. CI runs neither.
 
@@ -98,11 +98,20 @@ Residual items resolved on this branch afterwards (R1-R4):
 | R3 (VOL-2) | Hand-back originals are keyed per (interface, unit, channel): a re-adoption with another channel set, range or curve records only the channels with no original, each channel is in one record and is restored once. | `b2ce69f` | |
 | R4 (LIFE-3) | The Active Alternate Setting read the status monitor sends after an interrupt or during revalidation is advisory: a stall, failed transfer or short reply is logged and streaming continues; only a well-formed CUR naming another alternate stops it. A strict read of the same address keeps the strict contract. | `94a86da` | |
 
+Minor follow-ups resolved on this branch afterwards (M1-M4):
+
+| ID | Resolution | Commit | Residual |
+|---|---|---|---|
+| M1 | One multiplier test: `scan::uac2_choice_has_multiplier` and the inline hop match in `clock::prove_uac2_clock_choice` are gone; both use `clock::has_multiplier` and its per-hop `is_multiplier_hop`. Pure refactor. | `aacc750` | |
+| M2 | Exact errors in `swap_rates_duplex_capture_refuses_a_read_only_or_unranged_source`: a GET_RANGE that misses the rate or is empty is `Unsupported`; a failed GET_RANGE is `Control` with the transfer's message. | `9d621fd` | |
+| M3 | The cited `clock.c` blocks are complete: 654-660 (the `ALWAYS_SET_RATE` skip closes at 660) and 606-610 (the writeable check returns at 610), in code comments and here. | `30b79e9` | |
+| M4 | Call-site coverage for the duplex `SWAP_RATES` source: `Attachment::configure_swap_capture_source` runs `configure_swap_capture_source_with` over a small `SwapDuplexClock` trait (input clock, factor proof, raw GET_CUR, wire SET_CUR, GET_RANGE) that the device handle and a test fake implement; the steps and their order are unchanged. Tests pin the whole step sequence: one swapped SET after the factor proof, GET_RANGE and raw original, also when the raw GET_CUR reads the request; the original recorded raw before the SET; nothing after the clock lookup for a root playback owns; `RequireVerifiedRate`, a multiplied clock, a read-only or undescribed source, a missed, empty or failed GET_RANGE and a vanished clock refusing before any SET with their exact errors. | `4258a7b` | `open_capture` and `duplex::prepare_endpoint` are still not driven end to end (see Later). |
+
 Later:
 
 - UAC3 playback on a `SWAP_RATES` device does not swap (pre-existing); UAC3 capture on it is refused until it does.
 - No `VolumeChanged` event is sent after a failed write; the getter is the truth (document).
-- Test depth: a full fake-device open for the default `GET_SAMPLE_RATE` path; a `fake_dac` duplex test for an unreadable original. The `SWAP_RATES` capture tests drive the seams the call sites use (`swap_rates_capture_preflight`, `activate_swap_capture`, `program_swap_duplex_source`, `program_swap_route_source`, the swapped hand-back); no test opens `open_capture` or `duplex::prepare_endpoint` end to end, since no test can construct a `ClaimedHandle`.
+- Test depth: a full fake-device open for the default `GET_SAMPLE_RATE` path; a `fake_dac` duplex test for an unreadable original. The `SWAP_RATES` capture tests drive the seams the call sites use (`swap_rates_capture_preflight`, `activate_swap_capture`, `program_swap_duplex_source`, `program_swap_route_source`, the swapped hand-back) and, since M4, the duplex source call site itself (`configure_swap_capture_source_with`). No test opens `open_capture` or `duplex::prepare_endpoint` end to end, since no test can construct a `ClaimedHandle`. A seam confined to those two functions cannot pin what matters there: the swapped SET and the absence of a raw-equality skip on capture happen inside `clock::select_capture_clock_route` (its `CaptureClockIo` frequency step) and `configure_capture_endpoint_guarded`, and the UAC1 `GET_SAMPLE_RATE` skip of GET_CUR happens inside `clock::get_uac1_sampling_frequency`. Pinning those at the call sites needs a control-transfer-level trait (SAM_FREQ GET/SET_CUR and GET_RANGE, Clock Validity, selector pins, multiplier controls, UAC1 endpoint SET/GET_CUR, SET_INTERFACE and alternate availability, the raw configuration bytes and claimed interfaces) threaded through `select_capture_clock_route`, `restore_capture_clock_route`, `prove_uac2_clock_choice`, `verify_uac2_clock_factors`, `get_wire_frequency`, `strict_implicit_clock`, `owning_clock_graph`, `stop_complete_capture_clock_function`, `verify_standard_capture`, `configure_capture_endpoint_guarded` and the UAC1 rate helpers, plus a split of `open_capture` into device setup (session, claim, discovery, worker) and the sequence after the endpoint is chosen, and a fake that models a UAC2 clock graph. That restructuring was not done. `prepare_endpoint` itself sends no clock write: its only `SWAP_RATES` decision is the preflight it runs first.
 - **After rebasing onto main (PR #25):** run one test of the feedback-period cap on a usage-00 feedback endpoint (ISO-5 finds more feedback endpoints now). Re-run `pin_release_adapter.py` / `generate_evidence.py` for `release_adapters.json` and `docs/sdk/status.md`.
 
 Hardware validation still needed:
