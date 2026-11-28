@@ -604,6 +604,13 @@ its clock and validates a fresh report. A valid standard report takes
 precedence, and feedback lock starts fresh on every stream. The feedback
 poll interval defines when to read a report.
 
+Without that readback, a high-speed report that reads eight times nominal
+(16.16 per 1 ms frame, or three-byte 10.14 per frame) is rescaled by the
+power-of-two shift Linux's `snd_usb_handle_sync_urb` finds, but only after
+three consecutive completions agree and the rescaled value passes the rate
+window and packet capacity. At a 1 ms data interval this also covers 16.16
+per OUT service interval.
+
 `Quirk::ExplicitFeedbackPerServiceInterval` can force the alternate units
 when a trace establishes them and clock readback is unavailable. Scope the
 override to the affected VID/PID. The [Linux UAC2 gadget implementation](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/drivers/usb/gadget/function/u_audio.c#L100-L147)

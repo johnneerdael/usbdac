@@ -1251,10 +1251,15 @@ pub(super) struct FeedbackCounters {
     selected_timebase: Option<FeedbackTimebase>,
     service_interval_confirmations: u8,
     redetecting: bool,
-    /// Locked power-of-two shift for four-byte bus-timebase reports, as ALSA's
+    /// Locked power-of-two shift for bus-timebase reports, as ALSA's
     /// `ep->freqshift`: `None` until the first report, then 0 (Q16.16) or
-    /// `PADDED_Q10_14_SHIFT`. Cleared by an out-of-window report.
+    /// `PADDED_Q10_14_SHIFT`, or a confirmed high-speed shift (ISO-4).
+    /// Cleared by an out-of-window report.
     feedback_shift: Option<i32>,
+    /// High-speed shift seen in consecutive completions, awaiting
+    /// `SERVICE_INTERVAL_CONFIRMATIONS` before it is locked.
+    shift_candidate: Option<i32>,
+    shift_confirmations: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1269,6 +1274,9 @@ const SERVICE_INTERVAL_CONFIRMATIONS: u8 = 3;
 /// 5.12.4.2 defines 10.14 in 3 bytes for full speed, 16.16 in 4 bytes for high
 /// speed; ALSA endpoint.c:1855-1863 notes devices that mix them up).
 const PADDED_Q10_14_SHIFT: i32 = 2;
+
+/// A per-1 ms-frame value read as per 125 us microframe reads 8x high.
+const HIGH_SPEED_PER_FRAME_SHIFT: i32 = -3;
 
 /// ALSA endpoint.c snd_usb_handle_sync_urb:1889-1905: shift the first report
 /// left or right until it lies within -25%..+50% of nominal, and return that
@@ -1289,10 +1297,44 @@ fn alsa_feedback_shift(frames: f64, nominal: f64) -> Option<i32> {
     Some(shift)
 }
 
-/// Shifts whose result names a defined feedback encoding. 0 is the plain
-/// decode; PADDED_Q10_14_SHIFT is Q10.14 carried in a Q16.16 slot.
-fn accepted_feedback_shift(shift: i32, shift_eligible: bool) -> bool {
-    shift == 0 || (shift_eligible && shift == PADDED_Q10_14_SHIFT)
+/// Which of ALSA's power-of-two shifts (endpoint.c:1894-1908) name a defined
+/// feedback encoding for this report, relative to the driver's own decode.
+#[derive(Clone, Copy)]
+struct ShiftContext {
+    /// Bus-timebase report that may carry a shift at all (not Tenor, not a
+    /// per-service quirk or inferred OUT-service timebase).
+    eligible: bool,
+    report_len: usize,
+    speed: Speed,
+}
+
+impl ShiftContext {
+    /// Locked on the first report: the padded Q10.14 shift.
+    fn immediate(self, shift: i32) -> bool {
+        self.eligible && self.report_len == 4 && shift == PADDED_Q10_14_SHIFT
+    }
+
+    /// ISO-4, adopted only after three confirming completions. ALSA's comment
+    /// (endpoint.c:1854-1866) notes that "many high speed devices use a wrong
+    /// interpretation". On high speed, shift -3 is a value per 1 ms USB frame
+    /// read as per 125 us microframe: 16.16 per frame in 4 bytes at any data
+    /// interval (at bInterval 4 that is also 16.16 per OUT service interval,
+    /// needing no clock readback), or the full-speed 10.14 per-frame format
+    /// sent in 3 bytes (USB 2.0 section 5.12.4.2).
+    ///
+    /// The 250/500 us per-OUT-service units (shift -1/-2) stay with the
+    /// readback-proven OUT-service inference. Other shifts name no encoding,
+    /// so no corrupt report can select them.
+    fn confirmed(self, shift: i32) -> bool {
+        self.eligible
+            && self.speed == Speed::High
+            && matches!(self.report_len, 3 | 4)
+            && shift == HIGH_SPEED_PER_FRAME_SHIFT
+    }
+
+    fn accepted(self, shift: i32) -> bool {
+        shift == 0 || self.immediate(shift) || self.confirmed(shift)
+    }
 }
 
 /// ISO-2: whether a report rejected by our window is still a real rate
@@ -1303,12 +1345,10 @@ fn accepted_feedback_shift(shift: i32, shift_eligible: bool) -> bool {
 /// report counts as alive only when that shift is one of ours and the
 /// shifted value is inside ALSA's window, so undecodable garbage still lets
 /// the terminal deadline expire.
-fn rejected_report_is_alive(raw_frames: f64, nominal: f64, shift_eligible: bool) -> bool {
+fn rejected_report_is_alive(raw_frames: f64, nominal: f64, shifts: ShiftContext) -> bool {
     alsa_feedback_shift(raw_frames, nominal).is_some_and(|shift| {
         let shifted = raw_frames * 2f64.powi(shift);
-        accepted_feedback_shift(shift, shift_eligible)
-            && shifted >= nominal * 0.875
-            && shifted <= nominal * 1.5
+        shifts.accepted(shift) && shifted >= nominal * 0.875 && shifted <= nominal * 1.5
     })
 }
 
@@ -1482,6 +1522,7 @@ fn inspect_feedback_packets_with_compatibility(
     let mut offset = 0usize;
     let mut newest = None;
     let mut newest_service_interval = None;
+    let mut newest_shift_candidate = None;
     let mut conflicting_report = false;
     // Tenor's bounded correction defines its bus units; inference must not
     // reinterpret a report rejected by that correction as a different timebase.
@@ -1517,14 +1558,20 @@ fn inspect_feedback_packets_with_compatibility(
             }
         }) {
             // ALSA's feedback-format autodetection (endpoint.c:1889-1924) for
-            // four-byte bus-timebase reports at full and high speed. Tenor
-            // correction and the confirmed OUT-service timebase keep their own
-            // units and are never re-shifted.
-            let shift_eligible = bytes.len() == 4
+            // four-byte bus-timebase reports at full and high speed, and
+            // three-byte ones at high speed (ISO-4). Tenor correction and the
+            // confirmed OUT-service timebase keep their own units and are never
+            // re-shifted.
+            let shift_eligible = (bytes.len() == 4 && matches!(speed, Speed::Full | Speed::High)
+                || bytes.len() == 3 && speed == Speed::High)
                 && !per_service
                 && !inferred_service_interval
-                && compatibility.tenor_nominal_q16.is_none()
-                && matches!(speed, Speed::Full | Speed::High);
+                && compatibility.tenor_nominal_q16.is_none();
+            let shifts = ShiftContext {
+                eligible: shift_eligible,
+                report_len: bytes.len(),
+                speed,
+            };
             let locked_shift = counters.feedback_shift.filter(|_| shift_eligible);
             if !inferred_service_interval || matches!(bytes.len(), 4 | 8) {
                 decoded = match compatibility.tenor_nominal_q16 {
@@ -1605,23 +1652,33 @@ fn inspect_feedback_packets_with_compatibility(
                             scheduler.feedback_rate_is_plausible(*frames)
                                 && frames.ceil() <= max_frames as f64
                         });
-                    // First report: adopt the shift ALSA's search finds only
-                    // when it is the padded-Q10.14 one. A per-frame high-speed
-                    // scale (shift -3) belongs to the confirmed timebase
-                    // inference above; other shifts name no defined encoding,
-                    // so one corrupt report cannot rescale the clock.
-                    let padded = (shift_eligible && locked_shift.is_none())
+                    // First report: run ALSA's search. The padded-Q10.14 shift
+                    // is adopted at once; the high-speed shifts of
+                    // ShiftContext::confirmed only after three completions
+                    // (below), as the OUT-service inference above; other shifts
+                    // name no defined encoding, so one corrupt report cannot
+                    // rescale the clock. The safety window and the packet
+                    // capacity apply to the shifted value.
+                    let searched = (shift_eligible && locked_shift.is_none())
                         .then(|| alsa_feedback_shift(frames, scheduler.nominal_frames_per_packet()))
                         .flatten()
-                        .filter(|&shift| shift == PADDED_Q10_14_SHIFT)
-                        .map(|shift| shift_feedback((frames, rate), shift))
-                        .filter(|(frames, _)| {
+                        .map(|shift| (shift, shift_feedback((frames, rate), shift)))
+                        .filter(|(_, (frames, _))| {
                             scheduler.feedback_rate_is_plausible(*frames)
                                 && frames.ceil() <= max_frames as f64
                         });
+                    let padded = searched
+                        .filter(|&(shift, _)| shifts.immediate(shift))
+                        .map(|(_, shifted)| shifted);
+                    let confirmable = searched.filter(|&(shift, _)| shifts.confirmed(shift));
                     if let Some(rate) = compatible {
                         newest_service_interval = Some((rate, bytes));
                         decoded = Some(rate);
+                        counters.alive_report = true;
+                        Outcome::TimebaseCandidate
+                    } else if let Some((shift, shifted)) = confirmable {
+                        newest_shift_candidate = Some((shift, shifted, bytes));
+                        decoded = Some(shifted);
                         counters.alive_report = true;
                         Outcome::TimebaseCandidate
                     } else if let Some(shifted) = padded {
@@ -1635,7 +1692,7 @@ fn inspect_feedback_packets_with_compatibility(
                         counters.alive_report |= rejected_report_is_alive(
                             raw_frames,
                             scheduler.nominal_frames_per_packet(),
-                            shift_eligible,
+                            shifts,
                         );
                         if shift_eligible {
                             // endpoint.c:1918-1923: out of range, maybe the
@@ -1709,6 +1766,38 @@ fn inspect_feedback_packets_with_compatibility(
                 trace.record(crate::FeedbackTraceEvent::ExplicitPacket { index, sample });
             }
         }
+    }
+    // ISO-4: lock a high-speed shift only after SERVICE_INTERVAL_CONFIRMATIONS
+    // consecutive completions agree on it, counted once per completion. A
+    // conforming report or an out-of-window one restarts the proof.
+    if newest.is_some() {
+        counters.shift_candidate = None;
+        counters.shift_confirmations = 0;
+    } else if let Some((shift, shifted, bytes)) =
+        newest_shift_candidate.filter(|_| !conflicting_report)
+    {
+        if counters.shift_candidate == Some(shift) {
+            counters.shift_confirmations = counters.shift_confirmations.saturating_add(1);
+        } else {
+            counters.shift_candidate = Some(shift);
+            counters.shift_confirmations = 1;
+        }
+        if counters.shift_confirmations >= SERVICE_INTERVAL_CONFIRMATIONS {
+            counters.feedback_shift = Some(shift);
+            counters.shift_candidate = None;
+            counters.shift_confirmations = 0;
+            counters.record_valid_bytes(bytes);
+            newest = Some(shifted);
+            log_info!(
+                "[USB] Explicit feedback format inferred: power-of-two shift {} ({}-byte reports, {} matching completions)",
+                shift,
+                bytes.len(),
+                SERVICE_INTERVAL_CONFIRMATIONS
+            );
+        }
+    } else if conflicting_report {
+        counters.shift_candidate = None;
+        counters.shift_confirmations = 0;
     }
     if counters.selected_timebase.is_none() {
         if newest.is_some() {
@@ -2417,6 +2506,152 @@ mod explicit_feedback_tests {
         }
     }
 
+    /// Feed `count` single-report completions; return each selected report.
+    fn completions(
+        bytes: &[u8],
+        count: usize,
+        scheduler: &IsoPacketScheduler,
+        service: u32,
+        speed: Speed,
+        max_frames: usize,
+        counters: &mut FeedbackCounters,
+    ) -> Vec<Option<(f64, f64)>> {
+        (0..count)
+            .map(|_| {
+                select_feedback_report(
+                    bytes,
+                    [(0, bytes.len(), bytes.len())],
+                    scheduler,
+                    service,
+                    speed,
+                    max_frames,
+                    false,
+                    counters,
+                )
+            })
+            .collect()
+    }
+
+    /// ISO-4: ALSA's power-of-two search (references/linux/sound/usb/
+    /// endpoint.c:1894-1908) locks these high-speed formats on the first
+    /// report. Here each needs three confirming completions, like the
+    /// OUT-service inference, and then stays locked.
+    #[test]
+    fn high_speed_per_frame_and_three_byte_reports_lock_after_three_completions() {
+        for (case, bytes, service, max_frames, expected) in [
+            // (a) 125 us data endpoint, 16.16 per 1 ms frame: 8x high.
+            ("a", q16(48.0).to_vec(), 125, 8, 6.0),
+            // (b) 3-byte 10.14 per 1 ms frame on high speed: 8x high.
+            ("b", vec![0x00, 0x00, 0x0c], 125, 8, 6.0),
+            // (c) bInterval 4 (1 ms) with no clock readback: 16.16 per OUT
+            // service interval, 8x high as frames per microframe.
+            ("c", q16(48.0).to_vec(), 1_000, 64, 48.0),
+        ] {
+            let scheduler = scheduler(service);
+            let mut counters = FeedbackCounters::default();
+            assert!(!counters.infer_service_interval);
+            let selected = completions(
+                &bytes,
+                5,
+                &scheduler,
+                service,
+                Speed::High,
+                max_frames,
+                &mut counters,
+            );
+            assert_eq!(selected[..2], [None, None], "case {case}");
+            for report in &selected[2..] {
+                let (frames, rate) = report.expect(case);
+                assert!((frames - expected).abs() < 1e-9, "case {case}: {frames}");
+                assert!((rate - 48_000.0).abs() < 1e-6, "case {case}: {rate}");
+            }
+            assert_eq!(counters.feedback_shift, Some(-3), "case {case}");
+        }
+        // At 250 us, per-OUT-service units (shift -1) still need the
+        // readback-proven inference (see the AP80 Pro-X test).
+        let scheduler = scheduler(250);
+        let mut counters = FeedbackCounters::default();
+        let selected = completions(
+            &q16(12.0),
+            6,
+            &scheduler,
+            250,
+            Speed::High,
+            16,
+            &mut counters,
+        );
+        assert!(selected.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn widened_shift_search_keeps_the_safety_window_and_needs_consistent_proof() {
+        // A single 8x report among valid ones never rescales the clock.
+        let scheduler = scheduler(125);
+        let mut counters = FeedbackCounters::default();
+        for _ in 0..4 {
+            completions(
+                &q16(48.0),
+                1,
+                &scheduler,
+                125,
+                Speed::High,
+                8,
+                &mut counters,
+            );
+            completions(&q16(6.0), 1, &scheduler, 125, Speed::High, 8, &mut counters);
+        }
+        assert_eq!(counters.feedback_shift, Some(0));
+        // An out-of-window report between candidates restarts the proof.
+        let mut counters = FeedbackCounters::default();
+        for bytes in [q16(48.0), q16(48.0), q16(4.8), q16(48.0), q16(48.0)] {
+            assert!(
+                completions(&bytes, 1, &scheduler, 125, Speed::High, 8, &mut counters)[0].is_none()
+            );
+        }
+        // -1 at a 125 us service interval names no encoding: never adopted.
+        let mut counters = FeedbackCounters::default();
+        let selected = completions(
+            &q16(12.0),
+            6,
+            &scheduler,
+            125,
+            Speed::High,
+            16,
+            &mut counters,
+        );
+        assert!(selected.iter().all(Option::is_none));
+        // Full speed has no per-microframe ambiguity: -3 is never adopted.
+        let full = IsoPacketScheduler::new(48_000, 8, 1_000);
+        let mut counters = FeedbackCounters::default();
+        let selected = completions(&q16(384.0), 6, &full, 1_000, Speed::Full, 64, &mut counters);
+        assert!(selected.iter().all(Option::is_none));
+        // The unverified-clock window still applies after the shift: 8 x 1.05.
+        let unverified = scheduler.clone().with_verified_clock(false);
+        let mut counters = FeedbackCounters::default();
+        let selected = completions(
+            &q16(48.0 * 1.05),
+            6,
+            &unverified,
+            125,
+            Speed::High,
+            8,
+            &mut counters,
+        );
+        assert!(selected.iter().all(Option::is_none));
+        // Capacity still applies after the shift.
+        let mut counters = FeedbackCounters::default();
+        let selected = completions(
+            &q16(48.0 * 1.1),
+            6,
+            &scheduler,
+            125,
+            Speed::High,
+            6,
+            &mut counters,
+        );
+        assert!(selected.iter().all(Option::is_none));
+    }
+
     #[test]
     fn feedback_shift_detection_keeps_native_formats_and_rejects_unplaceable_values() {
         let scheduler = scheduler(125);
@@ -2434,10 +2669,12 @@ mod explicit_feedback_tests {
             );
             (decoded, counters)
         };
-        // Three-byte Q10.14 and four-byte Q16.16 keep their exact decode.
+        // Three-byte Q10.14 and four-byte Q16.16 keep their exact decode. A
+        // high-speed 3-byte report now takes part in shift detection (ISO-4),
+        // so its plain decode locks shift 0 like a 4-byte one.
         let (decoded, counters) = native(&[0, 0x80, 1]);
         assert_eq!(decoded, Some((6.0, 48_000.0)));
-        assert_eq!(counters.feedback_shift, None);
+        assert_eq!(counters.feedback_shift, Some(0));
         let (decoded, counters) = native(&q16(6.0));
         assert_eq!(decoded, Some((6.0, 48_000.0)));
         assert_eq!(counters.feedback_shift, Some(0));
@@ -3474,7 +3711,9 @@ mod explicit_feedback_tests {
             diagnostics: Some(crate::ExplicitFeedbackDiagnostics::default()),
             ..Default::default()
         };
-        let rate = q16(48.0);
+        // 0.79 x nominal: out of range under every accepted shift. (An exact
+        // 8x report is now a per-frame format candidate, ISO-4.)
+        let rate = q16(4.75);
         assert!(select_feedback_report(
             &rate,
             [(0, 4, 4)],
@@ -3522,7 +3761,7 @@ mod explicit_feedback_tests {
         };
         assert_eq!(
             sample(Outcome::RateOutOfRange).decoded_rate_hz,
-            Some(384_000.0)
+            Some(38_000.0)
         );
         assert_eq!(sample(Outcome::RateOutOfRange).raw_bytes(), rate);
         assert_eq!(
@@ -3544,7 +3783,8 @@ mod explicit_feedback_tests {
             diagnostics: Some(crate::ExplicitFeedbackDiagnostics::default()),
             ..Default::default()
         };
-        let report = q16(48.0);
+        // 0.8 x nominal, unplaceable under any accepted shift.
+        let report = q16(4.8);
         select_feedback_report(
             &report,
             [(0, 4, 4)],
