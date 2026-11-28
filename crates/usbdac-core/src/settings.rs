@@ -19,6 +19,9 @@ pub(crate) struct Settings {
     source_quirks: Vec<Quirk>,
     descriptor_identity: Option<(u16, u16, u16)>,
     device_identity: Option<(u16, u16)>,
+    /// The device's manufacturer string, which ALSA's card longname starts
+    /// with (references/linux/sound/usb/card.c:665-671).
+    manufacturer: Option<String>,
 }
 
 impl Settings {
@@ -43,7 +46,13 @@ impl Settings {
             device_identity: Some((info.vendor_id, info.product_id)),
             source_quirks: Vec::new(),
             descriptor_identity: None,
+            manufacturer: info.manufacturer_name.clone(),
         }
+    }
+
+    /// The manufacturer string of the open device, if the host gave it.
+    pub(crate) fn manufacturer(&self) -> Option<&str> {
+        self.manufacturer.as_deref()
     }
 
     pub(crate) fn has(&self, quirk: Quirk) -> bool {

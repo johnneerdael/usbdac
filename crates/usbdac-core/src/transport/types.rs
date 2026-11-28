@@ -167,6 +167,13 @@ pub(crate) struct HardwareVolumeControl {
     pub(super) min_volume_raw: i16,
     pub(super) max_volume_raw: i16,
     pub(super) resolution_raw: i16,
+    /// The dB scale of this unit where an ALSA correction gives it one
+    /// (VOL-6); `None` follows the device's quirks (`playback_volume_curve`).
+    pub(super) curve_override: Option<VolumeCurve>,
+    /// The RANGE the DAC reported, where an ALSA correction replaced it in
+    /// `ranges`: a level read back within it (below a raised minimum, say)
+    /// is the DAC's own state, not an error.
+    pub(super) device_ranges: Option<Vec<RawRange>>,
 }
 
 #[derive(Debug, Clone, Default)]

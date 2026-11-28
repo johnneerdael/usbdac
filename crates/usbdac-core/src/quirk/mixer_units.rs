@@ -141,6 +141,288 @@ impl FeatureUnitChannelRule {
     }
 }
 
+/// When an ALSA volume correction (VOL-6 of the 2026-11-28 grounding review)
+/// applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CorrectionTier {
+    /// Under every quirk policy: the correction only makes the reported dB
+    /// truthful, and on this unit's range it can only lower the raw value the
+    /// library writes for any level, fraction or start-up ceiling.
+    Default,
+    /// Only under `QuirkPolicy::SourceBacked`: the correction changes the
+    /// range or steps the library writes, or makes some write louder than the
+    /// uncorrected range would (the start-up step included). Not checked on
+    /// hardware here.
+    SourceBacked,
+}
+
+/// A playback Feature Unit's range and dB scale after one of ALSA's
+/// per-device corrections.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct VolumeCorrection {
+    /// The range the library sets and maps (ALSA's cval->min/max/res).
+    pub(crate) ranges: Vec<RawRange>,
+    /// The dB scale, where it is not raw / 256.
+    pub(crate) curve: Option<VolumeCurve>,
+    pub(crate) tier: CorrectionTier,
+    /// The ALSA source of the row.
+    pub(crate) source: &'static str,
+}
+
+use crate::volume_control::{volume_bounds, DbSegment, RawRange, VolumeCurve};
+
+const fn segment(from: i16, to: i16, from_cdb: i32, to_cdb: i32) -> DbSegment {
+    DbSegment {
+        from,
+        to,
+        from_cdb,
+        to_cdb,
+    }
+}
+
+/// AudioQuest DragonFly, 0..50 variant: mixer_quirks.c:4657-4671
+/// (snd_dragonfly_quirk_db_scale), "Approximation using 10 ranges based on
+/// output measurement on hw v1.2".
+pub(crate) const DRAGONFLY_DB_TABLE: &[DbSegment] = &[
+    segment(0, 1, -5300, -4970),
+    segment(2, 5, -4710, -4160),
+    segment(6, 7, -3884, -3710),
+    segment(8, 14, -3443, -2560),
+    segment(15, 16, -2475, -2324),
+    segment(17, 19, -2228, -2031),
+    segment(20, 26, -1910, -1393),
+    segment(27, 31, -1322, -1032),
+    segment(32, 40, -968, -490),
+    segment(41, 50, -441, 0),
+];
+
+/// One `usbmix_dB_map` row of mixer_maps.c: VID, PID, unit, min and max in
+/// 1/100 dB, min_mute, and the source line of the map.
+const DB_MAPS: &[(u16, u16, u8, i32, i32, bool, &str)] = &[
+    // "Bose companion 5, the dB conversion factor is 16 instead of 256".
+    (
+        0x05a7,
+        0x1020,
+        3,
+        -5006,
+        -6,
+        false,
+        "mixer_maps.c:333-338, 669-672",
+    ),
+    // "Bose Revolve+ SoundLink, correction of dB maps".
+    (
+        0x05a7,
+        0x40fa,
+        2,
+        -8283,
+        0,
+        true,
+        "mixer_maps.c:340-345, 674-677",
+    ),
+    // Razer Barracuda X 2.4: "Firmware reports cval->min = -16800 in 1/256
+    // dB units (-65.62 dB)".
+    (
+        0x1532,
+        0x0552,
+        2,
+        -6562,
+        0,
+        false,
+        "mixer_maps.c:347-355, 784-787",
+    ),
+    // Sennheiser PC 8: "the dB value is reported as -6 negative maximum".
+    (
+        0x1395,
+        0x0025,
+        9,
+        -9500,
+        0,
+        false,
+        "mixer_maps.c:357-362, 789-792",
+    ),
+    // Microsoft USB Link: "a guess work: raw playback volume values are from
+    // 2 to 129".
+    (
+        0x045e,
+        0x083c,
+        9,
+        -3225,
+        0,
+        true,
+        "mixer_maps.c:387-394, 794-797",
+    ),
+];
+
+/// The one range ALSA works with (cval->min/max/res) with some bounds
+/// replaced: the bounds of the reported subranges and their finest step.
+fn one_range(
+    ranges: &[RawRange],
+    min: Option<i16>,
+    max: Option<i16>,
+    resolution: Option<i16>,
+) -> Vec<RawRange> {
+    let (low, high) = volume_bounds(ranges);
+    let step = ranges
+        .iter()
+        .map(|range| range.resolution)
+        .min()
+        .unwrap_or(1);
+    vec![RawRange {
+        min: min.unwrap_or(low),
+        max: max.unwrap_or(high),
+        resolution: resolution.unwrap_or(step),
+    }]
+}
+
+/// The correction ALSA applies to the playback volume of Feature Unit
+/// `unit_id` on `vendor_id:product_id` (manufacturer string `manufacturer`),
+/// whose RANGE reads `ranges`, if any. `min_mute` is whether the device has the
+/// MIXER_PLAYBACK_MIN_MUTE quirk, which the MV-SILICON rule respects.
+///
+/// ALSA keys the volume_control_quirks rows (mixer.c:1145-1295) on the
+/// control's name too ("PCM Playback Volume", "Speaker Playback Volume",
+/// "Playback Volume"); the library's route only ever holds playback Feature
+/// Units on a path from the USB streaming input, which is what those names
+/// denote on these single-output devices, so the rows are keyed on the exact
+/// VID:PID alone. The mixer-map and DragonFly rows are keyed on the unit ID as
+/// ALSA keys them.
+pub(crate) fn volume_correction(
+    vendor_id: u16,
+    product_id: u16,
+    unit_id: u8,
+    manufacturer: Option<&str>,
+    ranges: &[RawRange],
+    min_mute: bool,
+) -> Option<VolumeCorrection> {
+    use CorrectionTier::SourceBacked;
+    let (min, max) = volume_bounds(ranges);
+    let range_row = |ranges: Vec<RawRange>, source| {
+        Some(VolumeCorrection {
+            ranges,
+            curve: None,
+            tier: SourceBacked,
+            source,
+        })
+    };
+    match (vendor_id, product_id) {
+        // mixer.c:1256-1263: ESS Technology Asus USB DAC, "cval->min >>= 8;
+        // cval->max = 0; cval->res = 1;".
+        (0x0495, 0x3042) => {
+            return range_row(
+                one_range(ranges, Some(min >> 8), Some(0), Some(1)),
+                "mixer.c:1256-1263",
+            )
+        }
+        // mixer.c:1274-1280: MOONDROP Quark2, "cval->min = -14208; /* Mute under it */".
+        (0x3302, 0x12db) => {
+            return range_row(
+                one_range(ranges, Some(-14208), None, None),
+                "mixer.c:1274-1280",
+            )
+        }
+        // mixer.c:1281-1287: Huawei CM-Q3, -11264.
+        (0x12d1, 0x3a07) => {
+            return range_row(
+                one_range(ranges, Some(-11264), None, None),
+                "mixer.c:1281-1287",
+            )
+        }
+        // mixer.c:1288-1294: MOONDROP JU Jiu, -10880.
+        (0x31b2, 0x0111) => {
+            return range_row(
+                one_range(ranges, Some(-10880), None, None),
+                "mixer.c:1288-1294",
+            )
+        }
+        // mixer.c:1213-1219: CM102-A+/102S+, "cval->min = -256;".
+        (0x0d8c, 0x0103) => {
+            return range_row(
+                one_range(ranges, Some(-256), None, None),
+                "mixer.c:1213-1219",
+            )
+        }
+        // mixer.c:1221-1227: MS LifeChat LX-3000 Headset, "cval->res = 192;".
+        (0x045e, 0x070f) => {
+            return range_row(
+                one_range(ranges, None, None, Some(192)),
+                "mixer.c:1221-1227",
+            )
+        }
+        // mixer.c:1229-1244: UDA1321/N101, "if ... cval->min == -15616",
+        // "cval->max = -256;".
+        (0x0471, 0x0101 | 0x0104 | 0x0105) | (0x0672, 0x1041) if min == -15616 => {
+            return range_row(
+                one_range(ranges, None, Some(-256), None),
+                "mixer.c:1229-1244",
+            )
+        }
+        // mixer_quirks.c:4777-4780, 4674-4679: AudioQuest DragonFly FU 7,
+        // "if (cval->min == 0 && cval->max == 50)": the measured table. The
+        // other narrow variants ("ignoring too narrow dB range") only lose
+        // ALSA's dB report, which the library cannot drop; they are left as is.
+        (0x21b4, 0x0081) if unit_id == 7 && (min, max) == (0, 50) => {
+            return Some(VolumeCorrection {
+                ranges: ranges.to_vec(),
+                curve: Some(VolumeCurve::Table(DRAGONFLY_DB_TABLE)),
+                tier: SourceBacked,
+                source: "mixer_quirks.c:4654-4686, 4777-4780",
+            })
+        }
+        _ => {}
+    }
+    // mixer_quirks.c:4783-4785, 4689-4705: card longname "MV-SILICON" (the
+    // manufacturer string, card.c:665-671) and a 0/4096/1 range: linear
+    // volume, unless MIXER_PLAYBACK_MIN_MUTE is set.
+    if manufacturer.is_some_and(|name| name.starts_with("MV-SILICON"))
+        && ranges
+            == [RawRange {
+                min: 0,
+                max: 4096,
+                resolution: 1,
+            }]
+        && !min_mute
+    {
+        return Some(VolumeCorrection {
+            ranges: ranges.to_vec(),
+            curve: Some(VolumeCurve::LinearAmplitude),
+            tier: SourceBacked,
+            source: "mixer_quirks.c:4689-4705, 4783-4785",
+        });
+    }
+    let &(_, _, _, min_cdb, max_cdb, map_mute, source) = DB_MAPS
+        .iter()
+        .find(|row| row.0 == vendor_id && row.1 == product_id && row.2 == unit_id)?;
+    // mixer.c:142-151 (check_mapped_dB): dBmin and dBmax over MIN..MAX.
+    let curve = VolumeCurve::MappedDb {
+        min_cdb,
+        max_cdb,
+        min_mute: map_mute,
+    };
+    Some(VolumeCorrection {
+        ranges: ranges.to_vec(),
+        curve: Some(curve),
+        tier: if !map_mute && never_quieter_than_raw(curve, ranges) {
+            CorrectionTier::Default
+        } else {
+            SourceBacked
+        },
+        source,
+    })
+}
+
+/// Whether `curve` gives every value of `ranges` at least the level raw / 256
+/// does. The library's writes come from levels (`floor_db`), the slider's
+/// span from levels, and the start-up ceiling from a level, so a curve that
+/// never reads a value quieter than raw / 256 never makes a write louder than
+/// the uncorrected scale would. The mapped scale is affine in the raw value,
+/// so its two ends decide.
+fn never_quieter_than_raw(curve: VolumeCurve, ranges: &[RawRange]) -> bool {
+    let (min, max) = volume_bounds(ranges);
+    [min, max]
+        .iter()
+        .all(|&raw| curve.db(raw, ranges) >= crate::volume::raw_to_db(raw))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

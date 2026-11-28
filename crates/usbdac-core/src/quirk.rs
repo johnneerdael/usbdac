@@ -6,7 +6,9 @@
 
 mod mixer_units;
 mod source;
-pub(crate) use mixer_units::{feature_unit_channel_rule, feature_unit_rule};
+pub(crate) use mixer_units::{
+    feature_unit_channel_rule, feature_unit_rule, volume_correction, CorrectionTier,
+};
 pub(crate) use source::resolve as source_quirks;
 pub use source::{AlsaQuirkFlag, QuirkPolicy, SourceQuirkEntry, SOURCE_QUIRKS};
 

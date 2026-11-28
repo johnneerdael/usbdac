@@ -1320,16 +1320,86 @@ mod tests {
     }
 }
 
+/// One segment of a measured dB table: raw `from..=to` spans `from_cdb` to
+/// `to_cdb` (1/100 dB) linearly, as ALSA's TLV_DB_MINMAX_ITEM inside a
+/// DECLARE_TLV_DB_RANGE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DbSegment {
+    pub(crate) from: i16,
+    pub(crate) to: i16,
+    pub(crate) from_cdb: i32,
+    pub(crate) to_cdb: i32,
+}
+
 /// Device-specific meaning of the verified raw Feature Unit lattice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VolumeCurve {
-    Decibels { minimum_is_mute: bool },
+    Decibels {
+        minimum_is_mute: bool,
+    },
     LinearAmplitude,
+    /// The range's MIN..MAX spans `min_cdb..max_cdb` (1/100 dB) linearly: an
+    /// ALSA mixer-map dB override (`usbmix_dB_map`, mixer_maps.c), with the
+    /// minimum muted when `min_mute`.
+    MappedDb {
+        min_cdb: i32,
+        max_cdb: i32,
+        min_mute: bool,
+    },
+    /// A measured table (ALSA's DECLARE_TLV_DB_RANGE quirks, mixer_quirks.c).
+    Table(&'static [DbSegment]),
 }
 impl VolumeCurve {
+    /// Whether the level in dB is not the raw value over 256, so the dB-linear
+    /// fraction and dB lattice search apply rather than the raw lattice ones.
+    pub(crate) fn is_decibels(self) -> bool {
+        matches!(self, Self::Decibels { .. })
+    }
     pub(crate) fn db(self, raw: i16, ranges: &[RawRange]) -> f64 {
         let (min, max) = volume_bounds(ranges);
         match self {
+            Self::MappedDb {
+                min_cdb,
+                max_cdb,
+                min_mute,
+            } => {
+                if raw == crate::volume::RAW_SILENCE && raw < min || (min_mute && raw == min) {
+                    return f64::NEG_INFINITY;
+                }
+                if max == min {
+                    return f64::from(min_cdb) / 100.0;
+                }
+                let span = f64::from(i32::from(max) - i32::from(min));
+                let at = f64::from(i32::from(raw.clamp(min, max)) - i32::from(min));
+                (f64::from(min_cdb) + at * f64::from(max_cdb - min_cdb) / span) / 100.0
+            }
+            Self::Table(segments) => {
+                if raw == crate::volume::RAW_SILENCE && raw < min {
+                    return f64::NEG_INFINITY;
+                }
+                let Some(first) = segments.first() else {
+                    return 0.0;
+                };
+                if raw <= first.from {
+                    return f64::from(first.from_cdb) / 100.0;
+                }
+                for segment in segments {
+                    if raw <= segment.to {
+                        let raw = raw.max(segment.from);
+                        let span = i32::from(segment.to) - i32::from(segment.from);
+                        let cdb = if span == 0 {
+                            f64::from(segment.to_cdb)
+                        } else {
+                            f64::from(segment.from_cdb)
+                                + f64::from(i32::from(raw) - i32::from(segment.from))
+                                    * f64::from(segment.to_cdb - segment.from_cdb)
+                                    / f64::from(span)
+                        };
+                        return cdb / 100.0;
+                    }
+                }
+                f64::from(segments[segments.len() - 1].to_cdb) / 100.0
+            }
             Self::Decibels { minimum_is_mute } => {
                 if minimum_is_mute && raw == min {
                     f64::NEG_INFINITY
@@ -1362,10 +1432,57 @@ impl VolumeCurve {
         match self {
             Self::Decibels { .. } => normalize_volume(raw, ranges),
             Self::LinearAmplitude => ((self.db(raw, ranges) + 80.0) / 80.0).clamp(0.0, 1.0),
+            Self::MappedDb { .. } | Self::Table(_) => {
+                let (bottom, top) = self.slider_span(ranges);
+                let db = self.db(raw, ranges);
+                if raw <= volume_bounds(ranges).0 || top <= bottom || db <= bottom {
+                    0.0
+                } else {
+                    ((db - bottom) / (top - bottom)).clamp(0.0, 1.0)
+                }
+            }
         }
+    }
+    /// The dB levels the 0..1 slider spans on a mapped or table curve: from
+    /// `max(MIN's level, -80 dB)` to MAX's level, linear in dB, as the raw
+    /// curve does (`volume_floor`).
+    fn slider_span(self, ranges: &[RawRange]) -> (f64, f64) {
+        let (min, max) = volume_bounds(ranges);
+        let bottom = match self {
+            Self::MappedDb { min_mute: true, .. } => self.db(min.saturating_add(1), ranges),
+            _ => self.db(min, ranges),
+        };
+        (bottom.max(-80.0), self.db(max, ranges))
+    }
+    /// The highest step of the lattice whose level on this curve is at most
+    /// `db` (`None` below the minimum's level), by a search over each
+    /// subrange: the mapped and table curves rise with the raw value.
+    fn floor_on_curve(self, db: f64, ranges: &[RawRange]) -> Option<i16> {
+        ranges
+            .iter()
+            .filter_map(|range| {
+                let step = i32::from(range.resolution).max(1);
+                let last = (i32::from(range.max) - i32::from(range.min)) / step;
+                let at = |index: i32| (i32::from(range.min) + index * step) as i16;
+                if self.db(at(0), ranges) > db {
+                    return None;
+                }
+                let (mut low, mut high) = (0, last);
+                while low < high {
+                    let middle = (low + high + 1) / 2;
+                    if self.db(at(middle), ranges) <= db {
+                        low = middle;
+                    } else {
+                        high = middle - 1;
+                    }
+                }
+                Some(at(low))
+            })
+            .max()
     }
     pub(crate) fn floor_db(self, db: f64, ranges: &[RawRange]) -> Option<i16> {
         match self {
+            Self::MappedDb { .. } | Self::Table(_) => self.floor_on_curve(db, ranges),
             Self::Decibels { .. } => floor_db(db, ranges),
             Self::LinearAmplitude => {
                 let (min, max) = volume_bounds(ranges);
@@ -1386,7 +1503,10 @@ impl VolumeCurve {
         }
         match self {
             Self::Decibels { .. } => quantize_db(db, ranges),
-            Self::LinearAmplitude => self.floor_db(db, ranges).unwrap_or(min),
+            // Never louder than asked where the steps are not 1/256 dB.
+            Self::LinearAmplitude | Self::MappedDb { .. } | Self::Table(_) => {
+                self.floor_db(db, ranges).unwrap_or(min)
+            }
         }
     }
     /// The level a unit of a multi-unit route takes when the route's primary
@@ -1409,6 +1529,11 @@ impl VolumeCurve {
             Self::LinearAmplitude if fraction <= 0.0 => volume_bounds(ranges).0,
             Self::LinearAmplitude => {
                 self.target_db(-80.0 + fraction.clamp(0.0, 1.0) * 80.0, ranges)
+            }
+            Self::MappedDb { .. } | Self::Table(_) if fraction <= 0.0 => volume_bounds(ranges).0,
+            Self::MappedDb { .. } | Self::Table(_) => {
+                let (bottom, top) = self.slider_span(ranges);
+                self.target_db(bottom + fraction.min(1.0) * (top - bottom), ranges)
             }
         }
     }

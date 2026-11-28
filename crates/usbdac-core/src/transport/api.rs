@@ -741,9 +741,7 @@ pub(crate) fn capabilities() -> Result<Capabilities, Error> {
             .zip(control)
             .map(|(route, control)| crate::volume::VolumeRange {
                 // Never below what every unit of the route can follow.
-                min_db: crate::volume::raw_to_db(
-                    route.primary_floor_raw(super::volume_hw::playback_volume_curve()),
-                ),
+                min_db: crate::volume::raw_to_db(route.primary_floor_raw()),
                 max_db: crate::volume::raw_to_db(control.max_volume_raw),
                 res_db: crate::volume::raw_to_db(control.resolution_raw.max(1)),
             }),

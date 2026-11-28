@@ -65,7 +65,7 @@ The packets in flight never reach 256, and at most 32 go in a transfer. Where th
 
 ### Quirks
 
-`quirkPolicy` defaults to `VERIFIED_ONLY`; `SOURCE_BACKED` adds scoped, implemented source facts that are not hardware verification. Some imported flags are data-only or explicitly unsupported; see [source-backed compatibility](source-backed-quirks.md). `quirks` is a `List<QuirkOverride>` (default empty). Each entry names a vendor id, a product id, optionally a text the product name must contain, and a list of `DacQuirk`s. They are added to the library's built-in table, which holds two entries (MOONDROP Dawn Pro, Fosi Audio DS2). Config fields set explicitly (`clockSettleDelayMs`, `dsdBigEndian`, `dsdSubslot`, `padded24Bit`) win over quirks.
+`quirkPolicy` defaults to `VERIFIED_ONLY`; `SOURCE_BACKED` adds scoped, implemented source facts that are not hardware verification. Some imported flags are data-only or explicitly unsupported; see [source-backed compatibility](source-backed-quirks.md). It also applies Linux's per-device volume range and dB corrections that change what is written ([volume corrections](source-backed-quirks.md#volume-range-and-db-corrections)); a dB map that can only make the reported dB truthful applies under both policies. `quirks` is a `List<QuirkOverride>` (default empty). Each entry names a vendor id, a product id, optionally a text the product name must contain, and a list of `DacQuirk`s. They are added to the library's built-in table, which holds two entries (MOONDROP Dawn Pro, Fosi Audio DS2). Config fields set explicitly (`clockSettleDelayMs`, `dsdBigEndian`, `dsdSubslot`, `padded24Bit`) win over quirks.
 
 | Quirk | Effect | Bit-perfect impact |
 |---|---|---|

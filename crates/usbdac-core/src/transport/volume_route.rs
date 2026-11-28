@@ -5,7 +5,7 @@
 //! [`walk_volume_paths`].
 
 use super::*;
-use crate::volume_control::{SameRoute, VolumeCurve};
+use crate::volume_control::SameRoute;
 
 /// The Feature Units one playback route drives together: one per path from the
 /// stream's USB Input Terminal to a non-USB Output Terminal, the first with a
@@ -632,16 +632,20 @@ impl HardwareVolumeRoute {
     /// The highest minimum of the route's units, in dB. Below it some unit
     /// cannot follow the primary, and its branch would be louder than the
     /// reported level, so the primary is never set below it.
-    pub(super) fn floor_db(&self, curve: VolumeCurve) -> f64 {
+    pub(super) fn floor_db(&self) -> f64 {
         self.units
             .iter()
-            .map(|unit| curve.range_db(volume_bounds(&unit.ranges).0, &unit.ranges))
+            .map(|unit| {
+                unit.curve()
+                    .range_db(volume_bounds(&unit.ranges).0, &unit.ranges)
+            })
             .fold(f64::NEG_INFINITY, f64::max)
     }
 
     /// The lowest step of the primary's lattice at or above `db` (its maximum
     /// if there is none): a primary level no unit that follows it exceeds.
-    pub(super) fn primary_at_least(&self, db: f64, curve: VolumeCurve) -> i16 {
+    pub(super) fn primary_at_least(&self, db: f64) -> i16 {
+        let curve = self.primary().curve();
         let ranges = &self.primary().ranges;
         let min = volume_bounds(ranges).0;
         if db == f64::NEG_INFINITY {
@@ -659,12 +663,12 @@ impl HardwareVolumeRoute {
     /// on a one-unit route, else the step at or above [`Self::floor_db`]
     /// (review fix 2 of the 2026-11-28 grounding review: the reported level is
     /// an upper bound on every branch).
-    pub(super) fn primary_floor_raw(&self, curve: VolumeCurve) -> i16 {
+    pub(super) fn primary_floor_raw(&self) -> i16 {
         let own = volume_bounds(&self.primary().ranges).0;
         if self.units.len() == 1 {
             return own;
         }
-        self.primary_at_least(self.floor_db(curve), curve).max(own)
+        self.primary_at_least(self.floor_db()).max(own)
     }
 
     /// The raw level of every unit, in unit order, when the primary is set to
@@ -672,9 +676,9 @@ impl HardwareVolumeRoute {
     /// units that match move in step. A unit with other ranges takes the
     /// primary's level in dB, rounded down on its own lattice and clamped to its
     /// own range ([`VolumeCurve::follow_db`]).
-    pub(super) fn targets(&self, primary_raw: i16, curve: VolumeCurve) -> Vec<i16> {
+    pub(super) fn targets(&self, primary_raw: i16) -> Vec<i16> {
         let primary = self.primary();
-        let db = curve.db(primary_raw, &primary.ranges);
+        let db = primary.curve().db(primary_raw, &primary.ranges);
         self.units
             .iter()
             .enumerate()
@@ -684,10 +688,13 @@ impl HardwareVolumeRoute {
                 }
                 // A silent primary: the others go to their minimum, never the
                 // silence code (follow_db of -inf).
-                if unit.ranges == primary.ranges && primary_raw != crate::volume::RAW_SILENCE {
+                if unit.ranges == primary.ranges
+                    && unit.curve() == primary.curve()
+                    && primary_raw != crate::volume::RAW_SILENCE
+                {
                     primary_raw
                 } else {
-                    curve.follow_db(db, &unit.ranges)
+                    unit.curve().follow_db(db, &unit.ranges)
                 }
             })
             .collect()

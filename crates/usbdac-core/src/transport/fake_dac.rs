@@ -347,6 +347,8 @@ pub(super) fn control() -> HardwareVolumeControl {
         min_volume_raw: -80 * 256,
         max_volume_raw: 0,
         resolution_raw: 256,
+        curve_override: None,
+        device_ranges: None,
     }
 }
 

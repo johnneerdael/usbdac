@@ -5512,3 +5512,315 @@ mod volume_readback_tolerance_tests {
         );
     }
 }
+
+/// VOL-6: ALSA's per-device volume range and dB corrections, exact to the
+/// VID:PID (and unit) ALSA names, at the tier each row needs.
+#[cfg(test)]
+mod volume_correction_tests {
+    use super::fake_dac::Registered;
+    use super::volume_topology_fixtures::*;
+    use super::*;
+    use crate::quirk::QuirkPolicy::{SourceBacked, VerifiedOnly};
+
+    const DB: i16 = 256;
+
+    fn range(min: i16, max: i16, resolution: i16) -> RawRange {
+        RawRange {
+            min,
+            max,
+            resolution,
+        }
+    }
+
+    /// Opens `vid:pid` with one Feature Unit `unit` reporting `reported`, at
+    /// raw level `start`, under `policy` and the default start-up step.
+    fn open(
+        (vid, pid): (u16, u16),
+        unit: u8,
+        reported: RawRange,
+        start: i16,
+        policy: crate::quirk::QuirkPolicy,
+        manufacturer: Option<&str>,
+    ) -> Registered {
+        let dac = registered(&[unit], start);
+        dac.dac.lock().unwrap().units.get_mut(&unit).unwrap().range = reported;
+        let mut info = crate::capabilities::DeviceInfo::new(vid, pid, "test DAC");
+        if let Some(name) = manufacturer {
+            info = info.with_manufacturer_name(name);
+        }
+        crate::settings::install(crate::settings::Settings::for_device(
+            crate::config::DacConfig {
+                quirk_policy: policy,
+                ..Default::default()
+            },
+            &info,
+        ));
+        let topology = topology(
+            AudioControlProtocol::Uac2,
+            &[(unit, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(20, unit, 0x0301)],
+        );
+        let device = device_with_id(vid, pid);
+        let _hold = HARDWARE_VOLUME_MUTEX.lock();
+        let route = discover_hardware_volume_control_for_terminal(&device, &topology, USB_IT, 2)
+            .expect("discovery");
+        adopt_volume_control(&device, route);
+        dac
+    }
+
+    fn writes(dac: &Registered, unit: u8) -> Vec<(u16, i16)> {
+        dac.dac.lock().unwrap().units[&unit].volume_writes.clone()
+    }
+
+    fn primary() -> HardwareVolumeControl {
+        crate::transport::api::volume_route_signature()
+            .unwrap()
+            .primary()
+            .clone()
+    }
+
+    #[test]
+    fn ess_asus_dac_range_is_scaled_down_under_source_backed_only() {
+        // mixer.c:1256-1263: min >>= 8, max = 0, res = 1.
+        let reported = range(-100 * DB, 4 * DB, DB);
+        let dac = open((0x0495, 0x3042), 3, reported, 0, SourceBacked, None);
+        assert_eq!(primary().ranges, vec![range(-100, 0, 1)]);
+        assert_eq!(
+            writes(&dac, 3),
+            vec![(0, -100)],
+            "the start-up step goes to its minimum"
+        );
+        let report = startup_report().unwrap();
+        assert!(report.clamped_to_minimum && report.attenuated);
+        drop(dac);
+        // VerifiedOnly: the range as reported, as before.
+        let dac = open((0x0495, 0x3042), 3, reported, 0, VerifiedOnly, None);
+        assert_eq!(primary().ranges, vec![reported]);
+        assert_eq!(writes(&dac, 3), vec![(0, -40 * DB)]);
+        drop(dac);
+        // Another product keeps its range under SourceBacked too.
+        let _dac = open((0x0495, 0x3043), 3, reported, 0, SourceBacked, None);
+        assert_eq!(primary().ranges, vec![reported]);
+    }
+
+    #[test]
+    fn mute_under_it_minimums_are_raised_under_source_backed_only() {
+        let reported = range(-127 * DB, 0, DB);
+        for (id, min) in [
+            ((0x3302, 0x12db), -14208), // MOONDROP Quark2, mixer.c:1274-1280
+            ((0x12d1, 0x3a07), -11264), // Huawei CM-Q3, mixer.c:1281-1287
+            ((0x31b2, 0x0111), -10880), // MOONDROP JU Jiu, mixer.c:1288-1294
+            ((0x0d8c, 0x0103), -256),   // CM102-A+/102S+, mixer.c:1213-1219
+        ] {
+            let dac = open(id, 3, reported, 0, SourceBacked, None);
+            assert_eq!(primary().ranges, vec![range(min, 0, DB)], "{id:x?}");
+            assert_eq!(
+                hardware_volume_range().unwrap().min_db,
+                f64::from(min) / 256.0
+            );
+            write_volume_fraction(0.0).unwrap();
+            assert_eq!(dac.dac.lock().unwrap().units[&3].volume[0], min, "{id:x?}");
+            drop(dac);
+            let dac = open(id, 3, reported, 0, VerifiedOnly, None);
+            assert_eq!(primary().ranges, vec![reported], "{id:x?}");
+            write_volume_fraction(0.0).unwrap();
+            assert_eq!(dac.dac.lock().unwrap().units[&3].volume[0], -127 * DB);
+        }
+    }
+
+    #[test]
+    fn a_level_below_a_raised_minimum_is_still_read() {
+        // Quark2 at -60 dB, below the -55.5 dB ALSA calls mute: the start-up
+        // step leaves it, and the level reads back as the DAC's own.
+        let dac = open(
+            (0x3302, 0x12db),
+            3,
+            range(-127 * DB, 0, DB),
+            -60 * DB,
+            SourceBacked,
+            None,
+        );
+        assert!(has_hardware_volume());
+        assert!(writes(&dac, 3).is_empty(), "nothing is raised");
+        assert_eq!(cached_volume_state().unwrap().db, -60.0);
+    }
+
+    #[test]
+    fn cm102_start_up_goes_to_its_raised_minimum_and_says_so() {
+        // Its corrected range ends at -1 dB, above the -40 dB ceiling.
+        let dac = open(
+            (0x0d8c, 0x0103),
+            3,
+            range(-127 * DB, 0, DB),
+            0,
+            SourceBacked,
+            None,
+        );
+        assert_eq!(writes(&dac, 3), vec![(0, -256)]);
+        let report = startup_report().unwrap();
+        assert!(report.clamped_to_minimum);
+        assert_eq!(report.applied_db, vec![-1.0]);
+    }
+
+    #[test]
+    fn uda1321_maximum_is_lowered_only_for_the_minimum_alsa_names() {
+        // mixer.c:1229-1244: "cval->min == -15616" -> max = -256.
+        for id in [
+            (0x0471, 0x0101),
+            (0x0471, 0x0104),
+            (0x0471, 0x0105),
+            (0x0672, 0x1041),
+        ] {
+            let dac = open(id, 3, range(-15616, 0, DB), 0, SourceBacked, None);
+            assert_eq!(primary().ranges, vec![range(-15616, -256, DB)], "{id:x?}");
+            write_volume_fraction(1.0).unwrap();
+            assert_eq!(dac.dac.lock().unwrap().units[&3].volume[0], -256);
+        }
+        let _dac = open(
+            (0x0471, 0x0101),
+            3,
+            range(-15360, 0, DB),
+            0,
+            SourceBacked,
+            None,
+        );
+        assert_eq!(primary().ranges, vec![range(-15360, 0, DB)]);
+    }
+
+    #[test]
+    fn ms_lifechat_lx3000_steps_are_192() {
+        // mixer.c:1221-1227: res = 192.
+        let dac = open(
+            (0x045e, 0x070f),
+            3,
+            range(-48 * DB, 0, DB),
+            0,
+            SourceBacked,
+            None,
+        );
+        assert_eq!(primary().ranges, vec![range(-48 * DB, 0, 192)]);
+        // -40 dB on steps of 192 from -48 dB: -48 dB + 10 * 192.
+        assert_eq!(writes(&dac, 3), vec![(0, -48 * DB + 1920)]);
+    }
+
+    #[test]
+    fn dragonfly_fu_7_uses_the_measured_db_table() {
+        // mixer_quirks.c:4654-4686: raw 0..50, -53 dB .. 0 dB in ten segments.
+        let dac = open((0x21b4, 0x0081), 7, range(0, 50, 1), 50, SourceBacked, None);
+        // The loudest raw at or below -40 dB is 5 (-41.60 dB); 6 is -38.84 dB.
+        assert_eq!(writes(&dac, 7), vec![(0, 5)]);
+        let report = startup_report().unwrap();
+        assert!((report.applied_db[0] + 41.6).abs() < 1e-9);
+        assert!(!report.clamped_to_minimum);
+        let range_db = hardware_volume_range().unwrap();
+        assert_eq!((range_db.min_db, range_db.max_db), (-53.0, 0.0));
+        let state = write_volume_db(-20.0).unwrap();
+        assert!(state.db <= -20.0, "never louder than asked: {}", state.db);
+        assert_eq!(dac.dac.lock().unwrap().units[&7].volume[0], 19);
+        drop(dac);
+        // VerifiedOnly: 0..50 read as 1/256 dB, so the step clamps to raw 0.
+        let dac = open((0x21b4, 0x0081), 7, range(0, 50, 1), 50, VerifiedOnly, None);
+        assert_eq!(writes(&dac, 7), vec![(0, 0)]);
+        assert!(startup_report().unwrap().clamped_to_minimum);
+        drop(dac);
+        // Another unit of the DragonFly has no table.
+        let _dac = open((0x21b4, 0x0081), 8, range(0, 50, 1), 50, SourceBacked, None);
+        assert_eq!(primary().curve_override, None);
+    }
+
+    #[test]
+    fn mv_silicon_0_4096_1_is_linear_volume() {
+        // mixer_quirks.c:4689-4705, 4783-4785: longname "MV-SILICON".
+        let reported = range(0, 4096, 1);
+        let dac = open(
+            (0x1234, 0x5678),
+            3,
+            reported,
+            4096,
+            SourceBacked,
+            Some("MV-SILICON"),
+        );
+        // -40 dB is 1 % amplitude: 40.96 of 4096, rounded down.
+        assert_eq!(writes(&dac, 3), vec![(0, 40)]);
+        assert!(!startup_report().unwrap().clamped_to_minimum);
+        drop(dac);
+        // Another manufacturer, or another range, is left alone.
+        let dac = open(
+            (0x1234, 0x5678),
+            3,
+            reported,
+            4096,
+            SourceBacked,
+            Some("Other"),
+        );
+        assert_eq!(writes(&dac, 3), vec![(0, 0)]);
+        drop(dac);
+        let _dac = open(
+            (0x1234, 0x5678),
+            3,
+            range(0, 4096, 2),
+            4096,
+            SourceBacked,
+            Some("MV-SILICON"),
+        );
+        assert_eq!(primary().curve_override, None);
+    }
+
+    #[test]
+    fn bose_companion_5_db_map_needs_source_backed() {
+        // mixer_maps.c:333-338: "the dB conversion factor is 16 instead of
+        // 256": FU 3 spans -50.06 .. -0.06 dB.
+        let reported = range(-801, -1, 1);
+        let dac = open((0x05a7, 0x1020), 3, reported, -1, SourceBacked, None);
+        assert_eq!(writes(&dac, 3), vec![(0, -641)]);
+        let applied = startup_report().unwrap().applied_db[0];
+        assert!((applied + 40.06).abs() < 1e-9, "{applied}");
+        drop(dac);
+        // VerifiedOnly: read as 1/256 dB, -40 dB is below the range.
+        let dac = open((0x05a7, 0x1020), 3, reported, -1, VerifiedOnly, None);
+        assert_eq!(writes(&dac, 3), vec![(0, -801)]);
+    }
+
+    #[test]
+    fn sennheiser_pc8_db_map_applies_under_the_default_policy() {
+        // mixer_maps.c:357-362: "the dB value is reported as -6 negative
+        // maximum". On a -95..-6 dB report the map reads every value at least
+        // as loud as raw / 256 does, so it only lowers what is written.
+        let reported = range(-95 * DB, -6 * DB, DB);
+        let dac = open((0x1395, 0x0025), 9, reported, -6 * DB, VerifiedOnly, None);
+        // -40 dB on the map is step 51 of 87 (-40.56 dB), not raw -40 dB
+        // (-10240, which the map puts at -36.3 dB).
+        assert_eq!(writes(&dac, 9), vec![(0, -95 * DB + 51 * DB)]);
+        let applied = startup_report().unwrap().applied_db[0];
+        assert!(applied <= -40.0 && applied > -41.0, "{applied}");
+        assert_eq!(hardware_volume_range().unwrap().max_db, 0.0);
+    }
+
+    #[test]
+    fn the_other_db_maps_and_their_tiers() {
+        use crate::quirk::{volume_correction, CorrectionTier};
+        // Razer Barracuda X 2.4 FU 2 (mixer_maps.c:347-355): on its -16800..0
+        // report the map is raw / 256 within rounding, never quieter.
+        let razer =
+            volume_correction(0x1532, 0x0552, 2, None, &[range(-16800, 0, 1)], false).unwrap();
+        assert_eq!(razer.tier, CorrectionTier::Default);
+        // Bose Revolve+ FU 2 and MS USB Link FU 9 mute their minimum: that
+        // reports a quieter level than raw / 256, so SourceBacked.
+        for (vid, pid, unit, min_db) in [(0x05a7, 0x40fa, 2, -82.83), (0x045e, 0x083c, 9, -32.25)] {
+            let reported = [range(2, 129, 1)];
+            let correction = volume_correction(vid, pid, unit, None, &reported, false).unwrap();
+            assert_eq!(correction.tier, CorrectionTier::SourceBacked);
+            let curve = correction.curve.unwrap();
+            assert_eq!(curve.db(2, &reported), f64::NEG_INFINITY);
+            assert!((curve.db(3, &reported) - (min_db + (-min_db) / 127.0)).abs() < 1e-9);
+            assert_eq!(curve.db(129, &reported), 0.0);
+        }
+        // Exact to the unit and the device.
+        assert!(volume_correction(0x05a7, 0x1020, 4, None, &[range(-801, -1, 1)], false).is_none());
+        assert!(volume_correction(0x05a7, 0x1021, 3, None, &[range(-801, -1, 1)], false).is_none());
+        // Bose Companion 5 fails the never-quieter test, so SourceBacked.
+        let bose =
+            volume_correction(0x05a7, 0x1020, 3, None, &[range(-801, -1, 1)], false).unwrap();
+        assert_eq!(bose.tier, CorrectionTier::SourceBacked);
+    }
+}

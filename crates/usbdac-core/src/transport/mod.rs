@@ -40,7 +40,7 @@ use crate::stream::BitPerfectBlocker;
 use crate::volume_control::quantize_volume;
 use crate::volume_control::{
     parse_uac2_volume_ranges, read_hardware_volume_snapshot, volume_bounds, AudioControlProtocol,
-    OriginalVolumeSlot, RawRange,
+    OriginalVolumeSlot, RawRange, VolumeCurve,
 };
 use libusb1_sys::{
     constants::{

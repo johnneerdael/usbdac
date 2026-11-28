@@ -271,8 +271,10 @@ pub(super) fn build_hardware_volume_control_from_feature_unit(
             );
         }
     }
+    let (ranges, curve_override, device_ranges) = correct_volume(device, feature_unit, ranges);
     let (min_volume_raw, max_volume_raw) = volume_bounds(&ranges);
-    if min_volume_raw == max_volume_raw {
+    // ALSA skips a range with no span after its corrections (mixer.c:2020-2029).
+    if min_volume_raw >= max_volume_raw {
         return Ok(None);
     }
     // Master mute only: muting one channel would not mute playback.
@@ -292,7 +294,57 @@ pub(super) fn build_hardware_volume_control_from_feature_unit(
         min_volume_raw,
         max_volume_raw,
         resolution_raw,
+        curve_override,
+        device_ranges,
     }))
+}
+
+/// VOL-6 of the 2026-11-28 grounding review: ALSA's per-device correction of
+/// this unit's range or dB scale (`crate::quirk::volume_correction`), where
+/// its tier applies: a `Default` one under every policy, a `SourceBacked` one
+/// only under `QuirkPolicy::SourceBacked` (the rule for hardware-unverified
+/// ALSA device rules that change what is written). Returns the ranges to use,
+/// the unit's curve, and the DAC's own ranges when they were replaced.
+fn correct_volume(
+    device: &UsbDevice,
+    feature_unit: &FeatureUnit,
+    ranges: Vec<RawRange>,
+) -> (Vec<RawRange>, Option<VolumeCurve>, Option<Vec<RawRange>>) {
+    let config = settings();
+    let Some(correction) = crate::quirk::volume_correction(
+        device.vendor_id,
+        device.product_id,
+        feature_unit.b_unit_id,
+        config.manufacturer(),
+        &ranges,
+        config.has(crate::Quirk::MixerPlaybackMinMute),
+    ) else {
+        return (ranges, None, None);
+    };
+    let allowed = correction.tier == crate::quirk::CorrectionTier::Default
+        || config.config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked;
+    if !allowed {
+        log_info!(
+            "[USB] Feature unit {} of {:04x}:{:04x}: ALSA volume correction ({}) needs QuirkPolicy::SourceBacked; not applied",
+            feature_unit.b_unit_id,
+            device.vendor_id,
+            device.product_id,
+            correction.source
+        );
+        return (ranges, None, None);
+    }
+    log_info!(
+        "[USB] Feature unit {} of {:04x}:{:04x}: ALSA volume correction ({}): range {:?} -> {:?}, scale {:?}",
+        feature_unit.b_unit_id,
+        device.vendor_id,
+        device.product_id,
+        correction.source,
+        ranges,
+        correction.ranges,
+        correction.curve
+    );
+    let device_ranges = (correction.ranges != ranges).then_some(ranges);
+    (correction.ranges, correction.curve, device_ranges)
 }
 
 /// The volume route of `terminal_link`: every candidate unit
@@ -434,7 +486,7 @@ pub(super) fn refresh_android_usb_hardware_volume_snapshot(
     for attempt in 0..GET_CUR_RETRIES {
         let read = read_hardware_volume_snapshot(
             &control.volume_channels,
-            &control.ranges,
+            control.readable_ranges(),
             |channel| {
                 read_feature_unit_i16_control(
                     device,
@@ -463,7 +515,7 @@ pub(super) fn refresh_android_usb_hardware_volume_snapshot(
         );
         match read {
             Ok(mut snapshot) => {
-                let curve = playback_volume_curve();
+                let curve = control.curve();
                 snapshot.db = curve.db(snapshot.raw, &control.ranges);
                 snapshot.volume = curve.fraction(snapshot.raw, &control.ranges);
                 if let Some(error) = &snapshot.mute_error {
@@ -502,6 +554,19 @@ impl HardwareVolumeControl {
             && self.volume_channels == other.volume_channels
             && self.ranges == other.ranges
             && self.mute_channel == other.mute_channel
+            && self.curve_override == other.curve_override
+    }
+
+    /// The dB scale of this unit: its VOL-6 correction, else the device's.
+    pub(super) fn curve(&self) -> VolumeCurve {
+        self.curve_override.unwrap_or_else(playback_volume_curve)
+    }
+
+    /// The ranges a level read back must lie in: the DAC's own where a VOL-6
+    /// correction narrowed them (a level below a raised minimum is the DAC's
+    /// state, which ALSA reads as the bottom step, mixer.c get_relative_value).
+    pub(super) fn readable_ranges(&self) -> &[RawRange] {
+        self.device_ranges.as_deref().unwrap_or(&self.ranges)
     }
 }
 
@@ -550,11 +615,13 @@ fn combined_mute(mutes: &[Option<bool>]) -> Option<bool> {
 /// The 0..1 position of `db` on the primary's curve: that of the lowest
 /// primary step at or above it.
 fn loudest_fraction(route: &HardwareVolumeRoute, db: f64) -> f64 {
-    let curve = playback_volume_curve();
     if db == f64::NEG_INFINITY {
         return 0.0;
     }
-    curve.fraction(route.primary_at_least(db, curve), &route.primary().ranges)
+    let primary = route.primary();
+    primary
+        .curve()
+        .fraction(route.primary_at_least(db), &primary.ranges)
 }
 
 /// What a multi-unit route really is at after a sequence stopped part-way: the
@@ -567,7 +634,6 @@ fn honest_route_state(
     route: &HardwareVolumeRoute,
     believed: Option<&[Vec<i16>]>,
 ) -> Option<VolumeState> {
-    let curve = playback_volume_curve();
     let mut loudest = f64::NEG_INFINITY;
     let mut primary_raw = None;
     let mut mutes = Vec::new();
@@ -576,7 +642,7 @@ fn honest_route_state(
             .ok()
             .or_else(|| believed.and_then(|known| known.get(index).cloned()))?;
         for &raw in &levels {
-            loudest = loudest.max(curve.db(raw, &unit.ranges));
+            loudest = loudest.max(unit.curve().db(raw, &unit.ranges));
         }
         if index == 0 {
             primary_raw = levels.iter().copied().max();
@@ -595,8 +661,8 @@ fn honest_route_state(
     }
     let primary = route.primary();
     let fraction = match primary_raw {
-        Some(raw) if curve.db(raw, &primary.ranges) >= loudest => {
-            curve.fraction(raw, &primary.ranges)
+        Some(raw) if primary.curve().db(raw, &primary.ranges) >= loudest => {
+            primary.curve().fraction(raw, &primary.ranges)
         }
         _ => loudest_fraction(route, loudest),
     };
@@ -878,11 +944,13 @@ pub(crate) fn hardware_volume_range() -> Option<PublicVolumeRange> {
     let guard = SESSION_STATE.lock();
     let route = guard.as_ref()?.hardware_volume_control.as_ref()?;
     let control = route.primary();
-    let min_raw = route.primary_floor_raw(playback_volume_curve());
+    let min_raw = route.primary_floor_raw();
+    let curve = control.curve();
     Some(PublicVolumeRange {
-        min_db: playback_volume_curve().range_db(min_raw, &control.ranges),
-        max_db: playback_volume_curve().range_db(control.max_volume_raw, &control.ranges),
-        res_db: if playback_volume_curve() == VolumeCurve::LinearAmplitude {
+        min_db: curve.range_db(min_raw, &control.ranges),
+        max_db: curve.range_db(control.max_volume_raw, &control.ranges),
+        // Steps of a mapped, table or linear scale are not one size in dB.
+        res_db: if !curve.is_decibels() {
             0.0
         } else {
             raw_to_db(control.resolution_raw.max(1))
@@ -915,8 +983,7 @@ fn write_volume_raw_locked(
     target_raw: i16,
     step_up: bool,
 ) -> Result<VolumeState, String> {
-    let curve = playback_volume_curve();
-    let floor = route.primary_floor_raw(curve);
+    let floor = route.primary_floor_raw();
     // A level at or below the floor (set_db(-inf) and set_fraction(0) map to
     // MIN, which is the floor on one unit) is the bottom of the control.
     let bottom = !step_up && target_raw <= floor;
@@ -927,7 +994,7 @@ fn write_volume_raw_locked(
     } else {
         target_raw
     };
-    let targets = route.targets(target_raw, curve);
+    let targets = route.targets(target_raw);
     // Review round 4, fixes 1 and 2: at the bottom every unit, the primary
     // included, keeps its level where that is quieter than its target, as a
     // step down does (round 3, fix 3). A silent unit is never lifted out of
@@ -964,14 +1031,16 @@ fn write_targets_locked(
 pub(crate) fn write_volume_db(db: f64) -> Result<VolumeState, String> {
     let _hold = HARDWARE_VOLUME_MUTEX.lock();
     let (state, route) = volume_route()?;
-    let target_raw = playback_volume_curve().target_db(db, &route.primary().ranges);
+    let primary = route.primary();
+    let target_raw = primary.curve().target_db(db, &primary.ranges);
     write_volume_raw_locked(&state, &route, target_raw, false)
 }
 
 pub(crate) fn write_volume_fraction(fraction: f64) -> Result<VolumeState, String> {
     let _hold = HARDWARE_VOLUME_MUTEX.lock();
     let (state, route) = volume_route()?;
-    let target_raw = playback_volume_curve().target_fraction(fraction, &route.primary().ranges);
+    let primary = route.primary();
+    let target_raw = primary.curve().target_fraction(fraction, &primary.ranges);
     write_volume_raw_locked(&state, &route, target_raw, false)
 }
 
@@ -989,8 +1058,10 @@ pub(crate) fn step_volume(direction: i8, steps: u8) -> Result<VolumeState, Strin
         return Ok(volume);
     }
     let ranges = &route.primary().ranges;
-    let target_raw = if playback_volume_curve() == VolumeCurve::LinearAmplitude {
-        let target = playback_volume_curve().target_fraction(
+    let curve = route.primary().curve();
+    // On a scale whose steps are not 1/256 dB the step is taken in fractions.
+    let target_raw = if !curve.is_decibels() {
+        let target = curve.target_fraction(
             snapshot.volume + f64::from(direction.signum()) / f64::from(steps.max(1)),
             ranges,
         );
@@ -1007,7 +1078,7 @@ pub(crate) fn step_volume(direction: i8, steps: u8) -> Result<VolumeState, Strin
     // raises the level (review round 2, fix 3: from the silence code, the
     // floor or the minimum would be louder).
     let target_raw = if multi {
-        target_raw.max(route.primary_floor_raw(playback_volume_curve()))
+        target_raw.max(route.primary_floor_raw())
     } else {
         target_raw
     };
@@ -1022,7 +1093,7 @@ pub(crate) fn step_volume(direction: i8, steps: u8) -> Result<VolumeState, Strin
         // quieter. Units out of step (a cut that stopped part-way) come down
         // even when the primary is already at the floor; no unit is raised.
         let targets: Vec<i16> = route
-            .targets(target_raw, playback_volume_curve())
+            .targets(target_raw)
             .into_iter()
             .zip(&raws)
             .map(|(target, &now)| target.min(now))
@@ -1415,7 +1486,7 @@ pub(crate) fn original_volume_db() -> Option<f64> {
         .lock()
         .peek(&original_volume_device_key(&device), &control)
         .and_then(|original| original.common())
-        .map(|raw| playback_volume_curve().db(raw, &control.ranges))
+        .map(|raw| control.curve().db(raw, &control.ranges))
 }
 
 /// Writes the recorded original level of every channel back now and ends the
@@ -1593,7 +1664,6 @@ fn align_route_units(
     route: &HardwareVolumeRoute,
     report: &mut StartupVolumeReport,
 ) -> Result<bool, String> {
-    let curve = playback_volume_curve();
     let primary = route.primary();
     let current = route
         .units()
@@ -1604,9 +1674,9 @@ fn align_route_units(
         .units()
         .iter()
         .zip(&current)
-        .flat_map(|(unit, raws)| raws.iter().map(|&raw| curve.db(raw, &unit.ranges)))
+        .flat_map(|(unit, raws)| raws.iter().map(|&raw| unit.curve().db(raw, &unit.ranges)))
         .fold(f64::INFINITY, f64::min);
-    let floor = route.floor_db(curve);
+    let floor = route.floor_db();
     // Review round 2, fix 4: alignment only ever lowers. The primary's target
     // is never above its own quietest channel: a silent primary stays silent
     // (every other unit then goes to its minimum), an off-lattice level is not
@@ -1619,17 +1689,15 @@ fn align_route_units(
     let primary_target = if primary_now == crate::volume::RAW_SILENCE {
         primary_now
     } else {
-        if curve.db(primary_now, &primary.ranges) < floor {
+        if primary.curve().db(primary_now, &primary.ranges) < floor {
             return Err(format!(
                 "feature unit {} is below the minimum of another unit of the route; one level would need raising it",
                 primary.feature_unit_id
             ));
         }
-        route
-            .primary_at_least(quietest.max(floor), curve)
-            .min(primary_now)
+        route.primary_at_least(quietest.max(floor)).min(primary_now)
     };
-    let primary_db = curve.db(primary_target, &primary.ranges);
+    let primary_db = primary.curve().db(primary_target, &primary.ranges);
     // The other units follow on their own lattice (a value a DAC may round, or
     // the silence code it may refuse, is never written to them): the step at or
     // below the primary's level, their minimum under a silent primary.
@@ -1641,7 +1709,7 @@ fn align_route_units(
             if index == 0 {
                 primary_target
             } else {
-                curve.follow_db(primary_db, &unit.ranges)
+                unit.curve().follow_db(primary_db, &unit.ranges)
             }
         })
         .collect();
@@ -1654,7 +1722,7 @@ fn align_route_units(
         if primary_target != crate::volume::RAW_SILENCE
             && unit_targets
                 .iter()
-                .any(|&target| curve.db(target, &unit.ranges) > primary_db)
+                .any(|&target| unit.curve().db(target, &unit.ranges) > primary_db)
         {
             return Err(format!(
                 "feature unit {} cannot come down to the level of feature unit {}",
@@ -1704,11 +1772,11 @@ fn align_route_units(
         .units()
         .iter()
         .zip(&targets)
-        .flat_map(|(unit, raws)| raws.iter().map(|&raw| curve.db(raw, &unit.ranges)))
+        .flat_map(|(unit, raws)| raws.iter().map(|&raw| unit.curve().db(raw, &unit.ranges)))
         .fold(f64::NEG_INFINITY, f64::max);
     report.applied_db = targets[0]
         .iter()
-        .map(|&raw| curve.db(raw, &primary.ranges).max(loudest))
+        .map(|&raw| primary.curve().db(raw, &primary.ranges).max(loudest))
         .collect();
     let key = original_volume_device_key(device);
     let records = ORIGINAL_HARDWARE_VOLUME.lock();
@@ -1748,7 +1816,7 @@ fn run_unit_startup_volume(
         &originals,
         current,
         &control.ranges,
-        playback_volume_curve(),
+        control.curve(),
         |channel_index, raw| {
             write_feature_unit_i16_control(
                 device,
@@ -1785,7 +1853,7 @@ pub(super) fn apply_startup_volume(
     let (targets, clamped_to_minimum, max_db) = match startup {
         StartupVolume::Keep => (current.clone(), false, None),
         StartupVolume::Attenuate { max_db } => {
-            if matches!(curve, VolumeCurve::Decibels { .. }) {
+            if curve.is_decibels() {
                 let plan = plan_startup_attenuation(&current, ranges, max_db);
                 (
                     single_level(plan.targets),
