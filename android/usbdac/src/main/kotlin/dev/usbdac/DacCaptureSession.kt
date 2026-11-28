@@ -6,6 +6,7 @@ import dev.usbdac.internal.ClaimedInterfaces
 import dev.usbdac.internal.Native
 import dev.usbdac.internal.NativeListener
 import dev.usbdac.internal.parseCaptureFormat
+import dev.usbdac.internal.parseCaptureRateVerified
 import dev.usbdac.internal.toCaptureJson
 import dev.usbdac.internal.logWarning
 import kotlinx.coroutines.channels.BufferOverflow
@@ -57,13 +58,14 @@ public class DacCaptureSession internal constructor(
         if (mutableState.value == DacState.LOST) throw DacException(DacErrorCode.DEVICE_LOST, "capture device is gone")
         if (stream != null) throw DacException(DacErrorCode.INVALID_STATE, "a capture stream is already open")
         val handle = nativeCall { Native.captureOpen(dac, request.toCaptureJson(), capacityFrames) }
-        val format = try {
-            nativeCall { parseCaptureFormat(Native.captureFormat(handle)) }
+        val (format, rateVerified) = try {
+            val json = nativeCall { Native.captureFormat(handle) }
+            nativeCall { parseCaptureFormat(json) } to parseCaptureRateVerified(json)
         } catch (error: Throwable) {
             runCatching { Native.captureClose(handle) }
             throw error
         }
-        val opened = DacCaptureStream(handle, format) { streamClosed() }
+        val opened = DacCaptureStream(handle, format, rateVerified) { streamClosed() }
         stream = opened
         mutableState.update { if (it == DacState.READY) DacState.STREAMING else it }
         return opened

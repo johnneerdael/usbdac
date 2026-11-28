@@ -15,6 +15,7 @@ import dev.usbdac.internal.parseVolumeState
 import dev.usbdac.internal.toJson
 import dev.usbdac.internal.toCaptureJson
 import dev.usbdac.internal.parseCaptureFormat
+import dev.usbdac.internal.parseCaptureRateVerified
 import org.json.JSONObject
 import org.json.JSONArray
 import kotlinx.coroutines.channels.BufferOverflow
@@ -257,10 +258,11 @@ public class DacSession private constructor(
         val playbackHandle = handles.getLong("playback")
         val captureHandle = handles.getLong("capture")
         try {
-            val captureFormat = nativeCall { parseCaptureFormat(Native.captureFormat(captureHandle)) }
+            val captureJson = nativeCall { Native.captureFormat(captureHandle) }
+            val captureFormat = nativeCall { parseCaptureFormat(captureJson) }
             lateinit var pair: DacDuplexStream
             val output = DacStream(playbackHandle, format, signals) { pair.close() }
-            val input = DacCaptureStream(captureHandle, captureFormat) { pair.close() }
+            val input = DacCaptureStream(captureHandle, captureFormat, parseCaptureRateVerified(captureJson)) { pair.close() }
             pair = DacDuplexStream(output, input) { streamClosed() }
             signals.seedBitPerfect(nativeCall { Native.streamIsBitPerfect(playbackHandle) })
             stream = output

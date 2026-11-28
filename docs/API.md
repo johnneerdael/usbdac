@@ -708,12 +708,22 @@ CaptureRequest { sample_rate, channels, valid_bits, channel_map: Option<ChannelM
 CaptureFormat::{ sample_rate(), valid_bits(), subslot_bytes(), channel_map(), channels(), bytes_per_frame() }
 capture.read(&mut [u8]) -> Result<usize>     // whole interleaved frames; 0 when active and empty
 capture.available_frames() / stats() / state() / last_error() / close()
+capture.rate_verified() -> bool              // false in the rate-unverified tier
 ```
 
 - A capture request is exact linear PCM: the rate, the channel count and the valid
   bits must match what the DAC offers, and an optional `ChannelMap` must match too.
   There is no rate substitution, conversion or remix. The returned format carries the
   device's own slot size, so padding bytes pass through unchanged.
+- `rate_verified()` is true when the device read back the requested rate, the alternate
+  has one fixed rate, or the live rate proof measured it before any frame was delivered.
+  A UAC 1.0 endpoint whose rate SET was acknowledged but could not be read back (a
+  `GET_SAMPLE_RATE` row by default; any device with `require_verified_rate = false` or
+  `ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet`) opens with `false`, through the
+  same gate as playback; a failed SET without an exact read-back and a different positive
+  rate refuse with `ClockUnverified`. A vendor rate request also reports `false`. The
+  JNI `captureFormat` JSON carries it as `rate_verified`, Kotlin as
+  `DacCaptureStream.rateVerified`.
 - `ChannelMap` is the ordered channel identity (`ChannelPosition`) from the
   descriptors: the terminal's channel configuration for UAC 1.0, the AS channel
   cluster for UAC 2.0, the high-capability cluster for UAC 3.0. Unnamed channels keep

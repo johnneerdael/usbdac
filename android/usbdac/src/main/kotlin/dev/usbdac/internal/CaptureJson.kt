@@ -92,6 +92,9 @@ internal fun parseCaptureFormat(json: String): CaptureFormat {
         o.getInt("configuration_id"), o.getInt("interface_number"), o.getInt("alt_setting"), o.getInt("endpoint_address"))
 }
 
+/** A missing field is never read as a verified rate. */
+internal fun parseCaptureRateVerified(json: String): Boolean = JSONObject(json).optBoolean("rate_verified", false)
+
 internal fun parseCaptureStats(json: String): CaptureStats {
     val o = JSONObject(json)
     val error = o.optJSONObject("error")?.let {

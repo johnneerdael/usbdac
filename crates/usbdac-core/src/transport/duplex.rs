@@ -19,6 +19,9 @@ pub(super) struct Attachment {
     original_rate: Mutex<Option<(ClockChoice, u32, u32)>>,
     uac1_rate: Mutex<Option<Uac1DuplexRate>>,
     rate_uncertain: AtomicBool,
+    /// The capture rate was read back, or descriptors or the live rate proof
+    /// fix it. False until configured, and in the rate-unverified tier.
+    rate_verified: AtomicBool,
     retry_endpoints: Vec<CaptureEndpoint>,
     capacity: usize,
     lock_delay: Option<endpoint_lock::LockDelay>,
@@ -28,7 +31,9 @@ pub(super) struct Attachment {
 struct Uac1EndpointRate {
     interface: u8,
     address: u8,
-    original: u32,
+    /// `None` when the rate cannot be read (a GET_SAMPLE_RATE row, or a
+    /// stalled GET_CUR the unverified tier admits): it is never handed back.
+    original: Option<u32>,
     target: u32,
     observed: Option<u32>,
     may_have_changed: bool,
@@ -61,8 +66,105 @@ fn uac1_pair_rates(
     Ok(())
 }
 
+/// One UAC1 endpoint's rate evidence: its SET_CUR and its final GET_CUR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Uac1SetEvidence {
+    attempted: bool,
+    succeeded: bool,
+    reported: Option<u32>,
+}
+
+/// The original rate of a UAC1 duplex endpoint, read before any write so a
+/// failed setup or the close can hand it back.
+///
+/// Linux never needs it: it does not hand UAC1 rates back, skips the read
+/// for GET_SAMPLE_RATE devices and treats a failed read as advisory
+/// (references/linux/sound/usb/clock.c:495-525, set_sample_rate_v1). An
+/// unreadable rate is `None` (never handed back, the endpoint keeps the
+/// target, as under Linux) only where the playback open's gate would admit
+/// an acknowledged SET with no read-back; otherwise the pair refuses before
+/// any write, as before.
+fn uac1_duplex_original_rate(read: Result<u32, Error>) -> Result<Option<u32>, Error> {
+    match read {
+        Ok(rate) => Ok(Some(rate)),
+        Err(Error::DeviceLost) => Err(Error::DeviceLost),
+        Err(error) => {
+            let admissible = capture_stream::uac1_endpoint_rate_gate(true, true, None, 0, false)
+                != stream_open::ClockGate::Refused;
+            if admissible {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+/// A rate GET_CUR after the writes: an unusable read is evidence for the
+/// gate, not an error.
+fn uac1_duplex_final_rate(read: Result<u32, Error>) -> Result<Option<u32>, Error> {
+    match read {
+        Ok(rate) => Ok(Some(rate)),
+        Err(Error::DeviceLost) => Err(Error::DeviceLost),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Admission of both UAC1 duplex endpoint rates after the writes, each
+/// through the playback open's gate (`capture_stream::uac1_endpoint_rate_gate`,
+/// `stream_open::rate_gate`). `Ok` is whether the capture rate is verified;
+/// the playback side reports its own tier from the same evidence. A failed
+/// SET without an exact read-back and a different positive rate refuse in
+/// either direction (CAP-1; clock.c:485-493 for the SET).
+fn uac1_duplex_admission(
+    profile: Uac1PlaybackRateProfile,
+    output_rate: u32,
+    output: Uac1SetEvidence,
+    input_control: bool,
+    input_rate: u32,
+    input: Uac1SetEvidence,
+) -> Result<bool, Error> {
+    let refused = |requested_hz, reported: Option<u32>| Error::ClockUnverified {
+        requested_hz,
+        reported_hz: reported.filter(|rate| *rate > 0),
+    };
+    let output_verified = uac1_playback_rate_verified(output_rate, output.reported, profile, true);
+    if capture_stream::uac1_endpoint_rate_gate(
+        output.attempted,
+        output.succeeded,
+        output.reported,
+        output_rate,
+        output_verified,
+    ) == stream_open::ClockGate::Refused
+    {
+        return Err(refused(output_rate, output.reported));
+    }
+    if !input_control {
+        // A fixed descriptor rate, or the live rate proof before any frame
+        // is published (`capture_rate`); there is no endpoint control to read.
+        return if input.reported.is_some_and(|rate| rate != input_rate) {
+            Err(refused(input_rate, input.reported))
+        } else {
+            Ok(true)
+        };
+    }
+    match capture_stream::uac1_endpoint_rate_gate(
+        input.attempted,
+        input.succeeded,
+        input.reported,
+        input_rate,
+        input.reported == Some(input_rate),
+    ) {
+        stream_open::ClockGate::Verified => Ok(true),
+        stream_open::ClockGate::Unverified => Ok(false),
+        stream_open::ClockGate::Refused => Err(refused(input_rate, input.reported)),
+    }
+}
+
 fn uac1_endpoint_owned(endpoint: &Uac1EndpointRate, current: u32) -> bool {
-    uac1_restore_owned(endpoint.original, endpoint.target, current)
+    endpoint
+        .original
+        .is_some_and(|original| uac1_restore_owned(original, endpoint.target, current))
         || endpoint.observed == Some(current)
 }
 
@@ -544,6 +646,7 @@ impl Attachment {
             original_rate: Mutex::new(None),
             uac1_rate: Mutex::new(None),
             rate_uncertain: AtomicBool::new(false),
+            rate_verified: AtomicBool::new(false),
             retry_endpoints: Vec::new(),
             capacity,
             lock_delay: None,
@@ -618,10 +721,13 @@ impl Attachment {
             ),
         ] {
             if programmable {
-                // Both original positive GET_CUR values must exist before any
-                // writes; a write-only control cannot be handed back safely.
-                let original = get_uac1_sampling_frequency(&claimed.handle, interface, address)
-                    .or_control()?;
+                // Both original GET_CUR values are read before any writes so
+                // they can be handed back. An unreadable one is admitted only
+                // where the unverified tier would admit the stream, and is
+                // then never handed back (`uac1_duplex_original_rate`).
+                let original = uac1_duplex_original_rate(
+                    get_uac1_sampling_frequency(&claimed.handle, interface, address).or_control(),
+                )?;
                 endpoints.push(Uac1EndpointRate {
                     interface,
                     address,
@@ -642,29 +748,39 @@ impl Attachment {
         });
         let mut output_attempted = false;
         let mut output_written = false;
+        let mut input_attempted = false;
+        let mut input_written = false;
         for endpoint in &endpoints {
             // A preceding OUT write may already have moved the shared IN root.
             // Recheck both active alternates before every control mutation.
             self.verify_uac1_alternates(claimed, playback)?;
-            let current =
-                get_uac1_sampling_frequency(&claimed.handle, endpoint.interface, endpoint.address)
-                    .or_control()?;
-            if current == endpoint.target {
-                continue;
-            }
-            let observed = self
-                .uac1_rate
-                .lock()
-                .as_ref()
-                .expect("saved UAC1 transaction")
-                .endpoints
-                .iter()
-                .find(|saved| saved.address == endpoint.address)
-                .and_then(|saved| saved.observed);
-            if current != endpoint.original && Some(current) != observed {
-                return Err(Error::InvalidState(
-                    "UAC1 duplex endpoint frequency changed outside the transaction".into(),
-                ));
+            // An unreadable rate cannot show the target is already set or
+            // that nobody else moved it: SET it, as Linux always does when
+            // the endpoint has the control (clock.c:478-493).
+            if let Some(original) = endpoint.original {
+                let current = get_uac1_sampling_frequency(
+                    &claimed.handle,
+                    endpoint.interface,
+                    endpoint.address,
+                )
+                .or_control()?;
+                if current == endpoint.target {
+                    continue;
+                }
+                let observed = self
+                    .uac1_rate
+                    .lock()
+                    .as_ref()
+                    .expect("saved UAC1 transaction")
+                    .endpoints
+                    .iter()
+                    .find(|saved| saved.address == endpoint.address)
+                    .and_then(|saved| saved.observed);
+                if current != original && Some(current) != observed {
+                    return Err(Error::InvalidState(
+                        "UAC1 duplex endpoint frequency changed outside the transaction".into(),
+                    ));
+                }
             }
             {
                 let mut saved = self.uac1_rate.lock();
@@ -678,9 +794,6 @@ impl Attachment {
                 }
             }
             let output = endpoint.address == playback.endpoint_address;
-            if output {
-                output_attempted = true;
-            }
             let write = set_uac1_sampling_frequency(
                 &claimed.handle,
                 endpoint.interface,
@@ -689,14 +802,21 @@ impl Attachment {
             )
             .or_control();
             if output {
+                output_attempted = true;
                 output_written = write.is_ok();
+            } else {
+                input_attempted = true;
+                input_written = write.is_ok();
             }
             if write.is_ok() {
                 // Acknowledged UAC1 SET_CUR can round the request. Snapshot
                 // both controls immediately, attributing common-root effects
                 // to this transaction so failed setup can restore them too.
+                // An unreadable endpoint has no snapshot.
                 for other in &endpoints {
-                    if owner != self.endpoint.control && other.address != endpoint.address {
+                    if (owner != self.endpoint.control && other.address != endpoint.address)
+                        || other.original.is_none()
+                    {
                         continue;
                     }
                     let reported = get_uac1_sampling_frequency(
@@ -718,8 +838,9 @@ impl Attachment {
                     }
                 }
             }
-            // A stalled SET can still leave the required active rate. Only a
-            // positive final GET_CUR, never the acknowledgement, commits it.
+            // A stalled SET can still leave the required active rate. Only an
+            // exact final GET_CUR commits it; an acknowledged SET with no
+            // usable read-back is the unverified tier at most.
             if let Err(Error::DeviceLost) = write {
                 return Err(Error::DeviceLost);
             }
@@ -730,44 +851,55 @@ impl Attachment {
             ));
         }
         let output_reported = if profile.sampling_control == Some(true) {
-            Some(
+            uac1_duplex_final_rate(
                 get_uac1_sampling_frequency(
                     &claimed.handle,
                     playback.interface_number,
                     playback.endpoint_address,
                 )
-                .or_control()?,
-            )
+                .or_control(),
+            )?
         } else {
             None
         };
         let input_reported = if input_control {
-            Some(
+            uac1_duplex_final_rate(
                 get_uac1_sampling_frequency(
                     &claimed.handle,
                     self.endpoint.interface,
                     self.endpoint.address,
                 )
-                .or_control()?,
-            )
+                .or_control(),
+            )?
         } else {
             None
         };
-        if !uac1_playback_rate_verified(expected.sample_rate, output_reported, profile, true) {
-            return Err(Error::ClockUnverified {
-                requested_hz: expected.sample_rate,
-                reported_hz: output_reported,
-            });
+        let input_verified = uac1_duplex_admission(
+            profile,
+            expected.sample_rate,
+            Uac1SetEvidence {
+                attempted: output_attempted,
+                succeeded: output_written,
+                reported: output_reported,
+            },
+            input_control,
+            self.endpoint.format.sample_rate(),
+            Uac1SetEvidence {
+                attempted: input_attempted,
+                succeeded: input_written,
+                reported: input_reported,
+            },
+        )?;
+        if !input_verified {
+            log_warn!(
+                "[USB] UAC1 duplex capture endpoint 0x{:02x} rate {} Hz not read back (reported={:?}, SET succeeded={}): admitted in the unverified tier",
+                self.endpoint.address,
+                self.endpoint.format.sample_rate(),
+                input_reported,
+                input_written,
+            );
         }
-        let input_rate = self.endpoint.format.sample_rate();
-        if input_reported.is_some_and(|rate| rate != input_rate)
-            || (input_control && input_reported != Some(input_rate))
-        {
-            return Err(Error::ClockUnverified {
-                requested_hz: input_rate,
-                reported_hz: input_reported,
-            });
-        }
+        self.rate_verified.store(input_verified, Ordering::Release);
         Ok((output_attempted, output_written, output_reported))
     }
 
@@ -789,7 +921,13 @@ impl Attachment {
             // Preflight the complete pair before changing either root. An
             // independently proven function can still be restored when its
             // sibling has drifted, but a shared function must remain intact.
+            // An endpoint whose rate could not be read at setup has nothing
+            // to hand back: it keeps the target, as Linux leaves every UAC1
+            // rate, and is neither read nor written here.
             for (index, endpoint) in transaction.endpoints.iter().enumerate() {
+                if endpoint.original.is_none() {
+                    continue;
+                }
                 match get_uac1_sampling_frequency(
                     &claimed.handle,
                     endpoint.interface,
@@ -808,12 +946,19 @@ impl Attachment {
                 ));
             }
             for (index, is_safe) in safe.iter_mut().enumerate() {
+                let Some(original) = transaction.endpoints[index].original else {
+                    continue;
+                };
                 if !*is_safe || !transaction.endpoints[index].may_have_changed {
                     continue;
                 }
                 self.verify_uac1_alternates(claimed, &transaction.playback)?;
                 if transaction.shared_function {
-                    for other in &transaction.endpoints {
+                    for other in transaction
+                        .endpoints
+                        .iter()
+                        .filter(|other| other.original.is_some())
+                    {
                         let current = get_uac1_sampling_frequency(
                             &claimed.handle,
                             other.interface,
@@ -846,13 +991,13 @@ impl Attachment {
                     *is_safe = false;
                     continue;
                 }
-                if current != endpoint.original {
+                if current != original {
                     let restoring_address = endpoint.address;
                     let write = set_uac1_sampling_frequency(
                         &claimed.handle,
                         endpoint.interface,
                         endpoint.address,
-                        endpoint.original,
+                        original,
                     )
                     .or_control();
                     if let Err(Error::DeviceLost) = write {
@@ -861,6 +1006,7 @@ impl Attachment {
                     if write.is_ok() {
                         for other in &mut transaction.endpoints {
                             if !other.may_have_changed
+                                || other.original.is_none()
                                 || (!transaction.shared_function
                                     && other.address != restoring_address)
                             {
@@ -893,6 +1039,9 @@ impl Attachment {
             // Verify after all restorations: a later request can affect an
             // earlier endpoint through an undisclosed common UAC1 clock root.
             for (index, endpoint) in transaction.endpoints.iter().enumerate() {
+                if endpoint.original.is_none() {
+                    continue;
+                }
                 match get_uac1_sampling_frequency(
                     &claimed.handle,
                     endpoint.interface,
@@ -900,7 +1049,7 @@ impl Attachment {
                 )
                 .or_control()
                 {
-                    Ok(reported) if reported == endpoint.original => {}
+                    Ok(reported) if Some(reported) == endpoint.original => {}
                     Err(Error::DeviceLost) => return Err(Error::DeviceLost),
                     _ => safe[index] = false,
                 }
@@ -934,6 +1083,8 @@ impl Attachment {
                 &self.endpoint,
                 self.endpoint.alternate,
             )?;
+            // A vendor rate request has no standard read-back.
+            self.rate_verified.store(false, Ordering::Release);
             return Ok(true);
         }
         if self.shared_implicit {
@@ -976,6 +1127,7 @@ impl Attachment {
                     reported_hz: reported,
                 });
             }
+            self.rate_verified.store(true, Ordering::Release);
         } else {
             let mut expected_source = None;
             if let Some(clock) = input_clock(claimed, &self.endpoint) {
@@ -1006,14 +1158,17 @@ impl Attachment {
                     *self.original_rate.lock() = Some((clock, original, target));
                 }
             }
-            if !capture_stream::configure_capture_endpoint_guarded(
+            match capture_stream::configure_capture_endpoint_guarded(
                 claimed,
                 &self.endpoint,
                 expected_source
                     .as_ref()
                     .map(|(choice, original)| (choice, *original)),
             )? {
-                return Ok(false);
+                capture_stream::CaptureActivation::Unavailable => return Ok(false),
+                capture_stream::CaptureActivation::Active { rate_verified } => {
+                    self.rate_verified.store(rate_verified, Ordering::Release);
+                }
             }
         }
         let current = candidate_audio_control_clock_choice(
@@ -1059,6 +1214,7 @@ impl Attachment {
             retired: Some(self.retired.clone()),
             isolated_failure: Some(self.isolated_failure.clone()),
             capture_retired: Some(self.capture_retired.clone()),
+            rate_verified: self.rate_verified(),
         }
     }
     pub(super) fn ingest(
@@ -1175,6 +1331,11 @@ impl Attachment {
             *self.error.lock() = Some(error.clone());
         }
         result
+    }
+    /// Whether the configured capture rate is verified (false before
+    /// configuration and in the rate-unverified tier).
+    pub(super) fn rate_verified(&self) -> bool {
+        self.rate_verified.load(Ordering::Acquire)
     }
     pub(super) fn failure(&self) -> Option<Error> {
         self.error.lock().clone()
@@ -1805,13 +1966,129 @@ mod tests {
         let endpoint = Uac1EndpointRate {
             interface: 1,
             address: 1,
-            original: 44_100,
+            original: Some(44_100),
             target: 48_000,
             observed: Some(47_999),
             may_have_changed: true,
         };
         assert!(uac1_endpoint_owned(&endpoint, 47_999));
         assert!(!uac1_endpoint_owned(&endpoint, 47_998));
+    }
+    fn with_device<T>(
+        config: crate::DacConfig,
+        vendor: u16,
+        product: u16,
+        test: impl FnOnce() -> T,
+    ) -> T {
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        crate::settings::install(crate::settings::Settings::for_device(
+            config,
+            &crate::DeviceInfo::new(vendor, product, "duplex"),
+        ));
+        crate::settings::install_descriptor_identity(vendor, product, 0x0100);
+        test()
+    }
+    const PROGRAMMABLE: Uac1PlaybackRateProfile = Uac1PlaybackRateProfile {
+        sampling_control: Some(true),
+        fixed_at_request: false,
+        host_paced_at_request: false,
+    };
+    const ACKED: Uac1SetEvidence = Uac1SetEvidence {
+        attempted: true,
+        succeeded: true,
+        reported: None,
+    };
+    fn refused(result: Result<bool, Error>, rate: u32) -> bool {
+        matches!(result, Err(Error::ClockUnverified { requested_hz, .. }) if requested_hz == rate)
+    }
+    // CAP-1: the MS USB Link headset (045e:083c) carries GET_SAMPLE_RATE
+    // (references/linux/sound/usb/quirks.c:2511-2513), so Linux never reads
+    // either endpoint rate (clock.c:495-498) and runs both directions. Under
+    // the default config the pair needs no original GET_CUR and opens in the
+    // playback open's unverified tier; a failed SET with no proof and a
+    // different positive rate still refuse in either direction.
+    #[test]
+    fn a_get_sample_rate_headset_duplexes_unverified_by_default() {
+        with_device(crate::DacConfig::default(), 0x045e, 0x083c, || {
+            assert_eq!(
+                uac1_duplex_original_rate(Err(Error::Control("omitted".into()))),
+                Ok(None)
+            );
+            assert_eq!(uac1_duplex_original_rate(Ok(48_000)), Ok(Some(48_000)));
+            assert_eq!(
+                uac1_duplex_original_rate(Err(Error::DeviceLost)),
+                Err(Error::DeviceLost)
+            );
+            let admit = |output, input| {
+                uac1_duplex_admission(PROGRAMMABLE, 48_000, output, true, 48_000, input)
+            };
+            assert_eq!(admit(ACKED, ACKED), Ok(false));
+            let zero = Uac1SetEvidence {
+                reported: Some(0),
+                ..ACKED
+            };
+            assert_eq!(admit(zero, zero), Ok(false));
+            let stalled = Uac1SetEvidence {
+                succeeded: false,
+                ..ACKED
+            };
+            let other = Uac1SetEvidence {
+                reported: Some(44_100),
+                ..ACKED
+            };
+            for (output, input) in [
+                (stalled, ACKED),
+                (ACKED, stalled),
+                (other, ACKED),
+                (ACKED, other),
+            ] {
+                assert!(refused(admit(output, input), 48_000));
+            }
+            let exact = Uac1SetEvidence {
+                reported: Some(48_000),
+                ..ACKED
+            };
+            assert_eq!(admit(exact, exact), Ok(true));
+            // A capture rate known only in the unverified tier stays unverified
+            // when the playback side reads back exactly.
+            assert_eq!(admit(exact, ACKED), Ok(false));
+            // A capture endpoint without rate control needs no SET.
+            let untouched = Uac1SetEvidence {
+                attempted: false,
+                succeeded: false,
+                reported: None,
+            };
+            assert_eq!(
+                uac1_duplex_admission(PROGRAMMABLE, 48_000, ACKED, false, 48_000, untouched),
+                Ok(true)
+            );
+        });
+    }
+    // A pair with no row keeps the playback rule by default.
+    #[test]
+    fn an_unlisted_uac1_duplex_still_needs_readable_rates_by_default() {
+        with_device(crate::DacConfig::default(), 0x1209, 0x0001, || {
+            assert!(uac1_duplex_original_rate(Err(Error::Control("stall".into()))).is_err());
+            assert!(refused(
+                uac1_duplex_admission(PROGRAMMABLE, 48_000, ACKED, true, 48_000, ACKED),
+                48_000
+            ));
+        });
+        let relaxed = crate::DacConfig {
+            require_verified_rate: false,
+            ..crate::DacConfig::default()
+        };
+        with_device(relaxed, 0x1209, 0x0001, || {
+            assert_eq!(
+                uac1_duplex_original_rate(Err(Error::Control("stall".into()))),
+                Ok(None)
+            );
+            assert_eq!(
+                uac1_duplex_admission(PROGRAMMABLE, 48_000, ACKED, true, 48_000, ACKED),
+                Ok(false)
+            );
+        });
     }
     fn clock(control_interface: u8, source_id: u8) -> ClockChoice {
         ClockChoice {

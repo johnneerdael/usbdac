@@ -1769,8 +1769,11 @@ fn start_stream_inner_with_capture(
             }
         }
         if let Some(capture) = attachment.as_ref() {
-            if let Some(target) = capture_stream::status_target(&claimed_handle, &capture.endpoint)?
-            {
+            if let Some(target) = capture_stream::status_target(
+                &claimed_handle,
+                &capture.endpoint,
+                capture.rate_verified(),
+            )? {
                 targets.push(target);
             }
         }

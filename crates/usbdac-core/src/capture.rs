@@ -376,6 +376,7 @@ pub struct DacCaptureStream {
     alternate: u8,
     endpoint: u8,
     configuration: u8,
+    rate_verified: bool,
     handle: parking_lot::Mutex<crate::transport::capture_stream::CaptureHandle>,
 }
 
@@ -391,6 +392,7 @@ impl DacCaptureStream {
             alternate: handle.endpoint.alternate,
             endpoint: handle.endpoint.address,
             configuration: handle.endpoint.configuration,
+            rate_verified: handle.rate_verified,
             handle: parking_lot::Mutex::new(handle),
         }
     }
@@ -409,6 +411,15 @@ impl DacCaptureStream {
     }
     pub fn configuration_id(&self) -> u8 {
         self.configuration
+    }
+    /// True when the capture rate is known: the device read back the
+    /// requested rate, the alternate has one fixed rate, or the live rate
+    /// proof measured it before any frame was delivered. False when the
+    /// stream opened in the rate-unverified tier (a UAC 1.0 endpoint whose
+    /// rate SET was acknowledged but could not be read back, for example on
+    /// a `GET_SAMPLE_RATE` device) and for a vendor rate request.
+    pub fn rate_verified(&self) -> bool {
+        self.rate_verified
     }
 
     /// Return whole wire frames copied. An active empty stream returns zero.

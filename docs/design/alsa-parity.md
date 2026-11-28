@@ -457,6 +457,19 @@ when they explicitly omit the rate control. Multi-rate adaptive capture
 uses the host timing proof above. Keep the original readable
 rates through teardown. After transfers retire, restore those rates
 while the endpoints are still active, then reset both alternates.
+
+Each endpoint's rate goes through the playback open's gate
+(`stream_open::rate_gate`, via `capture_stream::uac1_endpoint_rate_gate`).
+An endpoint whose original rate cannot be read (a `GET_SAMPLE_RATE` row,
+whose rate Linux never reads, `clock.c` 495-498; or a stalled GET_CUR)
+is accepted before any write only where that gate would admit an
+acknowledged SET with no read-back; it is then always SET, opens
+rate-unverified (the capture side reports `rate_verified` false, the
+playback side its usual unverified-clock tier) and is not handed back,
+as Linux hands back no UAC1 rate. A failed SET without an exact
+read-back and a different positive rate refuse in either direction.
+Linux treats the GET_CUR as advisory throughout (`set_sample_rate_v1`,
+`references/linux/sound/usb/clock.c` 495-525).
 [USB-IF UAC1 §§4.6.1.2 and 5.2.3.2.3.1](https://www.usb.org/sites/default/files/audio10.pdf),
 [ALSA UAC1 endpoint rate setup](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/clock.c#L433-L484)
 
@@ -588,7 +601,17 @@ activating the selected alternate and read the current rate back.
 Acknowledging the write can also mean the device rounded the request.
 A positive mismatch refuses playback. An explicitly uncontrolled PCM
 endpoint can instead use an exact fixed descriptor rate or an eligible
-host-paced rate. Report a device rate only when the endpoint actually
+host-paced rate. UAC1 capture follows the same gate as playback
+(`uac1_capture_rate_admission`): an exact read-back verifies, an
+acknowledged SET with a failed, skipped (`GET_SAMPLE_RATE`) or zero
+read-back opens rate-unverified where the playback tier admits it,
+and a failed SET without proof or a different positive rate refuses.
+Linux never stops on the read (`set_sample_rate_v1`,
+`references/linux/sound/usb/clock.c` 495-525; UAC1 §5.2.3.2.3.1 makes
+CUR optional, `references/usb-if/text/uac1_audio10.txt` 5041-5045), so
+the remaining refusals are stricter than Linux. A rate-unverified
+capture is reported through `DacCaptureStream::rate_verified()` and is
+not watched for a rate change by the status interrupt. Report a device rate only when the endpoint actually
 returns it. UAC1 Type I continuous descriptors provide inclusive
 integer-Hz rate ranges. [USB-IF UAC1 §§4.6.1.2 and 5.2.3.2.3.1](https://www.usb.org/sites/default/files/audio10.pdf), [ALSA UAC1 sample-rate control](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/clock.c#L464-L519)
 

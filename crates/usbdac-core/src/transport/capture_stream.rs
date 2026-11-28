@@ -1510,6 +1510,7 @@ impl Drop for CaptureUsbOwner {
 pub(super) fn status_target(
     claimed: &ClaimedHandle,
     endpoint: &CaptureEndpoint,
+    rate_verified: bool,
 ) -> Result<Option<audio_status::StreamStatusTarget>, Error> {
     if endpoint.vendor_pcm.is_some() {
         return Ok(None);
@@ -1517,7 +1518,9 @@ pub(super) fn status_target(
     if endpoint.protocol == 0 {
         // Standard capture admission already proved this collection and
         // terminal. Only controllable endpoints required an exact positive
-        // activation readback; fixed and host-paced rates are not CUR proof.
+        // activation readback; fixed and host-paced rates are not CUR proof,
+        // and a rate-unverified endpoint has no read-back to watch (as
+        // playback tags only an exact activation read-back).
         if !claimed.claimed_interfaces.contains(&endpoint.control) {
             return Ok(None);
         }
@@ -1527,7 +1530,7 @@ pub(super) fn status_target(
             endpoint.interface,
             endpoint.alternate,
             endpoint.address,
-            (endpoint.sampling_control && rate > 0).then_some(rate),
+            (endpoint.sampling_control && rate_verified && rate > 0).then_some(rate),
             Some(endpoint.terminal),
         )));
     }
@@ -1579,11 +1582,21 @@ pub(super) fn status_target(
     Ok(Some(target))
 }
 
+/// How a capture alternate came up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CaptureActivation {
+    /// The alternate was cleanly unavailable; nothing else was tried.
+    Unavailable,
+    /// Active. `rate_verified` is false in the rate-unverified tier, and for
+    /// a vendor rate request that has no standard read-back.
+    Active { rate_verified: bool },
+}
+
 pub(super) fn configure_capture_endpoint_guarded(
     claimed: &ClaimedHandle,
     candidate: &CaptureEndpoint,
     expected_source: Option<(&ClockChoice, u32)>,
-) -> Result<bool, Error> {
+) -> Result<CaptureActivation, Error> {
     verify_standard_capture(claimed, candidate)?;
     if let Some(profile) = candidate.vendor_pcm.as_ref() {
         verify_vendor_capture(claimed, candidate)?;
@@ -1621,7 +1634,10 @@ pub(super) fn configure_capture_endpoint_guarded(
         if profile.rate_control {
             vendor_pcm::program_rate(claimed, profile, candidate.format.sample_rate())?;
         }
-        return Ok(true);
+        // A vendor rate request has no standard read-back.
+        return Ok(CaptureActivation::Active {
+            rate_verified: false,
+        });
     }
     if candidate.protocol == 0 && !candidate.sampling_control && !candidate.fixed_rate {
         // Prove the explicit bit-clear descriptor before any alternate writes.
@@ -1635,19 +1651,22 @@ pub(super) fn configure_capture_endpoint_guarded(
         .set_alternate_setting(candidate.interface, 0)
         .map_err(Error::Claim)?;
     let rate = candidate.format.sample_rate();
+    // Fixed, host-proven (published only after the live rate proof) and
+    // read-back rates are verified; only the UAC1 unverified tier is not.
+    let mut rate_verified = true;
     if candidate.protocol == 0 {
         claimed
             .set_alternate_setting(candidate.interface, candidate.alternate)
             .map_err(Error::Claim)?;
         if candidate.sampling_control {
-            if let Err(Error::DeviceLost) = set_uac1_sampling_frequency(
+            let set = set_uac1_sampling_frequency(
                 &claimed.handle,
                 candidate.interface,
                 candidate.address,
                 rate,
             )
-            .or_control()
-            {
+            .or_control();
+            if let Err(Error::DeviceLost) = set {
                 return Err(Error::DeviceLost);
             }
             // A read-only endpoint may stall SET_CUR. Its active rate still
@@ -1663,11 +1682,15 @@ pub(super) fn configure_capture_endpoint_guarded(
                 Err(Error::DeviceLost) => return Err(Error::DeviceLost),
                 Err(_) => None,
             };
-            if rate == 0 || reported != Some(rate) {
-                return Err(Error::ClockUnverified {
-                    requested_hz: rate,
-                    reported_hz: reported,
-                });
+            rate_verified = uac1_capture_rate_admission(set.is_ok(), reported, rate)?;
+            if !rate_verified {
+                log_warn!(
+                    "[USB] UAC1 capture endpoint 0x{:02x} rate {} Hz not read back (reported={:?}, SET succeeded={}): admitted in the unverified tier",
+                    candidate.address,
+                    rate,
+                    reported,
+                    set.is_ok(),
+                );
             }
         } else if !candidate.fixed_rate && !candidate.requires_host_rate_proof() {
             return Err(Error::ClockUnverified {
@@ -1722,7 +1745,7 @@ pub(super) fn configure_capture_endpoint_guarded(
                     }
                 })?
             {
-                return Ok(false);
+                return Ok(CaptureActivation::Unavailable);
             }
         } else {
             claimed
@@ -1890,7 +1913,7 @@ pub(super) fn configure_capture_endpoint_guarded(
                 }
             })?
         {
-            return Ok(false);
+            return Ok(CaptureActivation::Unavailable);
         }
         // Re-read route after activation; no fallback clock can authorize IN.
         if strict_implicit_clock(
@@ -1921,7 +1944,65 @@ pub(super) fn configure_capture_endpoint_guarded(
         }
     }
     verify_standard_capture(claimed, candidate)?;
-    Ok(true)
+    Ok(CaptureActivation::Active { rate_verified })
+}
+
+/// A UAC1 endpoint's rate evidence through the playback open's admission
+/// gate (`stream_open::rate_gate`), so capture and duplex admit exactly what
+/// playback admits. UAC1 has no clock entity: the endpoint is the clock.
+pub(super) fn uac1_endpoint_rate_gate(
+    attempted: bool,
+    succeeded: bool,
+    reported: Option<u32>,
+    requested: u32,
+    verified: bool,
+) -> stream_open::ClockGate {
+    stream_open::rate_gate(
+        &stream_open::ClockEvidence {
+            is_uac1: true,
+            clock_present: false,
+            attempted,
+            succeeded,
+            verified,
+            reported,
+            requested,
+            post_alt_mismatch: false,
+            multiplied: false,
+            dsd: false,
+        },
+        false,
+    )
+}
+
+/// Admission of a UAC1 capture endpoint's rate after its SET_CUR and one
+/// GET_CUR (`reported` is `None` when the read failed or was skipped).
+/// `Ok(true)` is a verified rate, `Ok(false)` the rate-unverified tier.
+///
+/// Linux treats the endpoint GET_CUR as advisory: it skips it for
+/// GET_SAMPLE_RATE devices, and a failed read, a zero reply or a different
+/// rate never stop the stream (references/linux/sound/usb/clock.c:495-525,
+/// set_sample_rate_v1); a failed SET does (clock.c:485-493). UAC1
+/// §5.2.3.2.3.1 lets the Sampling Frequency Control support CUR, not
+/// requires it (references/usb-if/text/uac1_audio10.txt:5041-5045). Capture
+/// follows the playback tier rather than Linux in full: an acknowledged SET
+/// with an unusable read-back opens rate-unverified where
+/// `Settings::allow_unusable_clock_readback` admits it (GET_SAMPLE_RATE rows
+/// by default, the host's opt-outs otherwise); a failed SET without an exact
+/// read-back and a different positive rate refuse.
+pub(super) fn uac1_capture_rate_admission(
+    set_succeeded: bool,
+    reported: Option<u32>,
+    rate: u32,
+) -> Result<bool, Error> {
+    let verified = rate > 0 && reported == Some(rate);
+    match uac1_endpoint_rate_gate(true, set_succeeded, reported, rate, verified) {
+        stream_open::ClockGate::Verified => Ok(true),
+        stream_open::ClockGate::Unverified => Ok(false),
+        stream_open::ClockGate::Refused => Err(Error::ClockUnverified {
+            requested_hz: rate,
+            reported_hz: reported.filter(|rate| *rate > 0),
+        }),
+    }
 }
 
 fn verify_capture_wire_rate(rate: u32, reported: Option<u32>) -> Result<(), Error> {
@@ -2162,6 +2243,9 @@ pub(crate) struct CaptureHandle {
     pub(crate) retired: Option<Arc<AtomicBool>>,
     pub(crate) isolated_failure: Option<Arc<AtomicBool>>,
     pub(crate) capture_retired: Option<Arc<AtomicBool>>,
+    /// The device read back the requested rate, or descriptors or the live
+    /// rate proof fix it. False in the rate-unverified tier.
+    pub(crate) rate_verified: bool,
 }
 impl CaptureHandle {
     pub(crate) fn available_frames(&self) -> usize {
@@ -2397,14 +2481,15 @@ pub(crate) fn open_capture(
         }
         break (buffer, geometry);
     };
-    if !configure_capture_endpoint_guarded(
+    let CaptureActivation::Active { rate_verified } = configure_capture_endpoint_guarded(
         owner.claimed(),
         &endpoint,
         owner
             .clock_route
             .as_ref()
             .map(|route| route.expected_active_source()),
-    )? {
+    )?
+    else {
         // The owner still holds the clock lease and retires it normally. A
         // late clean rejection does not start a worker or retry another route.
         return Err(Error::Unsupported {
@@ -2412,7 +2497,7 @@ pub(crate) fn open_capture(
                 .into(),
             offered: vec![],
         });
-    }
+    };
     let error = Arc::new(Mutex::new(None));
     let stop = Arc::new(AtomicBool::new(false));
     let worker_buffer = buffer.clone();
@@ -2434,6 +2519,7 @@ pub(crate) fn open_capture(
                 run_capture(
                     &owner,
                     &worker_endpoint,
+                    rate_verified,
                     geometry,
                     &worker_buffer,
                     &worker_stop,
@@ -2466,6 +2552,7 @@ pub(crate) fn open_capture(
         retired: None,
         isolated_failure: None,
         capture_retired: None,
+        rate_verified,
     };
     match ready_rx.recv() {
         Ok(Ok(())) => Ok(handle),
@@ -3266,6 +3353,7 @@ impl VendorCaptureRateGate {
 fn run_capture(
     owner: &CaptureUsbOwner,
     endpoint: &CaptureEndpoint,
+    rate_verified: bool,
     geometry: IsoQueueGeometry,
     buffer: &Mutex<CaptureBuffer>,
     stop: &AtomicBool,
@@ -3285,7 +3373,7 @@ fn run_capture(
     };
     let mut lock_delay = endpoint_lock::LockDelayGate::new(delay);
     let mut host_rate = capture_rate::CaptureRateProof::for_endpoint(endpoint, geometry, delay);
-    let targets: Vec<_> = status_target(owner.claimed(), endpoint)?
+    let targets: Vec<_> = status_target(owner.claimed(), endpoint, rate_verified)?
         .into_iter()
         .collect();
     // Declared after the owner and before data transfers: all failure/unwind
@@ -3737,6 +3825,18 @@ mod tests {
         profile.input.service_us = 1_000;
         profile.input.max_packet_bytes = 128 * 16;
         vendor_capture_endpoint(1, profile, 48_000).unwrap()
+    }
+    // CAP-1 reporting: a duplex capture claims a verified rate only after
+    // its configuration proved one.
+    #[test]
+    fn an_unconfigured_duplex_capture_reports_an_unverified_rate() {
+        let attachment = duplex::Attachment::new(programmed_capture_endpoint(), false, 32).unwrap();
+        assert!(!attachment.rate_verified());
+        assert!(
+            !attachment
+                .reader(Arc::new(AtomicBool::new(false)))
+                .rate_verified
+        );
     }
     #[test]
     fn isolated_capture_waits_for_each_callback_without_stopping_pair() {
@@ -4808,6 +4908,7 @@ mod tests {
             retired: None,
             isolated_failure: None,
             capture_retired: None,
+            rate_verified: true,
         };
         let mut read = [0u8; 6];
         assert_eq!(handle.read(&mut read).unwrap(), 1);
@@ -5494,5 +5595,113 @@ mod capture_geometry_tests {
             capture_queue_bytes(98_303, overflow),
             Err(Error::Unsupported { .. })
         ));
+    }
+}
+
+#[cfg(test)]
+mod uac1_capture_rate_tests {
+    use super::*;
+    use crate::{DacConfig, DeviceInfo};
+
+    fn with_device<T>(config: DacConfig, vendor: u16, product: u16, test: impl FnOnce() -> T) -> T {
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        crate::settings::install(crate::settings::Settings::for_device(
+            config,
+            &DeviceInfo::new(vendor, product, "capture"),
+        ));
+        crate::settings::install_descriptor_identity(vendor, product, 0x0100);
+        test()
+    }
+
+    fn unverified(result: Result<bool, Error>) -> Option<Option<u32>> {
+        match result {
+            Err(Error::ClockUnverified {
+                requested_hz: 48_000,
+                reported_hz,
+            }) => Some(reported_hz),
+            _ => None,
+        }
+    }
+
+    // CAP-1: the Logitech HD Pro Webcam C920 (046d:08e5) carries
+    // GET_SAMPLE_RATE (references/linux/sound/usb/quirks.c:2538-2539), so
+    // Linux never reads its rate (clock.c:495-498) and records. Its
+    // acknowledged SET is admitted in the playback open's unverified tier
+    // under the default config; a failed SET with no proof and a different
+    // positive rate still refuse.
+    #[test]
+    fn a_get_sample_rate_webcam_captures_unverified_by_default() {
+        with_device(DacConfig::default(), 0x046d, 0x08e5, || {
+            assert!(settings().require_verified_rate());
+            assert_eq!(uac1_capture_rate_admission(true, None, 48_000), Ok(false));
+            // A zero reply is no rate either (clock.c:514-519).
+            assert_eq!(
+                uac1_capture_rate_admission(true, Some(0), 48_000),
+                Ok(false)
+            );
+            assert_eq!(
+                unverified(uac1_capture_rate_admission(false, None, 48_000)),
+                Some(None)
+            );
+            assert_eq!(
+                unverified(uac1_capture_rate_admission(true, Some(44_100), 48_000)),
+                Some(Some(44_100))
+            );
+            // An exact read-back of a stalled SET is still proof.
+            assert_eq!(
+                uac1_capture_rate_admission(false, Some(48_000), 48_000),
+                Ok(true)
+            );
+        });
+    }
+
+    // A device with no row keeps the playback rule: by default an unusable
+    // read-back refuses; the host's opt-outs admit it unverified.
+    #[test]
+    fn an_unlisted_uac1_mic_follows_the_playback_rate_gate() {
+        with_device(DacConfig::default(), 0x1209, 0x0001, || {
+            assert_eq!(
+                unverified(uac1_capture_rate_admission(true, None, 48_000)),
+                Some(None)
+            );
+            assert_eq!(
+                uac1_capture_rate_admission(true, Some(48_000), 48_000),
+                Ok(true)
+            );
+        });
+        let relaxed = DacConfig {
+            require_verified_rate: false,
+            ..DacConfig::default()
+        };
+        with_device(relaxed, 0x1209, 0x0001, || {
+            assert_eq!(uac1_capture_rate_admission(true, None, 48_000), Ok(false));
+            assert!(unverified(uac1_capture_rate_admission(false, None, 48_000)).is_some());
+        });
+        let policy = DacConfig {
+            clock_readback_policy:
+                crate::config::ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet,
+            ..DacConfig::default()
+        };
+        with_device(policy, 0x1209, 0x0001, || {
+            assert_eq!(uac1_capture_rate_admission(true, None, 48_000), Ok(false));
+        });
+    }
+
+    // Quirk::RequireVerifiedRate refuses either way, as on playback.
+    #[test]
+    fn require_verified_rate_quirk_refuses_an_unread_capture_rate() {
+        let strict = DacConfig {
+            quirks: vec![crate::config::QuirkOverride {
+                vendor_id: 0x046d,
+                product_id: 0x08e5,
+                name_contains: None,
+                quirks: vec![crate::Quirk::RequireVerifiedRate],
+            }],
+            ..DacConfig::default()
+        };
+        with_device(strict, 0x046d, 0x08e5, || {
+            assert!(unverified(uac1_capture_rate_admission(true, None, 48_000)).is_some());
+        });
     }
 }

@@ -83,6 +83,14 @@ public data class CaptureStats(
 public class DacCaptureStream internal constructor(
     private val handle: Long,
     public val format: CaptureFormat,
+    /**
+     * True when the capture rate is known: the device read back the requested rate, the
+     * alternate has one fixed rate, or the live rate proof measured it before any frame was
+     * delivered. False when the stream opened rate-unverified (a USB Audio 1.0 endpoint whose
+     * rate write was acknowledged but could not be read back, for example on a device Linux
+     * flags `GET_SAMPLE_RATE`) and for a vendor rate request.
+     */
+    public val rateVerified: Boolean,
     private val onClosed: () -> Unit,
 ) : Closeable {
     private val closed = AtomicBoolean(false)
