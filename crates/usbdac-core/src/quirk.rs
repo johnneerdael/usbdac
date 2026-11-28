@@ -10,6 +10,7 @@ pub(crate) use mixer_units::{
     feature_unit_channel_rule, feature_unit_rule, volume_correction, CorrectionTier,
 };
 pub(crate) use source::resolve as source_quirks;
+pub(crate) use source::row_carries as source_row_carries;
 pub use source::{AlsaQuirkFlag, QuirkPolicy, SourceQuirkEntry, SOURCE_QUIRKS};
 
 /// One behaviour switch for a device. Only switches the transport actually

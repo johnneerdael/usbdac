@@ -113,7 +113,7 @@ impl AlsaQuirkFlag {
             Self::GENERIC_IMPLICIT_FB => "common proof-backed adjacent source subset; vendor-class and preceding-interface fallbacks unsupported",
             Self::SKIP_IMPLICIT_FB => "implemented; source-backed opt-in, hardware unverified",
             Self::IFACE_SKIP_CLOSE => "not implemented: alternate hand-back requires a device-specific lease contract",
-            Self::FORCE_IFACE_RESET => "implemented: a flush that cancels the OUT transfers resets the interface to alt 0 and back before resubmitting (endpoint.c1714-1719); implicit-feedback, duplex and vendor streams keep the bus running instead; source-backed opt-in, hardware unverified",
+            Self::FORCE_IFACE_RESET => "implemented in two tiers: under the default policy a flush never cancels the OUT transfers, so the endpoint never stops unreset and the queue plays out; under SourceBacked a flush that cancels the OUT transfers resets the interface to alt 0 and back before resubmitting (endpoint.c1714-1719), and implicit-feedback, duplex and vendor streams keep the bus running instead; hardware unverified",
             Self::FIXED_RATE => "implemented only with fixed descriptor and exact live frequency/validity proof; never an ACK substitute",
             Self::MIC_RES_16 => "Mic Capture Volume mixer step=16 raw 1/256dB units (mixer.c1079-1085); this driver exposes no capture mixer volume route",
             Self::MIC_RES_384 => "Mic Capture Volume mixer step=384 raw 1/256dB units (mixer.c1073-1078); this driver exposes no capture mixer volume route",
@@ -2350,6 +2350,15 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         source_line: 2949,
     },
 ];
+
+/// Whether the first exact row for this identity (Linux stops at the first
+/// match, quirks.c:3037-3053) carries `flag`, whatever the policy.
+pub(crate) fn row_carries(vendor: u16, product: u16, revision: u16, flag: AlsaQuirkFlag) -> bool {
+    SOURCE_QUIRKS
+        .iter()
+        .find(|row| row.matches(vendor, product, revision))
+        .is_some_and(|row| row.flags.contains(&flag))
+}
 
 /// The behaviours of the first exact row for this identity (Linux stops at
 /// the first match, quirks.c:3037-3053) whose flags apply under `policy`.

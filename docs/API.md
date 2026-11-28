@@ -280,7 +280,13 @@ until the ring holds the start threshold again.
   sink (`endpoint.c` 575-584). The one-second cancellation bound still
   applies, and a queue that is empty outside that window still ends the
   stream.
-- On a device whose source-backed row carries `FORCE_IFACE_RESET`
+- On a device whose exact ALSA row carries `FORCE_IFACE_RESET`, under the
+  default `QuirkPolicy::VerifiedOnly` a flush cancels nothing on the bus: the
+  OUT endpoint never stops, so it never restarts without the interface reset
+  Linux sends after a stop (`endpoint.c` 1714-1719), and no request is added.
+  The queue plays out, as with `cancel_in_flight_on_flush = false`, and up to
+  `bus_queue_ms` of the old position is heard after a seek on those devices.
+- Under `QuirkPolicy::SourceBacked`, where that row applies
   (`Quirk::ForceInterfaceReset`), a flush that cancels anything stops the OUT
   endpoint, so it is handled as Linux handles that flag
   (`endpoint.c` 1714-1719): every OUT transfer on the bus is cancelled, the

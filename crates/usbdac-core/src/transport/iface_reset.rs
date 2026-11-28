@@ -33,6 +33,11 @@
 //! alternate too, so the reset repeats that SET_CUR, and its read-back when the
 //! open proved the rate by one ([`Uac1RateReplay`]).
 //!
+//! The reset is applied only under `QuirkPolicy::SourceBacked`. Under the
+//! default policy a flagged row keeps the bus running at every flush instead
+//! (LIFE2-1, `Settings::interface_reset_tier`): the endpoint never stops, so
+//! no restart goes without the reset Linux sends, and no request is added.
+//!
 //! A stream that cannot be restarted in place this way keeps the bus running
 //! on a flagged device instead of stopping it: implicit feedback (the OUT
 //! pacing comes from IN transfers the reset would end), a duplex capture, a
@@ -42,6 +47,7 @@
 
 use super::stream_open::{rate_gate, ClockEvidence, ClockGate};
 use super::RuntimeStats;
+pub(crate) use crate::settings::InterfaceResetTier;
 use log::warn as log_warn;
 
 /// What the output thread does with the transfers on the bus at a flush.
@@ -59,18 +65,22 @@ pub(super) enum FlushRestart {
     PlayOutWithoutReset,
 }
 
-/// Decided once per stream. `force_reset`: the device has the flag;
-/// `restartable`: the stream can be restarted in place (see the module).
+/// Decided once per stream. `tier`: how the device's `FORCE_IFACE_RESET` row
+/// applies; `restartable`: the stream can be restarted in place (see the
+/// module).
 pub(super) fn flush_restart(
     cancel_on_flush: bool,
-    force_reset: bool,
+    tier: InterfaceResetTier,
     restartable: bool,
 ) -> FlushRestart {
-    match (cancel_on_flush, force_reset, restartable) {
+    match (cancel_on_flush, tier, restartable) {
         (false, _, _) => FlushRestart::PlayOut,
-        (true, false, _) => FlushRestart::CancelStale,
-        (true, true, true) => FlushRestart::ResetInterface,
-        (true, true, false) => FlushRestart::PlayOutWithoutReset,
+        (true, InterfaceResetTier::Off, _) => FlushRestart::CancelStale,
+        // LIFE2-1: the default tier of a flagged row never stops the endpoint
+        // (`Settings::interface_reset_tier`).
+        (true, InterfaceResetTier::PlayOut, _) => FlushRestart::PlayOutWithoutReset,
+        (true, InterfaceResetTier::Reset, true) => FlushRestart::ResetInterface,
+        (true, InterfaceResetTier::Reset, false) => FlushRestart::PlayOutWithoutReset,
     }
 }
 
@@ -339,8 +349,21 @@ mod tests {
         flagged: bool,
         restartable: bool,
     ) -> (FlushRestart, Vec<Request>) {
+        let tier = if flagged {
+            InterfaceResetTier::Reset
+        } else {
+            InterfaceResetTier::Off
+        };
+        flush_at(cancel_on_flush, tier, restartable)
+    }
+
+    fn flush_at(
+        cancel_on_flush: bool,
+        tier: InterfaceResetTier,
+        restartable: bool,
+    ) -> (FlushRestart, Vec<Request>) {
         let mut device = FakeDevice::default();
-        let restart = flush_restart(cancel_on_flush, flagged, restartable);
+        let restart = flush_restart(cancel_on_flush, tier, restartable);
         if restart == FlushRestart::ResetInterface {
             assert_eq!(
                 reset_interface(&uac2_plan(), &mut device),
@@ -380,6 +403,24 @@ mod tests {
         for (flagged, restartable) in [(true, true), (true, false), (false, true)] {
             assert_eq!(
                 flush(false, flagged, restartable),
+                (FlushRestart::PlayOut, vec![])
+            );
+        }
+    }
+
+    // LIFE2-1: under the default policy a FORCE_IFACE_RESET row never stops
+    // the OUT endpoint at a flush, restartable or not, so no stop goes
+    // unreset (usbaudio.h:215-217, endpoint.c:1714-1719) and no request is
+    // sent. Without cancelling, nothing changes.
+    #[test]
+    fn a_default_tier_flagged_device_plays_its_queue_out_and_sends_nothing() {
+        for restartable in [true, false] {
+            assert_eq!(
+                flush_at(true, InterfaceResetTier::PlayOut, restartable),
+                (FlushRestart::PlayOutWithoutReset, vec![])
+            );
+            assert_eq!(
+                flush_at(false, InterfaceResetTier::PlayOut, restartable),
                 (FlushRestart::PlayOut, vec![])
             );
         }

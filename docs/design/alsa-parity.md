@@ -2004,7 +2004,12 @@ UAC2/UAC3 clock is not set again unless its rate changes
 Inside a stream the library stops the OUT endpoint only at a flush that
 cancels the transfers on the bus (`cancel_in_flight_on_flush`, the default
 on seek and track change); pause and underrun keep it running with silence,
-and every open starts from alternate 0. On a flagged row
+and every open starts from alternate 0. The flag has two tiers
+(`Settings::interface_reset_tier`). Under the default policy a flagged row
+cancels nothing at a flush: the endpoint never stops, so it never restarts
+without the reset, no request is added, and the queue plays out as with
+`cancel_in_flight_on_flush = false` (LIFE2-1; the reset itself can end a
+stream, so ruling 25 keeps it out of the default tier). Under `SourceBacked`
 (`Quirk::ForceInterfaceReset`, applied wherever the source-backed row
 applies) such a flush (`transport/iface_reset.rs`,
 `restart_with_interface_reset` in `transport/output.rs`):

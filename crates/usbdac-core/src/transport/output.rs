@@ -1181,9 +1181,18 @@ pub(super) fn run_usb_output_loop(
     // A FORCE_IFACE_RESET device resets its interface when a flush stops the
     // OUT endpoint (`iface_reset`). Only a stream this loop can restart in
     // place is stopped; another one keeps the bus running.
+    // The plan exists exactly when the row applies with its reset; a reset
+    // tier without one never stops the endpoint unreset.
+    let reset_tier = match (iface_reset.is_some(), settings().interface_reset_tier()) {
+        (true, _) => InterfaceResetTier::Reset,
+        (false, InterfaceResetTier::Off) => InterfaceResetTier::Off,
+        (false, InterfaceResetTier::PlayOut | InterfaceResetTier::Reset) => {
+            InterfaceResetTier::PlayOut
+        }
+    };
     let flush_mode = flush_restart(
         bus_config.cancel_in_flight_on_flush,
-        iface_reset.is_some(),
+        reset_tier,
         capture.is_none() && candidate.implicit_feedback.is_none() && !playback_first,
     );
     let mut logged_play_out_without_reset = false;
@@ -1739,9 +1748,15 @@ pub(super) fn run_usb_output_loop(
             handled_flush_epoch = flush_epoch;
             if flush_mode == FlushRestart::PlayOutWithoutReset && !logged_play_out_without_reset {
                 logged_play_out_without_reset = true;
-                log_info!(
-                    "[USB] flush: FORCE_IFACE_RESET device; this stream cannot restart its interface in place, so the transfers on the bus play out"
-                );
+                if reset_tier == InterfaceResetTier::PlayOut {
+                    log_info!(
+                        "[USB] flush: FORCE_IFACE_RESET device under the default quirk policy; the interface reset needs QuirkPolicy::SourceBacked, so the transfers on the bus play out"
+                    );
+                } else {
+                    log_info!(
+                        "[USB] flush: FORCE_IFACE_RESET device; this stream cannot restart its interface in place, so the transfers on the bus play out"
+                    );
+                }
             }
             if matches!(
                 flush_mode,

@@ -12,6 +12,21 @@ use std::sync::Arc;
 /// Default wait after programming the clock.
 pub(crate) const DEFAULT_CLOCK_SETTLE_DELAY_MS: u64 = 20;
 
+/// What a device's exact `QUIRK_FLAG_FORCE_IFACE_RESET` row
+/// (`references/linux/sound/usb/usbaudio.h:215-217`) makes of a flush that
+/// would stop the OUT endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InterfaceResetTier {
+    /// No such row: the flush cancels the old position as usual.
+    Off,
+    /// The row, under the default policy: the flush never stops the OUT
+    /// endpoint, so the queue plays out.
+    PlayOut,
+    /// The row, under `QuirkPolicy::SourceBacked`: alternate 0 and back
+    /// around the restart.
+    Reset,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Settings {
     pub(crate) config: DacConfig,
@@ -72,6 +87,38 @@ impl Settings {
     /// wherever that row applies, never from a host override.
     pub(crate) fn force_interface_reset(&self) -> bool {
         self.source_quirks.contains(&Quirk::ForceInterfaceReset)
+    }
+
+    /// How this device's exact `FORCE_IFACE_RESET` row shapes a flush
+    /// (LIFE2-1). Linux applies the row unconditionally (quirks.c:3052-3053)
+    /// and, on every OUT stop, marks the interface for the alt 0 and back
+    /// reset (`snd_usb_endpoint_stop`, endpoint.c:1714-1719), because these
+    /// devices misbehave after a stop and restart without it
+    /// (usbaudio.h:215-217). The reset is a behaviour change that can end a
+    /// stream, so it stays `SourceBacked` (ruling 25). Under the default
+    /// policy the row instead keeps the OUT endpoint running at a flush: no
+    /// stop, so nothing goes unreset, and no request is sent, which is what
+    /// `cancel_in_flight_on_flush = false` already does. It cannot make a
+    /// working device fail; the cost is up to `bus_queue_ms` of the old
+    /// position after a seek on those devices.
+    pub(crate) fn interface_reset_tier(&self) -> InterfaceResetTier {
+        if self.force_interface_reset() {
+            InterfaceResetTier::Reset
+        } else if self
+            .descriptor_identity
+            .is_some_and(|(vendor, product, revision)| {
+                crate::quirk::source_row_carries(
+                    vendor,
+                    product,
+                    revision,
+                    crate::quirk::AlsaQuirkFlag::FORCE_IFACE_RESET,
+                )
+            })
+        {
+            InterfaceResetTier::PlayOut
+        } else {
+            InterfaceResetTier::Off
+        }
     }
 
     pub(crate) fn control_delay_us(&self) -> u64 {
@@ -269,6 +316,8 @@ pub(crate) fn install_descriptor_identity(vendor: u16, product: u16, revision: u
             for flag in row.flags {
                 let tier = if flag.applies_under(policy) {
                     "selected"
+                } else if *flag == crate::quirk::AlsaQuirkFlag::FORCE_IFACE_RESET {
+                    "default tier: flushes play out; the interface reset needs QuirkPolicy::SourceBacked"
                 } else {
                     "not selected: needs QuirkPolicy::SourceBacked"
                 };
@@ -542,6 +591,47 @@ mod default_policy_tests {
             resolved(DacConfig::default(), 0x2fc6, 0xf0ff).control_delay_us(),
             0
         );
+    }
+
+    // LIFE2-1: ALSA applies a FORCE_IFACE_RESET row unconditionally
+    // (quirks.c:3052-3053), and the flag exists because the device misbehaves
+    // after an OUT stop and restart without the interface reset
+    // (usbaudio.h:215-217, endpoint.c:1714-1719). Under the default policy the
+    // row keeps the endpoint running at a flush (the queue plays out); the
+    // reset itself stays SourceBacked.
+    #[test]
+    fn a_force_iface_reset_row_plays_flushes_out_by_default_and_resets_when_source_backed() {
+        let source_backed = DacConfig {
+            quirk_policy: QuirkPolicy::SourceBacked,
+            ..DacConfig::default()
+        };
+        // TASCAM US-16x08 (quirks.c:2603-2605), AB13X (2491), HUAWEI (2697).
+        for (vendor, product) in [(0x0644, 0x8047), (0x001f, 0x0b21), (0x12d1, 0x3a07)] {
+            let default = resolved(DacConfig::default(), vendor, product);
+            assert!(
+                !default.force_interface_reset(),
+                "{vendor:04x}:{product:04x}"
+            );
+            assert_eq!(
+                default.interface_reset_tier(),
+                InterfaceResetTier::PlayOut,
+                "{vendor:04x}:{product:04x}"
+            );
+            assert_eq!(
+                resolved(source_backed.clone(), vendor, product).interface_reset_tier(),
+                InterfaceResetTier::Reset,
+                "{vendor:04x}:{product:04x}"
+            );
+        }
+        // A row without the flag (TEAC UD-301, quirks.c) and no row at all.
+        for (vendor, product) in [(0x0644, 0x804a), (0x2fc6, 0xf0ff)] {
+            for config in [DacConfig::default(), source_backed.clone()] {
+                assert_eq!(
+                    resolved(config, vendor, product).interface_reset_tier(),
+                    InterfaceResetTier::Off
+                );
+            }
+        }
     }
 
     // A behaviour-changing flag still needs SourceBacked.
