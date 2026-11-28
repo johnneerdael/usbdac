@@ -929,11 +929,10 @@ pub(super) fn negotiate_playback_format(
                         reported_hz: None,
                     });
                 }
-                if !clock_outcome.set_cur_succeeded && !clock_outcome.clock_ok {
-                    return Err(Error::ClockUnverified {
-                        requested_hz: requested_format.sample_rate,
-                        reported_hz: clock_outcome.reported_sample_rate.filter(|rate| *rate > 0),
-                    });
+                if let Some(refusal) =
+                    programmed_clock_refusal(&clock_outcome, requested_format.sample_rate)
+                {
+                    return Err(refusal);
                 }
                 if allow_unverified {
                     dac_mode = DacMode::FullControl;

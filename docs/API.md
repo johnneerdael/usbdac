@@ -544,7 +544,7 @@ completions and invalid IN packets (`implicit_fifo_depth`,
 | `HostUsb { operation, kind, detail }` | `host_usb` | macOS only: the libusb open, an interface claim or the whole-device capture of `open_darwin` failed. `kind` is `AccessDenied`, `InUse`, `DeviceLost`, `NotSupported` or `Other`; it does not by itself mean a DAC fault. |
 | `Unsupported { reason, offered }` | `unsupported` | No alternate setting carries the request; `offered` lists what the DAC has. |
 | `ImplicitFeedbackUnsupported` | `implicit_feedback_unsupported` | The request needs an asynchronous route and no compatible feedback source is available. See below. |
-| `ClockUnverified { requested_hz, reported_hz }` | `clock_unverified` | The DAC did not confirm the rate and `require_verified_rate` is on, or it reported a different rate. |
+| `ClockUnverified { requested_hz, reported_hz }` | `clock_unverified` | The DAC did not confirm the rate and `require_verified_rate` is on, it reported a different rate, or its clock reports itself invalid at the requested rate (then `reported_hz` can equal `requested_hz`). |
 | `DeviceLost` | `device_lost` | Unplugged or stopped answering. |
 | `Transfer(String)` | `transfer` | An isochronous transfer or the stream machinery failed. |
 | `Control(String)` | `control` | A class control request (clock, volume, mute) failed. |

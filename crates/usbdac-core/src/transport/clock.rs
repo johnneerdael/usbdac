@@ -217,6 +217,7 @@ pub(super) fn apply_wire_frequency(
             clock.clock_id,
             wire_rate,
             settle_delay_ms,
+            terminal_links_source_directly(choice),
         );
     }
     let result = (|| {
@@ -250,8 +251,27 @@ pub(super) fn apply_wire_frequency(
         set_cur_succeeded: false,
         write_attempted: false,
         uncertain_write_seen: false,
+        clock_invalid: false,
         message,
     }
+}
+
+/// A programmed-clock result no rate fallback may soften: the clock was
+/// neither written nor proven, or it reports itself invalid at the rate.
+pub(super) fn programmed_clock_refusal(
+    outcome: &ClockApplyOutcome,
+    requested_hz: u32,
+) -> Option<Error> {
+    // An invalid clock must not reach the adaptive / FixedClock fallback,
+    // which would report the readback as verified: ALSA returns -ENXIO
+    // (references/linux/sound/usb/clock.c:692-694); UAC2 §5.2.5.1.2
+    // (uac2_audio20.txt:5328-5329) defines FALSE as "clock invalid".
+    (!outcome.set_cur_succeeded && !outcome.clock_ok || outcome.clock_invalid).then(|| {
+        Error::ClockUnverified {
+            requested_hz,
+            reported_hz: outcome.reported_sample_rate.filter(|rate| *rate > 0),
+        }
+    })
 }
 
 /// Resolve and prove the stream's current AudioControl clock and cadence.
@@ -1158,25 +1178,63 @@ pub(super) fn uac2_source_controls(
     interface: u8,
     source: u8,
 ) -> Option<u32> {
+    uac2_clock_source(handle, interface, source).map(|source| source.controls)
+}
+
+/// The two UAC2 Clock Source descriptor fields the rate policy reads
+/// (UAC2 §4.7.2.1, Table 4-6: bmAttributes at offset 4, bmControls at 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Uac2ClockSource {
+    pub(super) attributes: u8,
+    pub(super) controls: u32,
+}
+
+/// None when the source is missing or duplicated (the malformed-descriptor
+/// fallback).
+pub(super) fn uac2_clock_source(
+    handle: &DeviceHandle<Context>,
+    interface: u8,
+    source: u8,
+) -> Option<Uac2ClockSource> {
     let config = handle.device().active_config_descriptor().ok()?;
     let raw = read_active_configuration_bytes(handle, &config)?;
     let bytes = audio_control_descriptors_from_config(&raw, interface);
     let mut sources = DescriptorIter::new(&bytes)
         .filter(|d| d.len() >= 8 && d[1] == 0x24 && d[2] == 0x0a && d[3] == source);
-    let controls = u32::from(sources.next()?[5]);
+    let found = sources.next()?;
+    let facts = Uac2ClockSource {
+        attributes: found[4],
+        controls: u32::from(found[5]),
+    };
     if sources.next().is_some() {
         None
     } else {
-        Some(controls)
+        Some(facts)
     }
+}
+
+/// The terminal's bCSourceID names the Clock Source itself: no selector or
+/// multiplier in between (ALSA compares `fmt->clock` with `bClockID`,
+/// references/linux/sound/usb/clock.c:203).
+pub(super) fn terminal_links_source_directly(choice: Option<&ClockChoice>) -> bool {
+    choice.is_some_and(|choice| {
+        choice.resolution == crate::clock_resolution::ClockResolution::Resolved
+            && matches!(
+                choice.path.as_slice(),
+                [terminal, source]
+                    if terminal.kind == ClockHopKind::Terminal
+                        && source.kind == ClockHopKind::Source
+                        && source.id == choice.source_id
+            )
+    })
 }
 
 /// Transport boundary of [`apply_sampling_frequency`]: the UAC2 Clock Source
 /// requests it makes, so the programming and verification policy can be
 /// exercised on host without a device.
 pub(super) trait SamplingFrequencyIo {
-    /// The source's bmControls, or None in the malformed-descriptor fallback.
-    fn source_controls(&mut self) -> Option<u32>;
+    /// The source descriptor, or None in the malformed-descriptor fallback.
+    fn source(&mut self) -> Option<Uac2ClockSource>;
     fn read_ranges(&mut self) -> Result<Vec<SamplingFrequencySubrange>, String>;
     fn read_rate(&mut self) -> Result<u32, String>;
     fn write_rate(&mut self, rate: u32) -> Result<(), String>;
@@ -1190,8 +1248,8 @@ struct UsbSamplingFrequencyIo<'a> {
     clock: u8,
 }
 impl SamplingFrequencyIo for UsbSamplingFrequencyIo<'_> {
-    fn source_controls(&mut self) -> Option<u32> {
-        uac2_source_controls(self.handle, self.interface, self.clock)
+    fn source(&mut self) -> Option<Uac2ClockSource> {
+        uac2_clock_source(self.handle, self.interface, self.clock)
     }
     fn read_ranges(&mut self) -> Result<Vec<SamplingFrequencySubrange>, String> {
         get_uac2_sampling_frequency_ranges(self.handle, self.interface, self.clock)
@@ -1216,6 +1274,7 @@ pub(super) fn apply_sampling_frequency(
     clock_id: u8,
     sample_rate: u32,
     settle_delay_ms: u64,
+    direct_source: bool,
 ) -> ClockApplyOutcome {
     log::info!(
         "[USB] apply_sampling_frequency: interface={} clockId={} targetRate={}Hz settleDelay={}ms",
@@ -1239,37 +1298,143 @@ pub(super) fn apply_sampling_frequency(
         clock_id,
         sample_rate,
         settle_delay_ms,
+        direct_source,
         learning.as_deref(),
     )
 }
 
-/// Clock Validity after the rate is in place. An advertised control must read
-/// TRUE. An unreported one is accepted on an exact frequency readback when
-/// RANGE answered, or in the malformed-descriptor fallback, which never
-/// authorizes automatic selector changes.
-fn programmed_validity_established(
-    io: &mut impl SamplingFrequencyIo,
-    source_controls: Option<u32>,
-    ranges_known: bool,
-    clock_id: u8,
-    sample_rate: u32,
-) -> Result<(), String> {
-    let validity = match source_controls {
-        Some(controls) => crate::clock_resolution::clock_validity(controls, || io.read_validity()),
-        None => match io.read_validity() {
-            Ok(true) => Ok(crate::clock_resolution::ClockValidity::ReportedValid),
-            Ok(false) => Err("clock source reports invalid".into()),
-            Err(error) => {
-                log_warn!("[USB] Clock {}: validity capability unknown in malformed descriptor fallback: {}", clock_id, error);
-                Ok(crate::clock_resolution::ClockValidity::Unreported)
+/// Clock Validity of a source whose rate is in place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ProgrammedClockValidity {
+    /// CLOCK_VALID reads TRUE.
+    Valid,
+    /// CLOCK_VALID reads FALSE on a UAC2 single-rate internal source the
+    /// terminal names directly, which ALSA treats as valid.
+    AssumedValid,
+    /// No readable validity control, or the malformed-descriptor fallback
+    /// could not read one.
+    Unreported,
+    /// CLOCK_VALID reads FALSE.
+    Invalid,
+    /// The advertised control did not answer, or uses a reserved encoding.
+    Unavailable(String),
+}
+
+/// Validity after programming, as ALSA's `uac_clock_source_is_valid`
+/// (references/linux/sound/usb/clock.c:250-293) decides it: a source with no
+/// readable CLOCK_VALID is assumed valid (clock.c:271-274), and a FALSE
+/// reading goes to `uac_clock_source_is_valid_quirk` (clock.c:179-248). Its
+/// generic UAC2 rule, written for Denon DJ controllers that always report
+/// invalid (clock.c:197-207), treats the clock as valid when the format has a
+/// single rate, the terminal's bCSourceID is the source itself and the clock
+/// type (bmAttributes D1..0, UAC2 §4.7.2.1 Table 4-6) is not external.
+/// `single_rate_direct` is asked only after a FALSE reading.
+pub(super) fn programmed_clock_validity(
+    source: Option<Uac2ClockSource>,
+    single_rate_direct: impl FnOnce() -> bool,
+    read: impl FnOnce() -> Result<bool, String>,
+) -> ProgrammedClockValidity {
+    let reading = match source {
+        Some(source) => match (source.controls >> 2) & 3 {
+            0 => return ProgrammedClockValidity::Unreported,
+            1 | 3 => read(),
+            _ => {
+                return ProgrammedClockValidity::Unavailable(
+                    "clock validity access is reserved".into(),
+                )
             }
         },
+        // Preserve the malformed-descriptor compatibility path; it never
+        // authorizes automatic selector changes.
+        None => match read() {
+            Err(error) => {
+                log_warn!(
+                    "[USB] Clock validity capability unknown in malformed descriptor fallback: {}",
+                    error
+                );
+                return ProgrammedClockValidity::Unreported;
+            }
+            reading => reading,
+        },
     };
-    match validity {
-        Ok(crate::clock_resolution::ClockValidity::ReportedValid) => Ok(()),
-        Ok(crate::clock_resolution::ClockValidity::Unreported)
-            if source_controls.is_none() || ranges_known =>
+    match reading {
+        Ok(true) => ProgrammedClockValidity::Valid,
+        Ok(false)
+            if source.is_some_and(|source| source.attributes & 3 != 0) && single_rate_direct() =>
         {
+            ProgrammedClockValidity::AssumedValid
+        }
+        Ok(false) => ProgrammedClockValidity::Invalid,
+        Err(error) => ProgrammedClockValidity::Unavailable(error),
+    }
+}
+
+/// ALSA's `fmt->nr_rates == 1`: the rate table holds exactly one discrete
+/// rate. A continuous range (RES = 1) yields no table, so it never qualifies.
+pub(super) fn single_discrete_rate(ranges: &[SamplingFrequencySubrange]) -> bool {
+    let mut rates = ranges
+        .iter()
+        .map(|range| (range.min == range.max).then_some(range.min));
+    matches!(rates.next(), Some(Some(first)) if rates.all(|rate| rate == Some(first)))
+}
+
+/// Clock Validity of a stream's clock once its alternate is active, with the
+/// same ALSA rules as after programming. RANGE is read only to test the
+/// single-rate exception after a FALSE reading.
+pub(super) fn active_clock_validity(
+    handle: &DeviceHandle<Context>,
+    clock: AudioControlClock,
+    choice: Option<&ClockChoice>,
+) -> ProgrammedClockValidity {
+    programmed_clock_validity(
+        uac2_clock_source(handle, clock.interface_number, clock.clock_id),
+        || {
+            terminal_links_source_directly(choice)
+                && get_uac2_sampling_frequency_ranges(
+                    handle,
+                    clock.interface_number,
+                    clock.clock_id,
+                )
+                .is_ok_and(|ranges| single_discrete_rate(&ranges))
+        },
+        || get_clock_validity(handle, clock.interface_number, clock.clock_id),
+    )
+}
+
+/// Why the validity of a programmed clock was not established.
+struct ValidityFailure {
+    invalid: bool,
+    message: String,
+}
+
+/// Clock Validity after the rate is in place. An advertised control must read
+/// TRUE (or meet ALSA's single-rate exception). An unreported one is accepted
+/// on an exact frequency readback when RANGE answered, or in the
+/// malformed-descriptor fallback.
+fn programmed_validity_established(
+    io: &mut impl SamplingFrequencyIo,
+    source: Option<Uac2ClockSource>,
+    ranges: Option<&[SamplingFrequencySubrange]>,
+    direct_source: bool,
+    clock_id: u8,
+    sample_rate: u32,
+) -> Result<(), ValidityFailure> {
+    let validity = programmed_clock_validity(
+        source,
+        || direct_source && ranges.is_some_and(single_discrete_rate),
+        || io.read_validity(),
+    );
+    match validity {
+        ProgrammedClockValidity::Valid => Ok(()),
+        ProgrammedClockValidity::AssumedValid => {
+            log_warn!(
+                "[USB] Clock {}: reports invalid at its single {} Hz rate; assumed valid as ALSA does for a directly linked internal clock (clock.c:197-207)",
+                clock_id,
+                sample_rate
+            );
+            Ok(())
+        }
+        ProgrammedClockValidity::Unreported if source.is_none() || ranges.is_some() => {
             log_info!(
                 "[USB] Clock {}: validity unreported; exact {} Hz frequency verified",
                 clock_id,
@@ -1277,7 +1442,14 @@ fn programmed_validity_established(
             );
             Ok(())
         }
-        result => Err(format!("clock validity not established: {result:?}")),
+        ProgrammedClockValidity::Invalid => Err(ValidityFailure {
+            invalid: true,
+            message: format!("clock {clock_id} reports Clock Validity FALSE at {sample_rate} Hz"),
+        }),
+        other => Err(ValidityFailure {
+            invalid: false,
+            message: format!("clock validity not established: {other:?}"),
+        }),
     }
 }
 
@@ -1285,12 +1457,14 @@ fn programmed_validity_established(
 /// verify the rate it already runs at, never write it.
 fn read_only_sampling_frequency(
     io: &mut impl SamplingFrequencyIo,
-    controls: u32,
-    ranges_known: bool,
+    source: Uac2ClockSource,
+    ranges: Option<&[SamplingFrequencySubrange]>,
+    direct_source: bool,
     interface_number: u8,
     clock_id: u8,
     sample_rate: u32,
 ) -> ClockApplyOutcome {
+    let controls = source.controls;
     let refused = |reported: Option<u32>, message: String| ClockApplyOutcome {
         clock_ok: false,
         rate_verified: false,
@@ -1299,6 +1473,7 @@ fn read_only_sampling_frequency(
         set_cur_succeeded: false,
         write_attempted: false,
         uncertain_write_seen: false,
+        clock_invalid: false,
         message: Some(message),
     };
     let current = match io.read_rate() {
@@ -1322,10 +1497,18 @@ fn read_only_sampling_frequency(
             ),
         );
     }
-    if let Err(error) =
-        programmed_validity_established(io, Some(controls), ranges_known, clock_id, sample_rate)
-    {
-        return refused(Some(current), error);
+    if let Err(failure) = programmed_validity_established(
+        io,
+        Some(source),
+        ranges,
+        direct_source,
+        clock_id,
+        sample_rate,
+    ) {
+        return ClockApplyOutcome {
+            clock_invalid: failure.invalid,
+            ..refused(Some(current), failure.message)
+        };
     }
     log_info!(
         "[USB] Clock {}: read-only sampling frequency already at {} Hz; verified without SET_CUR",
@@ -1340,6 +1523,7 @@ fn read_only_sampling_frequency(
         set_cur_succeeded: false,
         write_attempted: false,
         uncertain_write_seen: false,
+        clock_invalid: false,
         message: Some("read-only sampling frequency verified by readback; no SET sent".into()),
     }
 }
@@ -1350,9 +1534,11 @@ pub(super) fn apply_sampling_frequency_with(
     clock_id: u8,
     sample_rate: u32,
     settle_delay_ms: u64,
+    direct_source: bool,
     learning: Option<&Mutex<std::collections::HashMap<(u8, u8), u8>>>,
 ) -> ClockApplyOutcome {
-    let source_controls = io.source_controls();
+    let source = io.source();
+    let source_controls = source.map(|source| source.controls);
     let supported_ranges = io.read_ranges().ok();
     match &supported_ranges {
         Some(ranges) => {
@@ -1382,6 +1568,7 @@ pub(super) fn apply_sampling_frequency_with(
                 set_cur_succeeded: false,
                 write_attempted: false,
                 uncertain_write_seen: false,
+                clock_invalid: false,
                 message: Some(format!(
                     "Requested {} Hz is not supported by clock {} on interface {}; supported rates: {}",
                     sample_rate,
@@ -1404,11 +1591,12 @@ pub(super) fn apply_sampling_frequency_with(
     // clock is verified only on an exact live GET_CUR, else refused with the
     // rate it reports. The malformed-descriptor fallback (no bmControls)
     // keeps programming the clock as before.
-    if let Some(controls) = source_controls.filter(|controls| controls & 3 != 3) {
+    if let Some(source) = source.filter(|source| source.controls & 3 != 3) {
         return read_only_sampling_frequency(
             io,
-            controls,
-            supported_ranges.is_some(),
+            source,
+            supported_ranges.as_deref(),
+            direct_source,
             interface_number,
             clock_id,
             sample_rate,
@@ -1452,6 +1640,7 @@ pub(super) fn apply_sampling_frequency_with(
                         set_cur_succeeded: false,
                         write_attempted: false,
                         uncertain_write_seen: false,
+                        clock_invalid: false,
                         message: Some(
                             "fixed descriptor and live clock proof; no SET required".into(),
                         ),
@@ -1483,7 +1672,12 @@ pub(super) fn apply_sampling_frequency_with(
     let mut set_cur_succeeded = false;
     let mut uncertain_write_seen = false;
 
+    // Set only by the last attempt: its rate read back exact and Clock
+    // Validity then read FALSE.
+    let mut clock_invalid = false;
+
     for attempt in 1..=attempts {
+        clock_invalid = false;
         log::info!(
             "[USB] SET_CUR attempt {}/3: clock {} interface {} rate {}Hz",
             attempt,
@@ -1522,14 +1716,16 @@ pub(super) fn apply_sampling_frequency_with(
                     }
                 }
                 if reported_sample_rate == sample_rate {
-                    if let Err(error) = programmed_validity_established(
+                    if let Err(failure) = programmed_validity_established(
                         io,
-                        source_controls,
-                        supported_ranges.is_some(),
+                        source,
+                        supported_ranges.as_deref(),
+                        direct_source,
                         clock_id,
                         sample_rate,
                     ) {
-                        last_readback_error = Some(error);
+                        clock_invalid = failure.invalid;
+                        last_readback_error = Some(failure.message);
                         continue;
                     }
                     dev_eprintln!(
@@ -1547,6 +1743,7 @@ pub(super) fn apply_sampling_frequency_with(
                         set_cur_succeeded,
                         write_attempted: true,
                         uncertain_write_seen,
+                        clock_invalid: false,
                         message: None,
                     };
                 }
@@ -1580,6 +1777,9 @@ pub(super) fn apply_sampling_frequency_with(
             set_cur_succeeded,
             write_attempted: true,
             uncertain_write_seen,
+            // ALSA fails the open here: references/linux/sound/usb/clock.c:692-694
+            // (set_sample_rate_v2v3 `validation:` returns -ENXIO).
+            clock_invalid,
             message: Some(match last_readback_error {
                 Some(error) if reported_sample_rate == sample_rate => error,
                 _ => format!(
@@ -1598,6 +1798,7 @@ pub(super) fn apply_sampling_frequency_with(
         set_cur_succeeded,
         write_attempted: true,
         uncertain_write_seen,
+        clock_invalid: false,
         message: Some(format!(
             "Failed to set USB clock {} on interface {} to {} Hz{}{}",
             clock_id,
@@ -3436,6 +3637,8 @@ mod sampling_frequency_tests {
     /// One UAC2 Clock Source as `apply_sampling_frequency` sees it.
     pub(super) struct FakeSource {
         pub controls: Option<u32>,
+        /// bmAttributes D1..0 clock type: 0 external, 1 internal fixed.
+        pub attributes: u8,
         pub ranges: Vec<SamplingFrequencySubrange>,
         pub rate: u32,
         pub valid: bool,
@@ -3447,6 +3650,7 @@ mod sampling_frequency_tests {
         pub fn new(controls: u32, rates: &[u32], rate: u32) -> Self {
             Self {
                 controls: Some(controls),
+                attributes: 0x01,
                 ranges: rates
                     .iter()
                     .map(|&rate| SamplingFrequencySubrange {
@@ -3463,8 +3667,11 @@ mod sampling_frequency_tests {
         }
     }
     impl SamplingFrequencyIo for FakeSource {
-        fn source_controls(&mut self) -> Option<u32> {
-            self.controls
+        fn source(&mut self) -> Option<Uac2ClockSource> {
+            self.controls.map(|controls| Uac2ClockSource {
+                attributes: self.attributes,
+                controls,
+            })
         }
         fn read_ranges(&mut self) -> Result<Vec<SamplingFrequencySubrange>, String> {
             Ok(self.ranges.clone())
@@ -3487,7 +3694,7 @@ mod sampling_frequency_tests {
     }
 
     fn apply(source: &mut FakeSource, rate: u32) -> ClockApplyOutcome {
-        apply_sampling_frequency_with(source, 0, 1, rate, 0, None)
+        apply_sampling_frequency_with(source, 0, 1, rate, 0, false, None)
     }
 
     // bmControls 0x05: SAM_FREQ read-only (0b01), CLOCK_VALID read-only (0b01).
@@ -3528,6 +3735,179 @@ mod sampling_frequency_tests {
         let outcome = apply(&mut source, 48_000);
         assert_eq!(source.writes, vec![48_000]);
         assert!(outcome.clock_ok && outcome.rate_verified && outcome.set_cur_succeeded);
+    }
+
+    fn apply_direct(source: &mut FakeSource, rate: u32) -> ClockApplyOutcome {
+        apply_sampling_frequency_with(source, 0, 1, rate, 0, true, None)
+    }
+
+    // bmControls 0x07: SAM_FREQ programmable (0b11), CLOCK_VALID read-only.
+    #[test]
+    fn invalid_clock_after_programming_refuses_the_open() {
+        let mut source = FakeSource::new(0x07, &[44_100, 48_000], 44_100);
+        source.valid = false;
+        let outcome = apply_direct(&mut source, 48_000);
+        assert!(outcome.set_cur_succeeded && !outcome.rate_verified);
+        assert!(outcome.clock_invalid, "{outcome:?}");
+        assert!(matches!(
+            programmed_clock_refusal(&outcome, 48_000),
+            Some(Error::ClockUnverified {
+                requested_hz: 48_000,
+                reported_hz: Some(48_000)
+            })
+        ));
+    }
+
+    #[test]
+    fn read_only_clock_reporting_invalid_is_refused() {
+        let mut source = FakeSource::new(0x05, &[44_100, 48_000], 48_000);
+        source.valid = false;
+        let outcome = apply(&mut source, 48_000);
+        assert!(source.writes.is_empty());
+        assert!(outcome.clock_invalid && !outcome.clock_ok);
+        assert!(programmed_clock_refusal(&outcome, 48_000).is_some());
+    }
+
+    // ALSA clock.c:197-207: single rate, terminal -> source, not external.
+    #[test]
+    fn single_rate_direct_internal_clock_reporting_invalid_opens() {
+        let mut source = FakeSource::new(0x07, &[48_000], 48_000);
+        source.valid = false;
+        let outcome = apply_direct(&mut source, 48_000);
+        assert!(outcome.clock_ok && outcome.rate_verified, "{outcome:?}");
+        assert!(!outcome.clock_invalid);
+        assert!(programmed_clock_refusal(&outcome, 48_000).is_none());
+    }
+
+    #[test]
+    fn single_rate_exception_needs_every_alsa_condition() {
+        let refused = |mut source: FakeSource, direct: bool| {
+            source.valid = false;
+            let outcome = apply_sampling_frequency_with(&mut source, 0, 1, 48_000, 0, direct, None);
+            outcome.clock_invalid && programmed_clock_refusal(&outcome, 48_000).is_some()
+        };
+        // Behind a selector or multiplier.
+        assert!(refused(FakeSource::new(0x07, &[48_000], 48_000), false));
+        // External clock type (bmAttributes D1..0 = 0b00).
+        let mut external = FakeSource::new(0x07, &[48_000], 48_000);
+        external.attributes = 0x00;
+        assert!(refused(external, true));
+        // More than one rate.
+        assert!(refused(
+            FakeSource::new(0x07, &[44_100, 48_000], 48_000),
+            true
+        ));
+        // A continuous range is not a single rate.
+        let mut continuous = FakeSource::new(0x07, &[], 48_000);
+        continuous.ranges = vec![SamplingFrequencySubrange {
+            min: 48_000,
+            max: 96_000,
+            res: 1,
+        }];
+        assert!(refused(continuous, true));
+    }
+
+    // The post-alternate check uses the same verdict (stream_open).
+    #[test]
+    fn active_validity_verdict_follows_alsa() {
+        let source = |attributes, controls| {
+            Some(Uac2ClockSource {
+                attributes,
+                controls,
+            })
+        };
+        let unused = || -> bool { panic!("exception consulted without a FALSE reading") };
+        assert_eq!(
+            programmed_clock_validity(source(1, 0x03), unused, || panic!("no control to read")),
+            ProgrammedClockValidity::Unreported
+        );
+        assert_eq!(
+            programmed_clock_validity(source(1, 0x0b), unused, || Ok(true)),
+            ProgrammedClockValidity::Unavailable("clock validity access is reserved".into())
+        );
+        assert_eq!(
+            programmed_clock_validity(source(1, 0x07), unused, || Ok(true)),
+            ProgrammedClockValidity::Valid
+        );
+        assert_eq!(
+            programmed_clock_validity(source(1, 0x07), || false, || Ok(false)),
+            ProgrammedClockValidity::Invalid
+        );
+        assert_eq!(
+            programmed_clock_validity(source(1, 0x07), || true, || Ok(false)),
+            ProgrammedClockValidity::AssumedValid
+        );
+        assert_eq!(
+            programmed_clock_validity(source(0, 0x07), || true, || Ok(false)),
+            ProgrammedClockValidity::Invalid
+        );
+        assert!(matches!(
+            programmed_clock_validity(source(1, 0x07), unused, || Err("stall".into())),
+            ProgrammedClockValidity::Unavailable(_)
+        ));
+        // Malformed-descriptor fallback: no exception without the descriptor.
+        assert_eq!(
+            programmed_clock_validity(None, || true, || Ok(false)),
+            ProgrammedClockValidity::Invalid
+        );
+        assert_eq!(
+            programmed_clock_validity(None, unused, || Err("stall".into())),
+            ProgrammedClockValidity::Unreported
+        );
+    }
+
+    #[test]
+    fn single_discrete_rate_matches_alsa_nr_rates_one() {
+        let range = |min, max, res| SamplingFrequencySubrange { min, max, res };
+        assert!(single_discrete_rate(&[range(48_000, 48_000, 0)]));
+        assert!(single_discrete_rate(&[
+            range(48_000, 48_000, 0),
+            range(48_000, 48_000, 0)
+        ]));
+        assert!(!single_discrete_rate(&[]));
+        assert!(!single_discrete_rate(&[
+            range(44_100, 44_100, 0),
+            range(48_000, 48_000, 0)
+        ]));
+        assert!(!single_discrete_rate(&[range(48_000, 96_000, 48_000)]));
+    }
+
+    #[test]
+    fn only_a_terminal_to_source_path_is_a_direct_link() {
+        use crate::clock_resolution::{ClockHop, ClockResolution};
+        let hop = |id, kind| ClockHop { id, kind };
+        let choice = |path, resolution| ClockChoice {
+            control_interface: 0,
+            source_id: 9,
+            path,
+            resolution,
+        };
+        let direct = choice(
+            vec![hop(3, ClockHopKind::Terminal), hop(9, ClockHopKind::Source)],
+            ClockResolution::Resolved,
+        );
+        assert!(terminal_links_source_directly(Some(&direct)));
+        let selector = choice(
+            vec![
+                hop(3, ClockHopKind::Terminal),
+                hop(
+                    5,
+                    ClockHopKind::Selector {
+                        selected_pin: 1,
+                        pin_count: 1,
+                    },
+                ),
+                hop(9, ClockHopKind::Source),
+            ],
+            ClockResolution::Resolved,
+        );
+        assert!(!terminal_links_source_directly(Some(&selector)));
+        let fallback = choice(
+            vec![hop(9, ClockHopKind::Source)],
+            ClockResolution::FallbackFirstSource,
+        );
+        assert!(!terminal_links_source_directly(Some(&fallback)));
+        assert!(!terminal_links_source_directly(None));
     }
 
     #[test]

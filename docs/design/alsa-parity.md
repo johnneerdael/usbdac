@@ -763,6 +763,22 @@ restore tests. Apply the same semantics to the future shared ADC3 resolver
 using its 32-bit controls and ADC3 descriptor offsets.
 [ALSA clock-validity check](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/clock.c#L243-L287)
 
+After programming, UAC2 playback now enforces validity as ALSA's
+`set_sample_rate_v2v3` does (`validation:` returns `-ENXIO`,
+`references/linux/sound/usb/clock.c:692-694`). An explicit FALSE after
+the rate is in place (`apply_sampling_frequency`, outcome
+`clock_invalid`) refuses negotiation and open with `ClockUnverified`
+instead of entering the adaptive / fixed-clock fallback, and the check
+after SET_INTERFACE (`active_clock_validity` in `stream_open`) refuses
+too unless the device has `SkipClockValidation`. ALSA's generic UAC2
+exception is ported with it (`clock.c:197-207`): a FALSE reading is
+treated as valid when the rate table has exactly one rate, the terminal's
+bCSourceID is the source itself and the clock type is not external. A
+read-only Sampling Frequency Control is never written
+(`clock.c:607-610`); its current rate must equal the request. A failed
+advertised validity read stays a logged, non-fatal error after the
+alternate switch, which is more lenient than ALSA.
+
 ### Duplex claim and SDK handoff
 
 The Rust pair worker can consume a distinct IN endpoint only if it belongs to
@@ -1066,7 +1082,14 @@ vendor matching while retaining explicit user overrides. Linux v7.3
 also extends its slow CLOCK_VALID retry from the MOTU MicroBook IIc
 to the exact older AVB/hybrid USB identity. The retry belongs after
 rate or source programming and remains bounded. Read-only discovery
-does not need to wait for a clock it has not changed.
+does not need to wait for a clock it has not changed. Status: the
+bounded loop (`retry_programmed_clock_validity` in
+`transport/clock.rs`) exists only under `cfg(test)`; the release
+build reads CLOCK_VALID once per attempt. Since a FALSE reading after
+programming now refuses the open (Linux `clock.c` `set_sample_rate_v2v3`
+`-ENXIO`), a rate change on these two MOTU identities that has not
+settled within the three programming attempts is refused rather than
+played through the former fixed-clock fallback.
 [Linux v7.3 quirk table](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks.c#L2423-L2553),
 [Linux v7.3 MOTU validity settling](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/clock.c#L208-L246)
 
@@ -1087,8 +1110,9 @@ and reject drift. Preserve the existing read-only discovery entry point.
 The exact legacy Playback Designs profile now exposes its alternate-one
 DoP capability independently of advertised PCM and direct native DSD.
 Linux v7.3 exact RAW flags and vetoes take precedence over the pinned
-vendor defaults, and the two known MOTU identities get bounded
-post-programming validity settling. Standalone UAC2 capture can try a
+vendor defaults. The bounded post-programming validity settling for
+the two known MOTU identities is written but not in the release build
+(see the stable compatibility refresh above). Standalone UAC2 capture can try a
 verified alternate source and retain its own hand-back snapshot.
 
 Full ADC3 playback and duplex fallback can prove a fully claimed

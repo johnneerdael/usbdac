@@ -646,6 +646,29 @@ fn start_stream_inner_with_capture(
                 dev_eprintln!("{}", clock_result_msg);
                 set_last_error(Some(clock_result_msg));
 
+                // ALSA fails prepare when the programmed clock is invalid
+                // (references/linux/sound/usb/clock.c:692-694, -ENXIO); do not
+                // activate the alternate on it.
+                if clock_outcome.clock_invalid {
+                    let refusal = format!(
+                        "USB direct refused: clock {} reports Clock Validity FALSE at {}Hz",
+                        clock.clock_id, playback_format.sample_rate
+                    );
+                    set_last_error(Some(refusal.clone()));
+                    set_direct_mode_refusal_reason(Some(refusal.clone()));
+                    set_engine_state(EngineState::Error, Some(refusal));
+                    duplex::cleanup_claimed(
+                        claimed_handle,
+                        attachment.as_ref(),
+                        Some(candidate.interface_number),
+                        lock_requested,
+                    );
+                    return Err(Error::ClockUnverified {
+                        requested_hz: playback_format.sample_rate,
+                        reported_hz: reported_sample_rate.filter(|rate| *rate > 0),
+                    });
+                }
+
                 if !clock_outcome.clock_ok {
                     dev_eprintln!(
                         "[USB] SET_CUR {}Hz -> FAILED: DAC reported={}Hz, verified={}",
@@ -1432,36 +1455,54 @@ fn start_stream_inner_with_capture(
     // free-running oscillator instead of the host's nominal packet timing; the
     // resulting beat shows up as slow, periodic chop (first after tens of
     // seconds, then every few seconds) that looks like a transport bug but is
-    // really a clock-lock refusal.
+    // really a clock-lock refusal. ALSA validates the clock after every rate
+    // change and fails with -ENXIO (references/linux/sound/usb/clock.c:692-694;
+    // UAC2 §5.2.5.1.2, uac2_audio20.txt:5328-5329), so an explicit FALSE
+    // refuses the stream here too, except under ALSA's single-rate rule
+    // (clock.c:197-207) or the device's SkipClockValidation quirk. A control
+    // that does not answer is logged, as before.
     if let Some(clock) = clock {
-        match get_clock_validity(
-            &claimed_handle.handle,
-            clock.interface_number,
+        let validity = active_clock_validity(&claimed_handle.handle, clock, uac2_choice);
+        log_info!(
+            "[clock-diag] Clock Validity after switch: clock={} iface={} validity={:?} rate={}Hz",
             clock.clock_id,
-        ) {
-            Ok(valid) => {
-                log_info!(
-                    "[clock-diag] Clock Validity after switch: clock={} iface={} valid={} rate={}Hz",
-                    clock.clock_id,
-                    clock.interface_number,
-                    valid,
-                    playback_format.sample_rate,
+            clock.interface_number,
+            validity,
+            playback_format.sample_rate,
+        );
+        if validity == ProgrammedClockValidity::Invalid {
+            post_alt_readback_hz = None;
+            if !settings().skip_clock_validation() {
+                let refusal = format!(
+                    "USB direct refused: clock {} reports Clock Validity FALSE at {}Hz after the alternate switch",
+                    clock.clock_id, playback_format.sample_rate
                 );
-                if !valid {
-                    post_alt_readback_hz = None;
-                    dev_eprintln!(
-                        "[clock-diag] DAC reports Clock Valid=false at {}Hz on clock {} — PLL has not locked to the DoP carrier; periodic dropouts are expected until it locks or accepts another rate",
-                        playback_format.sample_rate,
-                        clock.clock_id,
-                    );
-                }
+                dev_eprintln!("[USB] {}", refusal);
+                set_clock_verification(
+                    clock_control_attempted,
+                    clock_control_succeeded,
+                    false,
+                    reported_sample_rate,
+                );
+                set_last_error(Some(refusal.clone()));
+                set_direct_mode_refusal_reason(Some(refusal.clone()));
+                set_engine_state(EngineState::Error, Some(refusal));
+                duplex::cleanup_claimed(
+                    claimed_handle,
+                    attachment.as_ref(),
+                    Some(candidate.interface_number),
+                    lock_requested,
+                );
+                return Err(Error::ClockUnverified {
+                    requested_hz: playback_format.sample_rate,
+                    reported_hz: reported_sample_rate.filter(|rate| *rate > 0),
+                });
             }
-            Err(error) => dev_eprintln!(
-                "[clock-diag] Clock Validity unavailable for clock {} at {}Hz: {}",
+            log_warn!(
+                "[clock-diag] Clock {} reports Clock Validity FALSE at {}Hz; SkipClockValidation keeps the stream, unverified",
                 clock.clock_id,
                 playback_format.sample_rate,
-                error,
-            ),
+            );
         }
     }
     log_info!(

@@ -149,6 +149,9 @@ pub(super) struct ClockApplyOutcome {
     pub(super) set_cur_succeeded: bool,
     pub(super) write_attempted: bool,
     pub(super) uncertain_write_seen: bool,
+    /// Clock Validity read FALSE once the rate was in place. ALSA fails the
+    /// open (clock.c:692-694, -ENXIO); no fallback may soften it.
+    pub(super) clock_invalid: bool,
     pub(super) message: Option<String>,
 }
 
