@@ -3993,7 +3993,7 @@ fn run_capture(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #[test]
     fn uac1_topology_resolves_shared_inputs_and_rejects_ambiguity() {
         use super::*;
@@ -4460,8 +4460,10 @@ mod tests {
         raw
     }
 
-    /// The UAC2 capture endpoint discovery parses from `configuration(0x20)`.
-    pub(super) fn uac2_capture_endpoint() -> CaptureEndpoint {
+    /// The UAC2 capture endpoint discovery parses from `configuration(0x20)`:
+    /// Clock Source 10 on interface 0, bmControls 0b0111 (SAM_FREQ
+    /// host-programmable, Clock Validity readable), 48 kHz.
+    pub(in crate::transport) fn uac2_capture_endpoint() -> CaptureEndpoint {
         capture_candidates(&configuration(0x20), 1, Speed::Full, 48_000, None)
             .unwrap()
             .remove(0)

@@ -1082,40 +1082,12 @@ impl Attachment {
         claimed: &ClaimedHandle,
         expected: &crate::StreamFormat,
     ) -> Result<ClockChoice, Error> {
-        let clock = input_clock(claimed, &self.endpoint)
-            .ok_or_else(|| Error::Control("capture clock disappeared".into()))?;
-        let target = capture_source_rate(&self.endpoint, Some(&clock))?;
-        let shared_root = expected.clock.as_ref().is_some_and(|output| {
-            (output.control_interface, output.source_id)
-                == (clock.control_interface, clock.source_id)
-        });
-        if !shared_root {
-            verify_uac2_clock_factors(&claimed.handle, &clock).map_err(Error::Control)?;
-        }
-        let multiplied = clock::has_multiplier(Some(&clock));
-        // The source's bmControls, from the endpoint's own AudioControl
-        // descriptors (`input_clock` resolves the source in that interface).
-        let controls = capture_stream::uac2_clock_source_descriptor(
-            &self.endpoint.control_descriptors,
-            clock.source_id,
+        configure_swap_capture_source_with(
+            &mut UsbSwapDuplexClock { claimed },
+            &self.endpoint,
+            expected.clock.as_ref(),
+            &self.original_rate,
         )
-        .map(|source| source[5]);
-        program_swap_duplex_source(
-            &mut UsbSwapDuplexSource {
-                io: clock::UsbSwapSource {
-                    handle: &claimed.handle,
-                    control: clock.control_interface,
-                    source: clock.source_id,
-                },
-                controls,
-            },
-            shared_root,
-            target,
-            self.endpoint.format.sample_rate(),
-            multiplied,
-            |original| *self.original_rate.lock() = Some((clock.clone(), original, target, true)),
-        )?;
-        Ok(clock)
     }
 
     fn configure(
@@ -2027,25 +1999,129 @@ trait SwapDuplexSource: clock::SwapSourceIo {
     fn read_ranges(&mut self) -> Result<Vec<SamplingFrequencySubrange>, String>;
 }
 
-struct UsbSwapDuplexSource<'a> {
-    io: clock::UsbSwapSource<'a>,
+/// The device steps `Attachment::configure_swap_capture_source` takes, so a
+/// test can drive that call site's whole decision sequence.
+trait SwapDuplexClock {
+    /// The capture terminal's clock (`input_clock`).
+    fn input_clock(&mut self, endpoint: &CaptureEndpoint) -> Option<ClockChoice>;
+    /// `verify_uac2_clock_factors` of that clock.
+    fn verify_factors(&mut self, clock: &ClockChoice) -> Result<(), String>;
+    /// SAM_FREQ GET_CUR of the clock's source, raw.
+    fn read_raw(&mut self, clock: &ClockChoice) -> Result<u32, String>;
+    /// SAM_FREQ SET_CUR of exactly this wire value to the clock's source.
+    fn write_wire(&mut self, clock: &ClockChoice, value: u32) -> Result<(), String>;
+    /// SAM_FREQ GET_RANGE of the clock's source.
+    fn read_ranges(
+        &mut self,
+        clock: &ClockChoice,
+    ) -> Result<Vec<SamplingFrequencySubrange>, String>;
+}
+
+/// [`SwapDuplexClock`] over the device handle.
+struct UsbSwapDuplexClock<'a> {
+    claimed: &'a ClaimedHandle,
+}
+impl UsbSwapDuplexClock<'_> {
+    fn source<'s>(&'s self, clock: &ClockChoice) -> clock::UsbSwapSource<'s> {
+        clock::UsbSwapSource {
+            handle: &self.claimed.handle,
+            control: clock.control_interface,
+            source: clock.source_id,
+        }
+    }
+}
+impl SwapDuplexClock for UsbSwapDuplexClock<'_> {
+    fn input_clock(&mut self, endpoint: &CaptureEndpoint) -> Option<ClockChoice> {
+        input_clock(self.claimed, endpoint)
+    }
+    fn verify_factors(&mut self, clock: &ClockChoice) -> Result<(), String> {
+        verify_uac2_clock_factors(&self.claimed.handle, clock)
+    }
+    fn read_raw(&mut self, clock: &ClockChoice) -> Result<u32, String> {
+        clock::SwapSourceIo::read_raw(&mut self.source(clock))
+    }
+    fn write_wire(&mut self, clock: &ClockChoice, value: u32) -> Result<(), String> {
+        clock::SwapSourceIo::write_wire(&mut self.source(clock), value)
+    }
+    fn read_ranges(
+        &mut self,
+        clock: &ClockChoice,
+    ) -> Result<Vec<SamplingFrequencySubrange>, String> {
+        clock::get_uac2_sampling_frequency_ranges(
+            &self.claimed.handle,
+            clock.control_interface,
+            clock.source_id,
+        )
+    }
+}
+
+/// One clock's source as a [`SwapDuplexSource`], with the bmControls its
+/// descriptor carries.
+struct SwapDuplexClockSource<'a, T: SwapDuplexClock> {
+    usb: &'a mut T,
+    clock: &'a ClockChoice,
     controls: Option<u8>,
 }
-impl clock::SwapSourceIo for UsbSwapDuplexSource<'_> {
+impl<T: SwapDuplexClock> clock::SwapSourceIo for SwapDuplexClockSource<'_, T> {
     fn read_raw(&mut self) -> Result<u32, String> {
-        self.io.read_raw()
+        self.usb.read_raw(self.clock)
     }
     fn write_wire(&mut self, value: u32) -> Result<(), String> {
-        self.io.write_wire(value)
+        self.usb.write_wire(self.clock, value)
     }
 }
-impl SwapDuplexSource for UsbSwapDuplexSource<'_> {
+impl<T: SwapDuplexClock> SwapDuplexSource for SwapDuplexClockSource<'_, T> {
     fn controls(&self) -> Option<u8> {
         self.controls
     }
     fn read_ranges(&mut self) -> Result<Vec<SamplingFrequencySubrange>, String> {
-        clock::get_uac2_sampling_frequency_ranges(self.io.handle, self.io.control, self.io.source)
+        self.usb.read_ranges(self.clock)
     }
+}
+
+/// `Attachment::configure_swap_capture_source` over [`SwapDuplexClock`]:
+/// resolves the capture clock, decides whether its root is playback's
+/// (`playback_clock`), proves a distinct root's factors, reads the source's
+/// bmControls from the endpoint's own AudioControl descriptors and hands the
+/// SET to `program_swap_duplex_source`, which records the raw original in
+/// `original_rate` before it. Returns the clock.
+fn configure_swap_capture_source_with(
+    usb: &mut impl SwapDuplexClock,
+    endpoint: &CaptureEndpoint,
+    playback_clock: Option<&ClockChoice>,
+    original_rate: &Mutex<Option<(ClockChoice, u32, u32, bool)>>,
+) -> Result<ClockChoice, Error> {
+    let clock = usb
+        .input_clock(endpoint)
+        .ok_or_else(|| Error::Control("capture clock disappeared".into()))?;
+    let target = capture_source_rate(endpoint, Some(&clock))?;
+    let shared_root = playback_clock.is_some_and(|output| {
+        (output.control_interface, output.source_id) == (clock.control_interface, clock.source_id)
+    });
+    if !shared_root {
+        usb.verify_factors(&clock).map_err(Error::Control)?;
+    }
+    let multiplied = clock::has_multiplier(Some(&clock));
+    // The source's bmControls, from the endpoint's own AudioControl
+    // descriptors (`input_clock` resolves the source in that interface).
+    let controls = capture_stream::uac2_clock_source_descriptor(
+        &endpoint.control_descriptors,
+        clock.source_id,
+    )
+    .map(|source| source[5]);
+    program_swap_duplex_source(
+        &mut SwapDuplexClockSource {
+            usb,
+            clock: &clock,
+            controls,
+        },
+        shared_root,
+        target,
+        endpoint.format.sample_rate(),
+        multiplied,
+        |original| *original_rate.lock() = Some((clock.clone(), original, target, true)),
+    )?;
+    Ok(clock)
 }
 
 /// The SET a duplex attachment sends a SWAP_RATES capture source
@@ -2290,6 +2366,230 @@ mod tests {
                 Err(Error::Control("stall".into())),
                 "GET_RANGE failed"
             );
+        });
+    }
+    /// One device step `configure_swap_capture_source_with` took.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ClockStep {
+        InputClock,
+        VerifyFactors,
+        ReadRaw,
+        Ranges,
+        Write(u32),
+    }
+    /// The capture clock of a SWAP_RATES device as the duplex attachment
+    /// reaches it: logs every step, in order; a SET is read back raw.
+    struct FakeSwapClock {
+        clock: Option<ClockChoice>,
+        raw: u32,
+        ranges: Result<Vec<SamplingFrequencySubrange>, String>,
+        steps: Vec<ClockStep>,
+    }
+    impl FakeSwapClock {
+        /// Source 10 of `uac2_capture_endpoint`, reading `raw`, whose
+        /// GET_RANGE serves 44.1, 48 and 96 kHz.
+        fn new(raw: u32) -> Self {
+            Self {
+                clock: Some(clock(0, 10)),
+                raw,
+                ranges: SwapSource::new(raw).ranges,
+                steps: vec![],
+            }
+        }
+        fn wrote(&self) -> bool {
+            self.steps.iter().any(|s| matches!(s, ClockStep::Write(_)))
+        }
+    }
+    impl SwapDuplexClock for FakeSwapClock {
+        fn input_clock(&mut self, _: &CaptureEndpoint) -> Option<ClockChoice> {
+            self.steps.push(ClockStep::InputClock);
+            self.clock.clone()
+        }
+        fn verify_factors(&mut self, _: &ClockChoice) -> Result<(), String> {
+            self.steps.push(ClockStep::VerifyFactors);
+            Ok(())
+        }
+        fn read_raw(&mut self, _: &ClockChoice) -> Result<u32, String> {
+            self.steps.push(ClockStep::ReadRaw);
+            Ok(self.raw)
+        }
+        fn write_wire(&mut self, _: &ClockChoice, value: u32) -> Result<(), String> {
+            self.steps.push(ClockStep::Write(value));
+            self.raw = value;
+            Ok(())
+        }
+        fn read_ranges(
+            &mut self,
+            _: &ClockChoice,
+        ) -> Result<Vec<SamplingFrequencySubrange>, String> {
+            self.steps.push(ClockStep::Ranges);
+            self.ranges.clone()
+        }
+    }
+    /// The 48 kHz UAC2 capture endpoint whose Clock Source 10 descriptor
+    /// carries `controls` as bmControls (UAC2 §4.7.2.1).
+    fn swap_endpoint(controls: u8) -> CaptureEndpoint {
+        let mut endpoint = capture_stream::tests::uac2_capture_endpoint();
+        let at = endpoint
+            .control_descriptors
+            .windows(4)
+            .position(|d| d == [8, 0x24, 0x0a, 10])
+            .expect("Clock Source 10");
+        endpoint.control_descriptors[at + 5] = controls;
+        endpoint
+    }
+    type Original = Mutex<Option<(ClockChoice, u32, u32, bool)>>;
+
+    // CLK-5 duplex, at the call site (`Attachment::configure_swap_capture_source`):
+    // a distinct source whose descriptor says host-programmable takes exactly
+    // one swapped SET (references/linux/sound/usb/clock.c:612-613), also when
+    // its raw GET_CUR already reads the request (no clock.c:654-660 skip),
+    // after its factors, GET_RANGE and raw original; the original is recorded
+    // raw, before the SET. A root playback owns takes no step after the clock
+    // is resolved.
+    #[test]
+    fn the_duplex_swap_call_site_sends_one_swapped_set_after_its_proofs() {
+        use ClockStep::*;
+        with_nai24(vec![], || {
+            let endpoint = swap_endpoint(0b0111);
+            assert_eq!(endpoint.protocol, 0x20);
+            assert_eq!(endpoint.format.sample_rate(), 48_000);
+            for raw in [48_000, 96_000] {
+                let mut usb = FakeSwapClock::new(raw);
+                let original: Original = Mutex::new(None);
+                assert_eq!(
+                    configure_swap_capture_source_with(&mut usb, &endpoint, None, &original),
+                    Ok(clock(0, 10))
+                );
+                assert_eq!(
+                    usb.steps,
+                    [
+                        InputClock,
+                        VerifyFactors,
+                        Ranges,
+                        ReadRaw,
+                        Write(44_100),
+                        ReadRaw
+                    ],
+                    "raw {raw}"
+                );
+                assert_eq!(*original.lock(), Some((clock(0, 10), raw, 48_000, true)));
+            }
+            let mut usb = FakeSwapClock::new(48_000);
+            let original: Original = Mutex::new(None);
+            let playback = clock(0, 10);
+            assert_eq!(
+                configure_swap_capture_source_with(&mut usb, &endpoint, Some(&playback), &original),
+                Ok(clock(0, 10))
+            );
+            assert_eq!(usb.steps, [InputClock], "playback owns a shared root");
+            assert_eq!(*original.lock(), None);
+            // A playback clock on another source is no shared root.
+            let mut usb = FakeSwapClock::new(48_000);
+            let other = clock(0, 11);
+            assert_eq!(
+                configure_swap_capture_source_with(&mut usb, &endpoint, Some(&other), &original),
+                Ok(clock(0, 10))
+            );
+            assert_eq!(
+                usb.steps.iter().filter(|s| matches!(s, Write(_))).count(),
+                1
+            );
+        });
+    }
+
+    // At the call site, what refuses refuses before the original is recorded
+    // and before any SET: Quirk::RequireVerifiedRate and a multiplied clock
+    // (`capture_stream::swap_capture_gate`), a source whose descriptor is not
+    // host-programmable or is missing (bmControls SAM_FREQ D1..0 != 0b11, UAC2
+    // §4.7.2.1; references/linux/sound/usb/clock.c:606-610), a GET_RANGE that
+    // misses the target or is empty (Unsupported) or fails (Control), and a
+    // clock that no longer resolves.
+    #[test]
+    fn the_duplex_swap_call_site_refuses_before_any_write() {
+        use ClockStep::*;
+        let refuse = |usb: &mut FakeSwapClock, endpoint: &CaptureEndpoint| {
+            let original: Original = Mutex::new(None);
+            let result = configure_swap_capture_source_with(usb, endpoint, None, &original);
+            assert!(!usb.wrote(), "no SET: {:?}", usb.steps);
+            assert_eq!(*original.lock(), None, "no original recorded");
+            result
+        };
+        with_nai24(vec![crate::Quirk::RequireVerifiedRate], || {
+            let mut usb = FakeSwapClock::new(48_000);
+            assert!(matches!(
+                refuse(&mut usb, &swap_endpoint(0b0111)),
+                Err(Error::ClockUnverified {
+                    requested_hz: 48_000,
+                    reported_hz: None
+                })
+            ));
+            assert_eq!(usb.steps, [InputClock, VerifyFactors]);
+        });
+        with_nai24(vec![], || {
+            let endpoint = swap_endpoint(0b0111);
+            let mut multiplied = FakeSwapClock::new(48_000);
+            let mut choice = clock(0, 10);
+            choice.path.push(crate::clock_resolution::ClockHop {
+                id: 8,
+                kind: crate::clock_resolution::ClockHopKind::RateMultiplier {
+                    numerator: 1,
+                    denominator: 1,
+                },
+            });
+            multiplied.clock = Some(choice);
+            assert!(matches!(
+                refuse(&mut multiplied, &endpoint),
+                Err(Error::ClockUnverified { .. })
+            ));
+            assert_eq!(multiplied.steps, [InputClock, VerifyFactors]);
+            for controls in [0b0000, 0b0001, 0b0010, 0b0101] {
+                let mut usb = FakeSwapClock::new(48_000);
+                assert!(
+                    matches!(
+                        refuse(&mut usb, &swap_endpoint(controls)),
+                        Err(Error::ClockUnverified { .. })
+                    ),
+                    "bmControls {controls:#06b}"
+                );
+                assert_eq!(usb.steps, [InputClock, VerifyFactors]);
+            }
+            let mut undescribed = FakeSwapClock::new(48_000);
+            undescribed.clock = Some(clock(0, 11));
+            assert!(matches!(
+                refuse(&mut undescribed, &endpoint),
+                Err(Error::ClockUnverified { .. })
+            ));
+            let mut miss = FakeSwapClock::new(48_000);
+            miss.ranges = Ok(vec![SamplingFrequencySubrange {
+                min: 44_100,
+                max: 44_100,
+                res: 0,
+            }]);
+            assert!(matches!(
+                refuse(&mut miss, &endpoint),
+                Err(Error::Unsupported { .. })
+            ));
+            assert_eq!(miss.steps, [InputClock, VerifyFactors, Ranges]);
+            let mut empty = FakeSwapClock::new(48_000);
+            empty.ranges = Ok(vec![]);
+            assert!(matches!(
+                refuse(&mut empty, &endpoint),
+                Err(Error::Unsupported { .. })
+            ));
+            let mut failed = FakeSwapClock::new(48_000);
+            failed.ranges = Err("stall".into());
+            assert_eq!(
+                refuse(&mut failed, &endpoint),
+                Err(Error::Control("stall".into()))
+            );
+            let mut gone = FakeSwapClock::new(48_000);
+            gone.clock = None;
+            assert_eq!(
+                refuse(&mut gone, &endpoint),
+                Err(Error::Control("capture clock disappeared".into()))
+            );
+            assert_eq!(gone.steps, [InputClock]);
         });
     }
     #[test]
