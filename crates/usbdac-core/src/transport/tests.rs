@@ -6158,8 +6158,96 @@ mod volume_structural_refusal_tests {
         dac.configure(crate::config::DacConfig::default());
         discover(&only, USB_IT);
         dac.dac.lock().unwrap().unreachable = true;
+        let discovered = {
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), &only, USB_IT, 2)
+        };
+        assert!(discovered.is_err(), "{discovered:?}");
         discover(&only, USB_IT);
         dac.dac.lock().unwrap().unreachable = false;
         assert!(has_hardware_volume());
+    }
+
+    /// Round 3: the same refusals when a unit's RANGE read also fails, which
+    /// used to hide the structural refusal behind a transfer failure.
+    fn bypass_topology() -> AudioControlTopology {
+        let mut topology = topology(
+            AudioControlProtocol::Uac2,
+            &[(9, 4, &[UAC2_MUTE_VOLUME])],
+            &[(2, 3, 0x0301)],
+        );
+        topology.input_terminals.push(InputTerminal {
+            b_terminal_id: IT_B,
+            ..topology.input_terminals[0].clone()
+        });
+        topology.sources.push((4, vec![USB_IT, IT_B]));
+        topology.sources.push((3, vec![9, IT_B]));
+        topology
+    }
+
+    #[test]
+    fn a_bypass_behind_a_failing_unit_still_drops_the_route() {
+        let topology = bypass_topology();
+        let dac = registered(&[9], 0);
+        dac.configure(crate::config::DacConfig::default());
+        discover(&topology, USB_IT);
+        assert!(has_hardware_volume());
+        // FU 9 now STALLs every request: on terminal B it fails, nothing is
+        // chosen, and the bypass to OT 2 is only visible from the descriptors.
+        dac.dac.lock().unwrap().units.remove(&9);
+        {
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            let error = discover_hardware_volume_control_for_terminal(
+                &fake_dac::device(),
+                &topology,
+                IT_B,
+                2,
+            )
+            .expect_err("refused");
+            assert_eq!(error.unit_set, None, "{}", error.message);
+        }
+        discover(&topology, IT_B);
+        assert_dropped("bypass behind a failing unit");
+    }
+
+    #[test]
+    fn a_two_units_on_one_path_refusal_behind_a_failing_unit_still_drops_the_route() {
+        let fan_out = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (UNIT, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (6, USB_IT, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(10, UNIT, 0x0302), (11, 6, 0x0301)],
+        );
+        let mut conflict = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (UNIT, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (6, 3, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(2, 6, 0x0301), (8, UNIT, 0x0302)],
+        );
+        conflict.sources.push((3, vec![UNIT, USB_IT]));
+        let dac = registered(&[6], 0);
+        dac.configure(crate::config::DacConfig::default());
+        discover(&fan_out, USB_IT);
+        assert!(has_hardware_volume());
+        // FU 6 fails its RANGE read: the transfer walk sees an uncovered
+        // path, the descriptors a set with no one unit per path.
+        dac.dac.lock().unwrap().units.remove(&6);
+        {
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            let error = discover_hardware_volume_control_for_terminal(
+                &fake_dac::device(),
+                &conflict,
+                USB_IT,
+                2,
+            )
+            .expect_err("refused");
+            assert_eq!(error.unit_set, None, "{}", error.message);
+        }
+        discover(&conflict, USB_IT);
+        assert_dropped("two units on one path behind a failing unit");
     }
 }

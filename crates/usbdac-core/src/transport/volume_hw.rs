@@ -356,16 +356,21 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
     terminal_link: u8,
     channels: u16,
 ) -> Result<Option<HardwareVolumeRoute>, VolumeDiscoveryError> {
-    let mut unit_ids: Vec<u8> = volume_unit_candidates(device, topology, terminal_link, channels)
-        .iter()
-        .map(|unit| unit.b_unit_id)
-        .collect();
+    let candidates = volume_unit_walk(device, topology, terminal_link, channels);
+    let mut unit_ids: Vec<u8> = candidates.units.iter().map(|unit| unit.b_unit_id).collect();
     unit_ids.sort_unstable();
     let unit_set = VolumeUnitSet {
         interface_number: topology.interface_number,
         unit_ids,
         channels,
     };
+    // Task 4 review, fix rounds 2 and 3: a failure names the unit set (so
+    // settle_discovered_volume_route may keep an earlier route on the same
+    // units) only when the descriptors alone accept the route. When they
+    // already refuse it (a unit-free path into a controlled output, or no
+    // one-unit-per-path set), no refusal keeps a route, also when a unit's
+    // transfer failure is what the probing walk reports first.
+    let retained_set = candidates.conflict.is_none().then(|| unit_set.clone());
     let mut units = Vec::new();
     let walk = walk_volume_paths(device, topology, terminal_link, |feature_unit| {
         match build_hardware_volume_control_from_feature_unit(
@@ -383,7 +388,7 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
             // A DAC that is gone fails the discovery: no other unit answers.
             Err(message) if crate::error::is_device_gone(&message) => Err(VolumeDiscoveryError {
                 message,
-                unit_set: Some(unit_set.clone()),
+                unit_set: retained_set.clone(),
             }),
             // VOL-7: one unit's failure does not stop ALSA building the other
             // Feature Units. ALSA skips a control whose range is invalid
@@ -410,7 +415,7 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
             message: format!(
                 "feature unit {unit} could not be used ({error}) and no other unit lowers its path"
             ),
-            unit_set: Some(unit_set),
+            unit_set: retained_set,
         });
     }
     // Task 4 review, fix round 2: a refusal the descriptors cause (a

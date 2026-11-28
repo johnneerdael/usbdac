@@ -564,12 +564,26 @@ pub(super) fn walk_volume_paths<'a, E>(
 /// a unit unusable (MIN == MAX), and discovery then goes on past it; the list
 /// is a deterministic function of the descriptors and `channels`, which is what
 /// [`VolumeUnitSet`] needs.
+#[cfg(test)]
 pub(super) fn volume_unit_candidates<'a>(
     device: &UsbDevice,
     topology: &'a AudioControlTopology,
     terminal_link: u8,
     channels: u16,
 ) -> Vec<&'a FeatureUnit> {
+    volume_unit_walk(device, topology, terminal_link, channels).units
+}
+
+/// [`volume_unit_candidates`] with the walk's `conflict`: whether the
+/// descriptors alone already refuse the route (a unit-free path merging into
+/// a controlled output, or no set with exactly one unit per path), whatever
+/// the units' RANGE reads later find.
+pub(super) fn volume_unit_walk<'a>(
+    device: &UsbDevice,
+    topology: &'a AudioControlTopology,
+    terminal_link: u8,
+    channels: u16,
+) -> VolumePathWalk<'a> {
     let walk = walk_volume_paths(device, topology, terminal_link, |unit| {
         let usable = topology
             .protocol
@@ -582,7 +596,7 @@ pub(super) fn volume_unit_candidates<'a>(
         })
     });
     match walk {
-        Ok(walk) => walk.units,
+        Ok(walk) => walk,
         Err(never) => match never {},
     }
 }
