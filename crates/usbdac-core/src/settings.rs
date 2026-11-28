@@ -60,7 +60,8 @@ impl Settings {
     }
 
     /// Wire behaviors requiring descriptor-backed identity cannot be enabled
-    /// through a caller's generic QuirkOverride.
+    /// through a caller's generic QuirkOverride. Only for SourceBacked-tier
+    /// flags; the default-tier ones are read through `has`.
     pub(crate) fn source_has(&self, quirk: Quirk) -> bool {
         self.config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked
             && self.source_quirks.contains(&quirk)
@@ -254,19 +255,25 @@ pub(crate) fn install_descriptor_identity(vendor: u16, product: u16, revision: u
     let mut next = (**guard).clone();
     let first = next.descriptor_identity != Some((vendor, product, revision));
     next.descriptor_identity = Some((vendor, product, revision));
-    next.source_quirks = if next.config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked {
-        crate::quirk::source_quirks(vendor, product, revision)
-    } else {
-        Vec::new()
-    };
-    if first && next.config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked {
-        for row in crate::quirk::SOURCE_QUIRKS
+    // Each flag's tier is decided in AlsaQuirkFlag::applies_under (LIFE-1):
+    // the default policy takes only an exact row's delays and skipped rate
+    // read-back, SourceBacked takes every implemented flag.
+    let policy = next.config.quirk_policy;
+    next.source_quirks = crate::quirk::source_quirks(vendor, product, revision, policy);
+    if first {
+        // Only the first exact row counts, as in Linux (quirks.c:3037-3053).
+        if let Some(row) = crate::quirk::SOURCE_QUIRKS
             .iter()
-            .filter(|row| row.matches(vendor, product, revision))
+            .find(|row| row.matches(vendor, product, revision))
         {
             for flag in row.flags {
-                log::info!("[USB] source-backed quirk {:04x}:{:04x} bcdDevice={:04x} {:?}: {}; hardware unverified; {}",
-                    vendor,product,revision,flag,flag.applicability(),row.source_url());
+                let tier = if flag.applies_under(policy) {
+                    "selected"
+                } else {
+                    "not selected: needs QuirkPolicy::SourceBacked"
+                };
+                log::info!("[USB] ALSA quirk row {:04x}:{:04x} bcdDevice={:04x} {:?} ({}): {}; hardware unverified; {}",
+                    vendor,product,revision,flag,tier,flag.applicability(),row.source_url());
             }
         }
     }
@@ -485,5 +492,99 @@ mod source_delay_tests {
         let other = Settings::for_device(config, &DeviceInfo::new(1, 3, "DAC"));
         assert_eq!(other.control_delay_us(), 0);
         assert_eq!(other.interface_delay_ms(), 0);
+    }
+}
+
+#[cfg(test)]
+mod default_policy_tests {
+    use super::*;
+    use crate::quirk::QuirkPolicy;
+
+    /// The settings installed for `vendor:product` once the fd's descriptor
+    /// identity is known, as `usbfs` does at open.
+    fn resolved(config: DacConfig, vendor: u16, product: u16) -> Arc<Settings> {
+        let context = crate::transport::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        install(Settings::for_device(
+            config,
+            &DeviceInfo::new(vendor, product, "DAC"),
+        ));
+        install_descriptor_identity(vendor, product, 0x0100);
+        settings()
+    }
+
+    // LIFE-1: ALSA applies a matching row unconditionally (quirks.c:3033-3053);
+    // the delay flags apply under the default policy too.
+    #[test]
+    fn the_default_config_applies_exact_row_delays() {
+        assert_eq!(DacConfig::default().quirk_policy, QuirkPolicy::VerifiedOnly);
+        // MOONDROP Moonriver2 Ti, CTL_MSG_DELAY (quirks.c:2839-2840).
+        let moonriver = resolved(DacConfig::default(), 0x2fc6, 0xf06b);
+        assert_eq!(moonriver.control_delay_us(), 20_000);
+        // iBasso DC-Elite, CTL_MSG_DELAY_1M (quirks.c:2841-2842).
+        assert_eq!(
+            resolved(DacConfig::default(), 0x2fc6, 0xf0b5).control_delay_us(),
+            1_000
+        );
+        // TASCAM US-16x08, CTL_MSG_DELAY | IFACE_DELAY | FORCE_IFACE_RESET
+        // (quirks.c:2603-2605): the delays, not the reset.
+        let tascam = resolved(DacConfig::default(), 0x0644, 0x8047);
+        assert_eq!(tascam.control_delay_us(), 20_000);
+        assert_eq!(tascam.interface_delay_ms(), 50);
+        assert!(!tascam.force_interface_reset());
+        let source_backed = DacConfig {
+            quirk_policy: QuirkPolicy::SourceBacked,
+            ..DacConfig::default()
+        };
+        assert!(resolved(source_backed, 0x0644, 0x8047).force_interface_reset());
+        // A device without a row gets nothing.
+        assert_eq!(
+            resolved(DacConfig::default(), 0x2fc6, 0xf0ff).control_delay_us(),
+            0
+        );
+    }
+
+    // A behaviour-changing flag still needs SourceBacked.
+    #[test]
+    fn the_default_config_keeps_behaviour_changing_flags_off() {
+        // Sony NW-A45, SET_IFACE_FIRST (quirks.c:2576-2577).
+        let sony = resolved(DacConfig::default(), 0x054c, 0x0b8c);
+        assert!(!sony.has(Quirk::SetInterfaceFirst));
+        // MOONDROP DAWN PRO2, DSD_RAW (quirks.c:2859-2860).
+        let dawn = resolved(DacConfig::default(), 0x35d8, 0x011d);
+        assert!(!dawn.has(Quirk::RawDsd32Be));
+        let source_backed = DacConfig {
+            quirk_policy: QuirkPolicy::SourceBacked,
+            ..DacConfig::default()
+        };
+        assert!(resolved(source_backed.clone(), 0x054c, 0x0b8c).has(Quirk::SetInterfaceFirst));
+        assert!(resolved(source_backed, 0x35d8, 0x011d).has(Quirk::RawDsd32Be));
+    }
+
+    // GET_SAMPLE_RATE (clock.c:495-498): the UAC1 read-back is skipped by
+    // default and the acknowledged SET is admitted only in the unverified
+    // tier, with require_verified_rate on; DSD/DoP, a multiplied clock and
+    // Quirk::RequireVerifiedRate still refuse.
+    #[test]
+    fn a_get_sample_rate_device_is_admitted_unverified_by_default() {
+        let dragonfly = resolved(DacConfig::default(), 0x21b4, 0x0081);
+        assert!(dragonfly.require_verified_rate());
+        assert!(dragonfly.has(Quirk::SkipSampleRateReadback));
+        assert!(dragonfly.allow_unusable_clock_readback(true, true, true, None, false, false));
+        assert!(!dragonfly.allow_unusable_clock_readback(true, true, true, None, true, false));
+        assert!(!dragonfly.allow_unusable_clock_readback(true, true, true, None, false, true));
+        // UAC1 only, as before.
+        assert!(!dragonfly.allow_unusable_clock_readback(false, true, true, None, false, false));
+        let strict = DacConfig {
+            quirks: vec![crate::config::QuirkOverride {
+                vendor_id: 0x21b4,
+                product_id: 0x0081,
+                name_contains: None,
+                quirks: vec![Quirk::RequireVerifiedRate],
+            }],
+            ..DacConfig::default()
+        };
+        assert!(!resolved(strict, 0x21b4, 0x0081)
+            .allow_unusable_clock_readback(true, true, true, None, false, false));
     }
 }

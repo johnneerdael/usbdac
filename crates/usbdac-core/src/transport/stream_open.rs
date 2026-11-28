@@ -2216,3 +2216,52 @@ mod active_validity_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod get_sample_rate_default_tests {
+    use super::*;
+    use crate::{DacConfig, DeviceInfo};
+
+    // LIFE-1: AudioQuest DragonFly 21b4:0081 carries GET_SAMPLE_RATE
+    // (quirks.c:2799-2800), so Linux never reads its rate (clock.c:495-498).
+    // Under the default config the acknowledged UAC1 SET opens in the
+    // unverified-clock tier, never Verified, even with require_verified_rate.
+    #[test]
+    fn a_get_sample_rate_uac1_stream_opens_unverified_by_default() {
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        let config = DacConfig::default();
+        assert!(config.require_verified_rate);
+        crate::settings::install(crate::settings::Settings::for_device(
+            config,
+            &DeviceInfo::new(0x21b4, 0x0081, "DragonFly"),
+        ));
+        crate::settings::install_descriptor_identity(0x21b4, 0x0081, 0x0100);
+        // The read-back was skipped: acknowledged SET, nothing reported.
+        let skipped = ClockEvidence {
+            is_uac1: true,
+            clock_present: false,
+            attempted: true,
+            succeeded: true,
+            verified: false,
+            reported: None,
+            requested: 44_100,
+            post_alt_mismatch: false,
+            multiplied: false,
+            dsd: false,
+        };
+        assert_eq!(rate_gate(&skipped, false), ClockGate::Unverified);
+        for refused in [
+            ClockEvidence {
+                dsd: true,
+                ..skipped
+            },
+            ClockEvidence {
+                succeeded: false,
+                ..skipped
+            },
+        ] {
+            assert_eq!(rate_gate(&refused, false), ClockGate::Refused);
+        }
+    }
+}

@@ -887,8 +887,10 @@ pub(super) fn get_uac1_sampling_frequency(
     interface_number: u8,
     endpoint_address: u8,
 ) -> Result<u32, String> {
+    // GET_SAMPLE_RATE, applied under every quirk policy: Linux never reads
+    // the rate of such a device (references/linux/sound/usb/clock.c:495-498).
     if settings().has(crate::Quirk::SkipSampleRateReadback) {
-        return Err("frequency GET_CUR omitted by exact source-backed identity rule; clock remains unverified".into());
+        return Err("frequency GET_CUR omitted (GET_SAMPLE_RATE row or SkipSampleRateReadback quirk); clock remains unverified".into());
     }
     let mut data = [0u8; 3];
     let encodings: [(u8, u16, &str); 2] = [

@@ -1144,6 +1144,20 @@ played through the former fixed-clock fallback.
 [Linux v7.3 quirk table](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks.c#L2423-L2553),
 [Linux v7.3 MOTU validity settling](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/clock.c#L208-L246)
 
+### Flag table at the pinned snapshot and its default tier
+
+`SOURCE_QUIRKS` is now `quirk_flags_table` of the pinned snapshot in
+`references/linux` (commit `7cd8495c0f16`, `quirks.c` 2484-2952), row for
+row; a unit test parses that file and compares every row, its flags and
+its line. The refresh added 21 exact rows that v7.3 lacks. Linux applies
+the matching row unconditionally (`quirks.c` 3033-3053). The library
+applies an exact row's pure delays (`CTL_MSG_DELAY`, `CTL_MSG_DELAY_1M`,
+`CTL_MSG_DELAY_5M`, `IFACE_DELAY`) and `GET_SAMPLE_RATE` under every quirk
+policy, since they cannot make a working device fail and the skipped read-back
+leaves the stream rate-unverified. Every other flag still applies only under
+`QuirkPolicy::SourceBacked`. The tier of each flag is decided in
+`AlsaQuirkFlag::applies_under` ([source-backed compatibility](../sdk/source-backed-quirks.md)).
+
 ### Owned ADC3 routing wake
 
 Existing ADC3 routing discovery verifies known D0 state without sending

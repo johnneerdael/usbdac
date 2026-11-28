@@ -206,7 +206,7 @@ Capture, duplex and routing have their own entry points; they are listed under
 | `require_verified_rate` | `true` | Refuse to stream unless the DAC confirms the sampling frequency. Off: an acknowledged SET whose read-back is missing or zero is admitted on every device (UAC1, UAC2 and UAC3), and the stream is never bit-perfect. On, that admission needs `Quirk::SkipClockValidation`, `ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet`, the source-backed `SkipSampleRateReadback` rule, which is UAC1-only, or the source-backed `SWAP_RATES` rule, whose read-back is never taken as proof. A multiplied clock, DSD, `Quirk::RequireVerifiedRate` and a positive different rate are refused either way. |
 | `clock_readback_policy` | `RequireVerified` | `AllowUnusableAfterSuccessfulSet` admits a missing or zero PCM read-back after a successful SET, as above; the stream stays unverified. |
 | `async_fallback_policy` | `FullSpeedUac1` | Host-paced nominal timing for full-speed UAC1 PCM without a feedback pipe; `Forbid` refuses it. See "Asynchronous endpoints without feedback". |
-| `quirk_policy` | `VerifiedOnly` | `SourceBacked` also applies the implemented, exact-identity ALSA facts of the source-backed table, and Linux's per-device Feature Unit volume range and dB corrections that change what is written (`docs/sdk/source-backed-quirks.md`); that is not hardware verification. |
+| `quirk_policy` | `VerifiedOnly` | The default applies, from an exact-identity row of the ALSA flag table, only the flags that add delays (`CTL_MSG_DELAY`, `CTL_MSG_DELAY_1M`, `CTL_MSG_DELAY_5M`, `IFACE_DELAY`) or skip the UAC 1.0 rate read-back (`GET_SAMPLE_RATE`, whose stream opens rate-unverified); `AlsaQuirkFlag::applies_under` gives each flag's tier. `SourceBacked` also applies every other implemented flag of the row, and Linux's per-device Feature Unit volume range and dB corrections that change what is written (`docs/sdk/source-backed-quirks.md`); neither is hardware verification. |
 | `adaptive_queue` | `true` | Deepen the bus queue after lost audio, within the bounds in "The bus queue". Applies only to the default queue geometry without implicit feedback. |
 | `clock_settle_delay_ms` | `None` | Wait after programming the clock. `None`: the device quirk, else 20 ms. |
 | `dsd_big_endian` | `None` | Legacy native DSD byte order on the wire. `None`: the device quirk, else little-endian. Standard UAC3 DSD stays little-endian. |
@@ -1375,7 +1375,7 @@ The preflight response is `{ "configuration_id": 1, "interfaces": [2] }`.
                 "quirks": ["skip_clock_validation", {"settle_delay_ms": 80}] } ] }
 ```
 
-`feedback_smoothing` is `direct` or `ewma`; `quirk_policy` is `verified_only` or `source_backed`. `async_fallback_policy` is `full_speed_uac1` or `forbid`; `clock_readback_policy` is `require_verified` or `allow_unusable_after_successful_set`. Unknown values are rejected. The source-backed tier imports only implemented, scoped facts and does not establish physical verification. `hand_back` is `restore_original` or `keep`. `startup_volume` is `attenuate`
+`feedback_smoothing` is `direct` or `ewma`; `quirk_policy` is `verified_only` or `source_backed`. `async_fallback_policy` is `full_speed_uac1` or `forbid`; `clock_readback_policy` is `require_verified` or `allow_unusable_after_successful_set`. Unknown values are rejected. `verified_only` (the default) still applies an exact ALSA row's delay flags and `GET_SAMPLE_RATE`; the source-backed tier adds the row's other implemented, scoped facts. Neither establishes physical verification. `hand_back` is `restore_original` or `keep`. `startup_volume` is `attenuate`
 (default; `startup_volume_max_db` is its ceiling, -40.0 when absent) or `keep`
 (which ignores the ceiling); a `startup_volume_max_db` alone means `attenuate`. Flag quirks:
 `skip_clock_validation`, `ignore_invalid_sample_rate`, `require_verified_rate`,
@@ -1487,7 +1487,8 @@ code string or `null`. `software_gain`, `latency_ms`, `effective_rate_hz` and
   rules are written and tested on the host and switched off (since 0.1.5,
   still in 0.1.11); the device profiles that are active by default are the two
   built-in quirks and the AP80 Pro-X and MOONDROP Dawn Pro native DSD layouts.
-  `QuirkPolicy::SourceBacked` adds the implemented source-backed facts on request.
+  The default policy applies an exact ALSA row's delay flags and `GET_SAMPLE_RATE` only;
+  `QuirkPolicy::SourceBacked` adds the row's other implemented facts on request.
 - Direct PCM and legacy native DSD have limited physical coverage on the
   OnePlus 15 / AP80 Pro-X, with additional PCM evidence from the DC04U and
   from Flick. New parity paths remain subject to the documented physical

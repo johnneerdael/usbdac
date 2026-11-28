@@ -157,7 +157,10 @@ pub struct DacConfig {
     pub padded_24bit: Option<bool>,
     /// Quirks added to the built-in table for this session.
     pub quirks: Vec<QuirkOverride>,
-    /// Apply supported exact-identity ALSA facts only when explicitly selected.
+    /// Which flags of an exact-identity ALSA row apply. The default
+    /// `VerifiedOnly` takes only the delays and the skipped UAC1 rate
+    /// read-back; `SourceBacked` takes every implemented flag
+    /// ([`AlsaQuirkFlag::applies_under`](crate::AlsaQuirkFlag::applies_under)).
     pub quirk_policy: crate::quirk::QuirkPolicy,
     /// Allow streaming an asynchronous endpoint that has no explicit feedback
     /// source, beyond the narrow default [`AsyncFallbackPolicy`] tier.

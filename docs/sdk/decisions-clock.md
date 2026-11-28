@@ -143,7 +143,7 @@ blocker for the entire stream.
 
 **References.** [Linux implicit feedback](references.md#ref-linux-implicit), [UAC 2.0 and USB 2.0 synchronisation types](references.md#ref-usb2), [Mornye README](references.md#ref-mornye-commits).
 
-Source-backed `GET_SAMPLE_RATE` suppresses only the UAC1 endpoint readback, matching its source scope. UAC2/3 clock-source reads remain enabled. An inferred adaptive rate is not clock verification; only actual readback evidence can establish that status.
+`GET_SAMPLE_RATE` suppresses only the UAC1 endpoint readback, matching its source scope. It applies under every quirk policy, the default included: like Linux (`clock.c` 495-498), the library does not read the rate of a device whose exact row carries the flag, and the acknowledged SET opens the playback stream rate-unverified, never bit-perfect, even with `requireVerifiedRate` on. UAC2/3 clock-source reads remain enabled. An inferred adaptive rate is not clock verification; only actual readback evidence can establish that status.
 
 ## Range and capture limits
 

@@ -7,11 +7,16 @@ use super::Quirk;
 /// The Linux commit every row and line number of [`SOURCE_QUIRKS`] is from.
 pub(crate) const SOURCE_COMMIT: &str = "7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046";
 
-/// Origin of a factual device rule, independent of local hardware evidence.
+/// Which device rules apply, independent of local hardware evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QuirkPolicy {
+    /// The default. The built-in rules, plus the flags of an exact ALSA row
+    /// that only add delays or skip a rate read-back
+    /// ([`AlsaQuirkFlag::applies_under`]).
     #[default]
     VerifiedOnly,
+    /// Also every other implemented flag of an exact ALSA row, and the other
+    /// source-backed rules. Not hardware verification.
     SourceBacked,
 }
 
@@ -60,9 +65,33 @@ pub enum AlsaQuirkFlag {
 }
 
 impl AlsaQuirkFlag {
+    /// Whether this flag of an exact row applies under `policy`. The one place
+    /// the tier of a flag is decided (LIFE-1). Linux applies a matching row
+    /// unconditionally (references/linux/sound/usb/quirks.c:3033-3053
+    /// `snd_usb_init_quirk_flags_table`). Under the default policy only the
+    /// flags that cannot make a working device fail apply: the pure delays
+    /// (`snd_usb_ctl_msg_quirk`, quirks.c:2230-2236; `endpoint_set_interface`,
+    /// endpoint.c:950-951) and the skipped UAC1 rate read-back
+    /// (`set_sample_rate_v1`, clock.c:495-498), whose stream is admitted only
+    /// rate-unverified. Every flag that changes the stream waits for
+    /// [`QuirkPolicy::SourceBacked`].
+    pub fn applies_under(self, policy: QuirkPolicy) -> bool {
+        match policy {
+            QuirkPolicy::SourceBacked => true,
+            QuirkPolicy::VerifiedOnly => matches!(
+                self,
+                Self::CTL_MSG_DELAY
+                    | Self::CTL_MSG_DELAY_1M
+                    | Self::CTL_MSG_DELAY_5M
+                    | Self::IFACE_DELAY
+                    | Self::GET_SAMPLE_RATE
+            ),
+        }
+    }
+
     pub fn applicability(self) -> &'static str {
         match self {
-            Self::GET_SAMPLE_RATE => "UAC1-only source-backed unusable-readback admission, unverified; separate host opt-out can apply to other protocols",
+            Self::GET_SAMPLE_RATE => "UAC1 only, under every policy: the endpoint rate GET_CUR is omitted and an acknowledged SET opens rate-unverified, never bit-perfect; DSD/DoP and multiplied clocks still refuse; hardware unverified",
             Self::SHARE_MEDIA_DEVICE => "Linux kernel media-controller ownership; no equivalent in this userspace driver",
             Self::ALIGN_TRANSFER => "whole-frame transfers required; partial-frame capture unsupported, fragments rejected",
             Self::TX_LENGTH => "implemented for exact Zoom standard UAC1 PCM playback interface1: four-byte LE audio-length prefix, capacity and loss exclude header",
@@ -70,10 +99,10 @@ impl AlsaQuirkFlag {
             Self::SKIP_CLOCK_SELECTOR => "preserve selector reads and current route; refuse selector writes including autoclock recovery",
             Self::IGNORE_CLOCK_SOURCE => "Denon154e:500e requires the fixed8ch packed24/48k composite descriptor replacement in quirks-table.h2447-2499; no matching replacement owner, so arbitrary broken-clock bypass is forbidden",
             Self::ITF_USB_DSD_DAC => "DSD alternate interpretation and PCM/DSD vendor mode writes are unsupported; restoration ownership required",
-            Self::CTL_MSG_DELAY => "implemented; source-backed opt-in, hardware unverified",
-            Self::CTL_MSG_DELAY_1M => "implemented; source-backed opt-in, hardware unverified",
-            Self::CTL_MSG_DELAY_5M => "implemented; source-backed opt-in, hardware unverified",
-            Self::IFACE_DELAY => "implemented; source-backed opt-in, hardware unverified",
+            Self::CTL_MSG_DELAY => "implemented; applies under every policy, hardware unverified",
+            Self::CTL_MSG_DELAY_1M => "implemented; applies under every policy, hardware unverified",
+            Self::CTL_MSG_DELAY_5M => "implemented; applies under every policy, hardware unverified",
+            Self::IFACE_DELAY => "implemented; applies under every policy, hardware unverified",
             Self::VALIDATE_RATES => "descriptor/range and readback admission only; ALSA active per-rate write probe absent",
             Self::DISABLE_AUTOSUSPEND => "Linux kernel runtime-PM policy; app cannot disable kernel autosuspend through audio-class controls",
             Self::IGNORE_CTL_ERROR => "implemented only for optional mixer discovery; mandatory attenuation, rate, SET and live readback failures remain visible",
@@ -2320,12 +2349,16 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
     },
 ];
 
-pub(crate) fn resolve(vendor: u16, product: u16, revision: u16) -> Vec<Quirk> {
+/// The behaviours of the first exact row for this identity (Linux stops at
+/// the first match, quirks.c:3037-3053) whose flags apply under `policy`.
+pub(crate) fn resolve(vendor: u16, product: u16, revision: u16, policy: QuirkPolicy) -> Vec<Quirk> {
     SOURCE_QUIRKS
         .iter()
         .find(|row| row.matches(vendor, product, revision))
         .into_iter()
-        .flat_map(|row| row.flags.iter().filter_map(|flag| flag.behavior()))
+        .flat_map(|row| row.flags.iter())
+        .filter(|flag| flag.applies_under(policy))
+        .filter_map(|flag| flag.behavior())
         .collect()
 }
 
@@ -2336,9 +2369,10 @@ mod tests {
     fn exact_rows_have_pinned_sources_and_vendor_rows_never_activate() {
         assert_eq!(SOURCE_QUIRKS.len(), 222);
         assert!(SOURCE_QUIRKS.iter().all(|row| row.source_line > 2200));
-        assert!(resolve(0x046d, 0xffff, 0x0100).is_empty());
-        assert!(resolve(0x05ac, 0x110b, 0x0100).is_empty()); // manufacturer disambiguation required
-        assert!(resolve(0x2fc6, 0xf0b5, 0x0100).contains(&Quirk::ControlMessageDelayUs(1_000)));
+        assert!(resolve(0x046d, 0xffff, 0x0100, QuirkPolicy::SourceBacked).is_empty());
+        assert!(resolve(0x05ac, 0x110b, 0x0100, QuirkPolicy::SourceBacked).is_empty()); // manufacturer disambiguation required
+        assert!(resolve(0x2fc6, 0xf0b5, 0x0100, QuirkPolicy::SourceBacked)
+            .contains(&Quirk::ControlMessageDelayUs(1_000)));
     }
     #[test]
     fn behavior_flags_are_explicit_and_unimplemented_flags_cannot_silently_apply() {
@@ -2392,12 +2426,14 @@ mod tests {
             (0x36f9, 0xc009), // XIBERIA
         ] {
             assert!(
-                resolve(vendor, product, 0x0100).contains(&Quirk::ForceInterfaceReset),
+                resolve(vendor, product, 0x0100, QuirkPolicy::SourceBacked)
+                    .contains(&Quirk::ForceInterfaceReset),
                 "{vendor:04x}:{product:04x}"
             );
         }
         // The neighbouring TEAC row without the flag.
-        assert!(!resolve(0x0644, 0x804a, 0x0100).contains(&Quirk::ForceInterfaceReset));
+        assert!(!resolve(0x0644, 0x804a, 0x0100, QuirkPolicy::SourceBacked)
+            .contains(&Quirk::ForceInterfaceReset));
     }
 
     // Pinned mainline quirks.c:2863-2864, usbaudio.h:261-264.
@@ -2407,8 +2443,11 @@ mod tests {
             AlsaQuirkFlag::SWAP_RATES.behavior(),
             Some(Quirk::SwapBaseRate)
         );
-        assert_eq!(resolve(0x3703, 0x2000, 0x0100), vec![Quirk::SwapBaseRate]);
-        assert!(resolve(0x3703, 0x2001, 0x0100).is_empty());
+        assert_eq!(
+            resolve(0x3703, 0x2000, 0x0100, QuirkPolicy::SourceBacked),
+            vec![Quirk::SwapBaseRate]
+        );
+        assert!(resolve(0x3703, 0x2001, 0x0100, QuirkPolicy::SourceBacked).is_empty());
         let row = SOURCE_QUIRKS
             .iter()
             .find(|row| row.vendor_id == 0x3703)
@@ -2623,7 +2662,161 @@ mod tests {
             (0x3302, 0x39c3),
             (0x35d8, 0x011d),
         ] {
-            assert_eq!(resolve(vendor, product, 0x0100), vec![Quirk::RawDsd32Be]);
+            assert_eq!(
+                resolve(vendor, product, 0x0100, QuirkPolicy::SourceBacked),
+                vec![Quirk::RawDsd32Be]
+            );
+        }
+    }
+
+    /// The tier of every flag, spelled out (LIFE-1). The match is exhaustive
+    /// inside the crate, so a new flag cannot be added without a tier here.
+    fn expected_tier(flag: AlsaQuirkFlag) -> QuirkPolicy {
+        use AlsaQuirkFlag::*;
+        match flag {
+            // Pure delays (quirks.c:2230-2236, endpoint.c:950-951) and the
+            // skipped UAC1 rate read-back (clock.c:497-498).
+            CTL_MSG_DELAY | CTL_MSG_DELAY_1M | CTL_MSG_DELAY_5M | IFACE_DELAY | GET_SAMPLE_RATE => {
+                QuirkPolicy::VerifiedOnly
+            }
+            SHARE_MEDIA_DEVICE
+            | ALIGN_TRANSFER
+            | TX_LENGTH
+            | PLAYBACK_FIRST
+            | SKIP_CLOCK_SELECTOR
+            | IGNORE_CLOCK_SOURCE
+            | ITF_USB_DSD_DAC
+            | VALIDATE_RATES
+            | DISABLE_AUTOSUSPEND
+            | IGNORE_CTL_ERROR
+            | DSD_RAW
+            | SET_IFACE_FIRST
+            | GENERIC_IMPLICIT_FB
+            | SKIP_IMPLICIT_FB
+            | IFACE_SKIP_CLOSE
+            | FORCE_IFACE_RESET
+            | FIXED_RATE
+            | MIC_RES_16
+            | MIC_RES_384
+            | MIXER_PLAYBACK_MIN_MUTE
+            | MIXER_CAPTURE_MIN_MUTE
+            | SKIP_IFACE_SETUP
+            | MIXER_PLAYBACK_LINEAR_VOL
+            | MIXER_CAPTURE_LINEAR_VOL
+            | IFB_SILENCE_ON_EMPTY
+            | MIXER_GET_CUR_OK
+            | PLAYBACK_URB_FIXUP
+            | ALWAYS_SET_RATE
+            | SWAP_RATES => QuirkPolicy::SourceBacked,
+        }
+    }
+
+    #[test]
+    fn each_flag_has_one_tier_and_only_delays_and_the_skipped_readback_apply_by_default() {
+        use AlsaQuirkFlag::*;
+        // usbaudio.h:268-301, QUIRK_TYPE_GET_SAMPLE_RATE = 0 .. SWAP_RATES = 33.
+        let all = [
+            GET_SAMPLE_RATE,
+            SHARE_MEDIA_DEVICE,
+            ALIGN_TRANSFER,
+            TX_LENGTH,
+            PLAYBACK_FIRST,
+            SKIP_CLOCK_SELECTOR,
+            IGNORE_CLOCK_SOURCE,
+            ITF_USB_DSD_DAC,
+            CTL_MSG_DELAY,
+            CTL_MSG_DELAY_1M,
+            CTL_MSG_DELAY_5M,
+            IFACE_DELAY,
+            VALIDATE_RATES,
+            DISABLE_AUTOSUSPEND,
+            IGNORE_CTL_ERROR,
+            DSD_RAW,
+            SET_IFACE_FIRST,
+            GENERIC_IMPLICIT_FB,
+            SKIP_IMPLICIT_FB,
+            IFACE_SKIP_CLOSE,
+            FORCE_IFACE_RESET,
+            FIXED_RATE,
+            MIC_RES_16,
+            MIC_RES_384,
+            MIXER_PLAYBACK_MIN_MUTE,
+            MIXER_CAPTURE_MIN_MUTE,
+            SKIP_IFACE_SETUP,
+            MIXER_PLAYBACK_LINEAR_VOL,
+            MIXER_CAPTURE_LINEAR_VOL,
+            IFB_SILENCE_ON_EMPTY,
+            MIXER_GET_CUR_OK,
+            PLAYBACK_URB_FIXUP,
+            ALWAYS_SET_RATE,
+            SWAP_RATES,
+        ];
+        assert_eq!(all.len(), 34);
+        for flag in all {
+            let by_default = expected_tier(flag) == QuirkPolicy::VerifiedOnly;
+            assert_eq!(
+                flag.applies_under(QuirkPolicy::VerifiedOnly),
+                by_default,
+                "{flag:?}"
+            );
+            assert!(flag.applies_under(QuirkPolicy::SourceBacked), "{flag:?}");
+        }
+        let default_flags: Vec<_> = all
+            .into_iter()
+            .filter(|flag| flag.applies_under(QuirkPolicy::VerifiedOnly))
+            .collect();
+        assert_eq!(
+            default_flags,
+            [
+                GET_SAMPLE_RATE,
+                CTL_MSG_DELAY,
+                CTL_MSG_DELAY_1M,
+                CTL_MSG_DELAY_5M,
+                IFACE_DELAY
+            ]
+        );
+    }
+
+    // LIFE-1: under the default policy an exact row yields only its delays and
+    // the skipped read-back; every other flag waits for SourceBacked.
+    #[test]
+    fn the_default_policy_applies_only_the_default_tier_of_a_row() {
+        use QuirkPolicy::{SourceBacked, VerifiedOnly};
+        let rev = 0x0100;
+        // MOONDROP Moonriver2 Ti, quirks.c:2839-2840: CTL_MSG_DELAY.
+        assert_eq!(
+            resolve(0x2fc6, 0xf06b, rev, VerifiedOnly),
+            vec![Quirk::ControlMessageDelayUs(20_000)]
+        );
+        // AudioQuest DragonFly, quirks.c:2799-2800: GET_SAMPLE_RATE.
+        assert_eq!(
+            resolve(0x21b4, 0x0081, rev, VerifiedOnly),
+            vec![Quirk::SkipSampleRateReadback]
+        );
+        // TEAC UD-701, quirks.c:2611-2613: the delays by default, the
+        // interface reset only under SourceBacked.
+        assert_eq!(
+            resolve(0x0644, 0x806b, rev, VerifiedOnly),
+            vec![
+                Quirk::ControlMessageDelayUs(20_000),
+                Quirk::InterfaceDelayMs(50)
+            ]
+        );
+        assert!(resolve(0x0644, 0x806b, rev, SourceBacked).contains(&Quirk::ForceInterfaceReset));
+        // Samsung AKG headset, quirks.c:2572-2573: 5 ms, but no selector rule.
+        assert_eq!(
+            resolve(0x04e8, 0xa051, rev, VerifiedOnly),
+            vec![Quirk::ControlMessageDelayUs(5_000)]
+        );
+        // Behaviour-changing flags stay off by default.
+        for (vendor, product, quirk) in [
+            (0x054c, 0x0b8c, Quirk::SetInterfaceFirst), // Sony NW-A45, SET_IFACE_FIRST
+            (0x262a, 0x0001, Quirk::RawDsd32Be),        // Fosi DS2, DSD_RAW
+            (0x3703, 0x2000, Quirk::SwapBaseRate),      // NUX NAI-24, SWAP_RATES
+            (0x0644, 0x805f, Quirk::ForceInterfaceReset), // TEAC Model 12
+        ] {
+            assert!(resolve(vendor, product, rev, VerifiedOnly).is_empty());
+            assert_eq!(resolve(vendor, product, rev, SourceBacked), vec![quirk]);
         }
     }
 
