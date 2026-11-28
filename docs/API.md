@@ -588,10 +588,11 @@ the endpoint. It uses the newest valid report in each batch. Empty or rejected
 and malformed reports do not extend the feedback deadline. A stale explicit
 source clears live lock and emits `FeedbackStale`. Playback can hold the last
 valid rate until a timely report restores lock or the stream fails with
-`Error::Transfer`. A well-formed report inside Linux's 7/8 to 3/2 window that
-cannot be applied (it exceeds packet capacity or the unverified-clock window)
-extends only the deadline: the stream stays stale and unlocked at the held
-rate instead of failing.
+`Error::Transfer`. A well-formed report that passes the rate window but
+cannot be applied (it exceeds packet capacity, or its format awaits
+confirmation) extends only the deadline: the stream stays stale and unlocked
+at the held rate instead of failing. A report outside the window, including
+the narrower unverified-clock window, never extends it.
 [Timing thresholds](https://johnneerdael.github.io/usbdac/decisions-clock.html#feedback)
 
 For four-byte high-speed reports, the driver first tests the USB microframe

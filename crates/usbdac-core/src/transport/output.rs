@@ -909,6 +909,7 @@ pub(super) fn run_usb_output_loop(
                         candidate.usb_speed,
                         endpoint,
                         playback_format.sample_rate,
+                        settings().config.quirk_policy,
                     )
                 })
                 .unwrap_or_default();

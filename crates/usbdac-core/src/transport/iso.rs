@@ -770,13 +770,17 @@ impl FeedbackCompatibility {
         _speed: Speed,
         _endpoint: FeedbackEndpoint,
         _sample_rate: u32,
+        policy: crate::quirk::QuirkPolicy,
     ) -> Self {
         // Shared-parity release keeps universal feedback/timebase handling.
         // Tenor correction and Playback Designs startup skipping are deferred.
         Self {
             // "the feedback can get stuck at nominal+1 sample per frame,
             // causing pops every 1-2 sec until stream restart" (quirks.c:2210).
-            snap_to_nominal: (vendor, product) == MAYFLOWER_ARC_AMP,
+            // Source-backed and hardware-unverified, so opt-in like the other
+            // source rules (docs/sdk/source-backed-quirks.md).
+            snap_to_nominal: policy == crate::quirk::QuirkPolicy::SourceBacked
+                && (vendor, product) == MAYFLOWER_ARC_AMP,
             ..Self::default()
         }
     }
@@ -1378,18 +1382,24 @@ impl ShiftContext {
     }
 }
 
-/// ISO-2: whether a report rejected by our window is still a real rate
+/// ISO-2: whether a report rejected as out of range is still a real rate
 /// report. ALSA (references/linux/sound/usb/endpoint.c:1894-1908, 1930-1943)
-/// shifts the value by a power of two into -25%..+50% of nominal and accepts
-/// it when it lies within freqn - freqn/8 .. 1.5 freqn; a rejected report
-/// leaves the previous rate in force and never stops the stream. Here the
-/// report counts as alive only when that shift is one of ours and the
-/// shifted value is inside ALSA's window, so undecodable garbage still lets
-/// the terminal deadline expire.
-fn rejected_report_is_alive(raw_frames: f64, nominal: f64, shifts: ShiftContext) -> bool {
-    alsa_feedback_shift(raw_frames, nominal).is_some_and(|shift| {
-        let shifted = raw_frames * 2f64.powi(shift);
-        shifts.accepted(shift) && shifted >= nominal * 0.875 && shifted <= nominal * 1.5
+/// shifts the value by a power of two into -25%..+50% of nominal and keeps
+/// the previous rate for a rejected report, never stopping the stream. Here
+/// the report counts as alive only when that shift is one of ours and the
+/// shifted value passes this stream's own plausibility window, so it failed
+/// only on capacity or on a shift not yet locked. A value outside the window
+/// (garbage, or with an unverified clock a DAC running in the adjacent rate
+/// family, iso_packet_scheduler::feedback_rate_is_plausible) still lets the
+/// terminal deadline expire.
+fn rejected_report_is_alive(
+    raw_frames: f64,
+    scheduler: &IsoPacketScheduler,
+    shifts: ShiftContext,
+) -> bool {
+    alsa_feedback_shift(raw_frames, scheduler.nominal_frames_per_packet()).is_some_and(|shift| {
+        shifts.accepted(shift)
+            && scheduler.feedback_rate_is_plausible(raw_frames * 2f64.powi(shift))
     })
 }
 
@@ -1746,11 +1756,8 @@ fn inspect_feedback_packets_with_compatibility(
                         Outcome::Valid
                     } else {
                         let raw_frames = frames / 2f64.powi(locked_shift.unwrap_or(0));
-                        counters.alive_report |= rejected_report_is_alive(
-                            raw_frames,
-                            scheduler.nominal_frames_per_packet(),
-                            shifts,
-                        );
+                        counters.alive_report |=
+                            rejected_report_is_alive(raw_frames, scheduler, shifts);
                         if shift_eligible {
                             // endpoint.c:1918-1923: out of range, maybe the
                             // shift is wrong; detect again on the next report.
@@ -1775,6 +1782,12 @@ fn inspect_feedback_packets_with_compatibility(
                         counters.record_valid_bytes(bytes);
                         Outcome::Valid
                     } else {
+                        // Within 1/128, so not snapped, yet over capacity:
+                        // the same as the generic capacity arm below.
+                        if shift_eligible {
+                            counters.feedback_shift = None;
+                        }
+                        counters.alive_report = true;
                         Outcome::PacketCapacityExceeded
                     }
                 }
@@ -3085,7 +3098,14 @@ mod explicit_feedback_tests {
     #[test]
     fn mayflower_arc_amp_snaps_implausible_feedback_to_nominal() {
         let mayflower = || {
-            FeedbackCompatibility::for_device(0x0493, 0x4170, Speed::High, feedback_pipe(), 48_000)
+            FeedbackCompatibility::for_device(
+                0x0493,
+                0x4170,
+                Speed::High,
+                feedback_pipe(),
+                48_000,
+                crate::quirk::QuirkPolicy::SourceBacked,
+            )
         };
         // HS 48 kHz: 6 frames per microframe; nominal+1 per 1 ms frame is
         // 6.125, inside the 7/8..3/2 window but beyond 1/128.
@@ -3104,6 +3124,41 @@ mod explicit_feedback_tests {
             assert!((frames - expected.0).abs() < 1e-4, "{frames}");
             assert!((rate - expected.1).abs() < 1.0, "{rate}");
         }
+        // Within 1/128 but over capacity: not snapped and not adopted, but
+        // the pipe is alive (ISO-2), as in the generic capacity arm.
+        let mut compatibility = mayflower();
+        let mut counters = FeedbackCounters {
+            feedback_shift: Some(0),
+            ..Default::default()
+        };
+        assert!(select_feedback_report_with_compatibility(
+            &q16(6.01),
+            [(0, 4, 4)],
+            &scheduler(125),
+            125,
+            Speed::High,
+            6,
+            false,
+            &mut counters,
+            &mut compatibility,
+        )
+        .is_none());
+        assert!(counters.alive_report);
+        assert_eq!(counters.feedback_shift, None);
+        // Source-backed and hardware-unverified: the default VerifiedOnly
+        // policy keeps the shared rules on the Mayflower too.
+        let mut verified_only = FeedbackCompatibility::for_device(
+            0x0493,
+            0x4170,
+            Speed::High,
+            feedback_pipe(),
+            48_000,
+            crate::quirk::QuirkPolicy::VerifiedOnly,
+        );
+        assert_eq!(
+            compatible_report(&q16(6.125), 125, 7, false, &mut verified_only),
+            Some((6.125, 49_000.0))
+        );
         // Exact identity only: a sibling product keeps the shared rules.
         for (vendor, product) in [(0x0493, 0x4171), (0x0494, 0x4170)] {
             let mut other = FeedbackCompatibility::for_device(
@@ -3112,6 +3167,7 @@ mod explicit_feedback_tests {
                 Speed::High,
                 feedback_pipe(),
                 48_000,
+                crate::quirk::QuirkPolicy::SourceBacked,
             );
             assert_eq!(
                 compatible_report(&q16(6.125), 125, 7, false, &mut other),
@@ -3129,6 +3185,7 @@ mod explicit_feedback_tests {
                 Speed::High,
                 feedback_pipe(),
                 48_000,
+                crate::quirk::QuirkPolicy::SourceBacked,
             );
             assert!(compatibility.tenor_nominal_q16.is_none());
             assert_eq!(compatibility.startup_packets_remaining, 0);
@@ -3380,8 +3437,14 @@ mod explicit_feedback_tests {
                 },
             ),
         ] {
-            let mut compatibility =
-                FeedbackCompatibility::for_device(vendor, 1, Speed::High, pipe, 48_000);
+            let mut compatibility = FeedbackCompatibility::for_device(
+                vendor,
+                1,
+                Speed::High,
+                pipe,
+                48_000,
+                crate::quirk::QuirkPolicy::SourceBacked,
+            );
             assert_eq!(
                 compatible_report(&q16(6.0), 125, 7, false, &mut compatibility),
                 Some((6.0, 48_000.0))
@@ -4310,10 +4373,15 @@ mod explicit_feedback_tests {
     fn only_decodable_reports_in_alsas_window_count_as_alive() {
         let unverified = IsoPacketScheduler::new(48_000, 4, 1_000).with_verified_clock(false);
         for (report, alive) in [
-            // Inside ALSA's 7/8..3/2 but outside the unverified 0.97..1.03.
-            (q16(48.0 * 1.05), true),
+            // Inside ALSA's 7/8..3/2 but outside the unverified 0.97..1.03:
+            // the window that refuses a DAC running in another rate family
+            // (iso_packet_scheduler unverified_clock_rejects_adjacent_rate_family)
+            // must still let the deadline expire.
+            (q16(48.0 * 1.05), false),
             // Padded Q10.14 (shift +2, an accepted encoding), 5 % fast.
-            (q16(12.0 * 1.05), true),
+            (q16(12.0 * 1.05), false),
+            // Padded Q10.14 that passes the window: adopted, not merely alive.
+            (q16(12.0 * 1.01), false),
             // ALSA's search lands at 0.75..0.875 of nominal: ALSA rejects it too.
             (q16(48.0 * 0.8), false),
             // Shift -1 names no feedback encoding at full speed.
@@ -4331,6 +4399,27 @@ mod explicit_feedback_tests {
                 &mut counters,
             );
             assert_eq!(counters.alive_report, alive, "{report:02x?}");
+        }
+    }
+
+    /// ISO-2 review fix: with an unverified clock, a DAC that acknowledged SET
+    /// but runs in the adjacent rate family (44.1 kHz for 48 kHz, 0.919x) is
+    /// inside ALSA's 7/8..3/2 window yet must not keep the stream alive.
+    #[test]
+    fn unverified_clock_adjacent_rate_family_still_fails_at_the_deadline() {
+        for report in [q16(44.1), q16(48.0 * 48.0 / 44.1)] {
+            let start = Instant::now();
+            let mut scheduler =
+                IsoPacketScheduler::new(48_000, 4, 1_000).with_verified_clock(false);
+            let mut counters = FeedbackCounters::default();
+            let states =
+                run_feedback_completions(&report, 4, 1..=130, &mut scheduler, &mut counters, start);
+            let first_terminal = states
+                .iter()
+                .find(|(_, (_, _, terminal))| *terminal)
+                .map(|(ms, _)| *ms);
+            assert_eq!(first_terminal, Some(1_000), "{report:02x?}");
+            assert!(counters.last_alive_at.is_none());
         }
     }
 
