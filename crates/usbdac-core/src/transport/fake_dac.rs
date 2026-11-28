@@ -25,6 +25,8 @@ pub(crate) struct FakeDac {
     /// Accepts volume writes (and logs them) without taking them: the level
     /// reads back as it was, as a DAC that ignores SET_CUR does.
     pub ignore_volume_writes: bool,
+    /// Fails every SET_CUR (volume and mute) of unit `UNIT`, as a STALL would.
+    pub fail_writes: bool,
     /// Holds the next volume SET_CUR: reports on the sender that it has
     /// arrived, then waits for the receiver before it takes effect.
     pub hold_next_volume_write: Option<(Sender<()>, Receiver<()>)>,
@@ -47,6 +49,8 @@ pub(crate) struct FakeUnit {
     /// Every volume SET_CUR, in order, as (channel, raw).
     pub volume_writes: Vec<(u16, i16)>,
     pub ignore_volume_writes: bool,
+    /// Fails every SET_CUR (volume and mute), as a STALL would.
+    pub fail_writes: bool,
 }
 
 impl FakeUnit {
@@ -57,6 +61,7 @@ impl FakeUnit {
             range: default_range(),
             volume_writes: Vec::new(),
             ignore_volume_writes: false,
+            fail_writes: false,
         }
     }
 }
@@ -172,6 +177,9 @@ fn answer(
     if request == UAC1_REQUEST_GET_CUR && !reading {
         return Err(std::io::Error::other("GET_CUR sent as OUT"));
     }
+    if !reading && dac.lock().unwrap().fail_writes {
+        return Err(std::io::Error::other("SET_CUR stalled"));
+    }
     match (selector, reading) {
         (VOLUME_SELECTOR, true) => {
             let mut dac = dac.lock().unwrap();
@@ -236,6 +244,9 @@ fn answer_unit(
 ) -> std::io::Result<usize> {
     let mut dac = dac.lock().unwrap();
     let state = dac.units.get_mut(&unit).expect("checked above");
+    if !reading && state.fail_writes {
+        return Err(std::io::Error::other("SET_CUR stalled"));
+    }
     match (request, selector, reading) {
         (
             UAC2_REQUEST_GET_RANGE | UAC1_REQUEST_GET_MIN..=UAC1_REQUEST_GET_RES,

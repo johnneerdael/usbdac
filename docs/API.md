@@ -897,7 +897,16 @@ first unit the topology walk meets is the primary: its range is `range()` and
 its level is what `get()` reports. Writes drive every unit of the route: a unit
 with the primary's ranges takes the same raw value; a unit with other ranges
 takes the primary's level in dB, rounded down to its own step and clamped to its
-own range, so it is never louder than the level reported. `set_mute` needs a
+own range. The control never sets the primary below the highest minimum of the
+route's units (`range().min_db` is that level), so no unit is ever clamped up
+above the primary: the reported level is an upper bound on every branch. After
+the start-up step every unit is brought to the quietest unit's level (with
+`StartupVolume::Keep` too); a unit is only lowered for that, except that the
+primary may be raised up to the route's highest minimum when it sits below it,
+and only with `Attenuate` and not above the ceiling. A route whose units cannot
+be brought to one such level is not offered. A write, mute or unmute that fails
+part-way on one unit puts the units already changed back (best effort) and
+publishes the level the DAC then reads. `set_mute` needs a
 writable master mute on every unit, and `muted` reads true only when every unit
 is muted. A one-unit route behaves exactly as before.
 

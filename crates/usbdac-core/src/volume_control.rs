@@ -1309,7 +1309,10 @@ impl VolumeCurve {
     /// The level a unit of a multi-unit route takes when the route's primary
     /// unit is at `db`: the highest step of its own lattice at or below `db`,
     /// clamped to its range (its minimum below it). Rounding down keeps such a
-    /// unit from ever being louder than the level the control reports.
+    /// unit from ever being louder than the level the control reports, given
+    /// that the route never sets the primary below the highest minimum of its
+    /// units (`HardwareVolumeRoute::primary_floor_raw`), so the minimum clamp
+    /// never lifts a unit above `db`.
     pub(crate) fn follow_db(self, db: f64, ranges: &[RawRange]) -> i16 {
         let min = volume_bounds(ranges).0;
         if db == f64::NEG_INFINITY {

@@ -7,7 +7,7 @@ use crate::volume_control::{
     VolumeCurve,
 };
 
-fn playback_volume_curve() -> VolumeCurve {
+pub(super) fn playback_volume_curve() -> VolumeCurve {
     if settings().has(crate::Quirk::MixerPlaybackLinearVolume) {
         VolumeCurve::LinearAmplitude
     } else {
@@ -798,6 +798,44 @@ impl HardwareVolumeRoute {
         self.units.iter().all(|unit| unit.mute_channel.is_some())
     }
 
+    /// The highest minimum of the route's units, in dB. Below it some unit
+    /// cannot follow the primary, and its branch would be louder than the
+    /// reported level, so the primary is never set below it.
+    pub(super) fn floor_db(&self, curve: VolumeCurve) -> f64 {
+        self.units
+            .iter()
+            .map(|unit| curve.range_db(volume_bounds(&unit.ranges).0, &unit.ranges))
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// The lowest step of the primary's lattice at or above `db` (its maximum
+    /// if there is none): a primary level no unit that follows it exceeds.
+    pub(super) fn primary_at_least(&self, db: f64, curve: VolumeCurve) -> i16 {
+        let ranges = &self.primary().ranges;
+        let min = volume_bounds(ranges).0;
+        if db == f64::NEG_INFINITY {
+            return min;
+        }
+        let below = curve.floor_db(db, ranges).unwrap_or(min);
+        if curve.db(below, ranges) >= db {
+            below
+        } else {
+            crate::volume_control::adjacent_raw(below, 1, ranges)
+        }
+    }
+
+    /// The quietest raw level the control sets on the primary: its own minimum
+    /// on a one-unit route, else the step at or above [`Self::floor_db`]
+    /// (review fix 2 of the 2026-11-28 grounding review: the reported level is
+    /// an upper bound on every branch).
+    pub(super) fn primary_floor_raw(&self, curve: VolumeCurve) -> i16 {
+        let own = volume_bounds(&self.primary().ranges).0;
+        if self.units.len() == 1 {
+            return own;
+        }
+        self.primary_at_least(self.floor_db(curve), curve).max(own)
+    }
+
     /// The raw level of every unit, in unit order, when the primary is set to
     /// `primary_raw`. A unit with the primary's ranges takes the same value, so
     /// units that match move in step. A unit with other ranges takes the
@@ -880,6 +918,28 @@ pub(super) fn apply_android_usb_hardware_volume(
         .map(|unit| read_channel_volumes(device, unit))
         .collect::<Result<Vec<_>, _>>()?;
     let mut written: Vec<(&HardwareVolumeControl, u16, i16)> = Vec::new();
+    // Review fix 3: whatever stops the sequence part-way (a failed SET, a route
+    // change, a read-back that disagrees) puts back every channel already
+    // written, best effort, and publishes what the DAC then reads, so no branch
+    // is left at a level the reported state does not show.
+    let undo = |written: &[(&HardwareVolumeControl, u16, i16)], error: String| {
+        for &(unit, channel, raw) in written {
+            let _ = write_feature_unit_i16_control(
+                device,
+                unit.interface_number,
+                unit.feature_unit_id,
+                channel,
+                UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+                raw,
+            );
+        }
+        if !written.is_empty() {
+            if let Ok((snapshot, _)) = refresh_route_snapshot(device, route) {
+                let _ = publish_hardware_volume_snapshot(generation, volume_state_of(&snapshot));
+            }
+        }
+        Err(error)
+    };
     for ((unit, &target), before) in route.units().iter().zip(targets).zip(&previous) {
         for (&channel, &raw) in unit.volume_channels.iter().zip(before) {
             let unchanged = SESSION_STATE
@@ -887,7 +947,10 @@ pub(super) fn apply_android_usb_hardware_volume(
                 .as_ref()
                 .is_some_and(|current| current.hardware_volume_generation == generation);
             if !unchanged {
-                return Err("USB volume route changed before write".to_string());
+                return undo(
+                    &written,
+                    "USB volume route changed before write".to_string(),
+                );
             }
             // Recorded before the write: a write that fails may still have
             // reached the DAC.
@@ -900,36 +963,34 @@ pub(super) fn apply_android_usb_hardware_volume(
                 UAC2_FEATURE_UNIT_VOLUME_CONTROL,
                 target,
             ) {
-                for &(unit, channel, raw) in &written {
-                    let _ = write_feature_unit_i16_control(
-                        device,
-                        unit.interface_number,
-                        unit.feature_unit_id,
-                        channel,
-                        UAC2_FEATURE_UNIT_VOLUME_CONTROL,
-                        raw,
-                    );
-                }
-                return Err(error);
+                return undo(&written, error);
             }
         }
     }
 
-    let (snapshot, raws) = refresh_route_snapshot(device, route)?;
+    let (snapshot, raws) = match refresh_route_snapshot(device, route) {
+        Ok(read) => read,
+        Err(error) if route.units().len() > 1 => return undo(&written, error),
+        Err(error) => return Err(error),
+    };
     for ((unit, &target), raw) in route.units().iter().zip(targets).zip(raws) {
         if raw != target {
             dev_eprintln!(
                 "[VolFlow] post-SET_CUR volume mismatch on unit {}: expected raw {target} got {raw}",
                 unit.feature_unit_id
             );
-            return Err(if route.units().len() == 1 {
-                format!("volume verification failed: wrote raw {target}, the DAC reads {raw}")
-            } else {
+            if route.units().len() == 1 {
+                return Err(format!(
+                    "volume verification failed: wrote raw {target}, the DAC reads {raw}"
+                ));
+            }
+            return undo(
+                &written,
                 format!(
                     "volume verification failed on feature unit {}: wrote raw {target}, the DAC reads {raw}",
                     unit.feature_unit_id
-                )
-            });
+                ),
+            );
         }
     }
     Ok(snapshot)
@@ -959,9 +1020,11 @@ pub(crate) fn has_hardware_volume() -> bool {
 
 pub(crate) fn hardware_volume_range() -> Option<PublicVolumeRange> {
     let guard = SESSION_STATE.lock();
-    let control = guard.as_ref()?.hardware_volume_control.as_ref()?.primary();
+    let route = guard.as_ref()?.hardware_volume_control.as_ref()?;
+    let control = route.primary();
+    let min_raw = route.primary_floor_raw(playback_volume_curve());
     Some(PublicVolumeRange {
-        min_db: playback_volume_curve().range_db(control.min_volume_raw, &control.ranges),
+        min_db: playback_volume_curve().range_db(min_raw, &control.ranges),
         max_db: playback_volume_curve().range_db(control.max_volume_raw, &control.ranges),
         res_db: if playback_volume_curve() == VolumeCurve::LinearAmplitude {
             0.0
@@ -994,6 +1057,8 @@ fn write_volume_raw_locked(
     route: &HardwareVolumeRoute,
     target_raw: i16,
 ) -> Result<VolumeState, String> {
+    // Never below what every unit can follow (review fix 2).
+    let target_raw = target_raw.max(route.primary_floor_raw(playback_volume_curve()));
     let targets = route.targets(target_raw, playback_volume_curve());
     let snapshot = apply_android_usb_hardware_volume(
         &state.device,
@@ -1052,6 +1117,7 @@ pub(crate) fn step_volume(direction: i8, steps: u8) -> Result<VolumeState, Strin
     } else {
         step_target_raw(snapshot.raw, snapshot.volume, direction, steps, ranges)
     };
+    let target_raw = target_raw.max(route.primary_floor_raw(playback_volume_curve()));
     if target_raw == snapshot.raw {
         let volume = volume_state_of(&snapshot);
         publish_hardware_volume_snapshot(state.hardware_volume_generation, volume)?;
@@ -1067,23 +1133,68 @@ pub(crate) fn write_mute(muted: bool) -> Result<VolumeState, String> {
     if !route.has_mute() {
         return Err("the DAC has no writable mute".to_string());
     }
-    for unit in route.units() {
+    // Review fix 3: on a route of several units, the mute each one had, so
+    // that a sequence stopped part-way can put the earlier ones back.
+    let multi = route.units().len() > 1;
+    let previous = if multi {
+        route
+            .units()
+            .iter()
+            .map(|unit| {
+                read_feature_unit_bool_control(
+                    &state.device,
+                    unit.interface_number,
+                    unit.feature_unit_id,
+                    unit.mute_channel.unwrap_or(0),
+                    unit.protocol,
+                    UAC2_FEATURE_UNIT_MUTE_CONTROL,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
+    let undo = |count: usize, error: String| {
+        for (unit, &was) in route.units().iter().zip(&previous).take(count) {
+            let _ = write_feature_unit_bool_control(
+                &state.device,
+                unit.interface_number,
+                unit.feature_unit_id,
+                unit.mute_channel.unwrap_or(0),
+                UAC2_FEATURE_UNIT_MUTE_CONTROL,
+                was,
+            );
+        }
+        if count > 0 {
+            if let Ok((snapshot, _)) = refresh_route_snapshot(&state.device, &route) {
+                let _ = publish_hardware_volume_snapshot(
+                    state.hardware_volume_generation,
+                    volume_state_of(&snapshot),
+                );
+            }
+        }
+        Err(error)
+    };
+    for (index, unit) in route.units().iter().enumerate() {
         let mute_channel = unit
             .mute_channel
             .ok_or_else(|| "the DAC has no writable mute".to_string())?;
         if !SESSION_STATE.lock().as_ref().is_some_and(|current| {
             current.hardware_volume_generation == state.hardware_volume_generation
         }) {
-            return Err("USB mute route changed before write".to_string());
+            return undo(index, "USB mute route changed before write".to_string());
         }
-        write_feature_unit_bool_control(
+        if let Err(error) = write_feature_unit_bool_control(
             &state.device,
             unit.interface_number,
             unit.feature_unit_id,
             mute_channel,
             UAC2_FEATURE_UNIT_MUTE_CONTROL,
             muted,
-        )?;
+        ) {
+            // The failed one too: the SET may have reached the DAC.
+            return undo(if multi { index + 1 } else { 0 }, error);
+        }
     }
     let (snapshot, _) = refresh_route_snapshot(&state.device, &route)?;
     // Publish the observed state even when mute readback fails or disagrees.
@@ -1091,6 +1202,12 @@ pub(crate) fn write_mute(muted: bool) -> Result<VolumeState, String> {
     let volume = volume_state_of(&snapshot);
     publish_hardware_volume_snapshot(state.hardware_volume_generation, volume)?;
     if snapshot.muted != Some(muted) {
+        if multi {
+            return undo(
+                route.units().len(),
+                "USB mute write did not match readback".to_string(),
+            );
+        }
         return Err("USB mute write did not match readback".to_string());
     }
     Ok(volume)
@@ -1531,12 +1648,133 @@ pub(super) fn run_startup_volume(
             }
         });
     }
-    let (report, lowered) = combined.ok_or_else(|| "the route has no units".to_string())?;
+    let (mut report, mut lowered) = combined.ok_or_else(|| "the route has no units".to_string())?;
+    if multi {
+        lowered |= align_route_units(device, route, &mut report)?;
+    }
     Ok(StartupVolumeStatus {
         route: route.clone(),
         report,
         lowered,
     })
+}
+
+/// Review fix 1: after each unit's own start-up step, brings every unit of a
+/// multi-unit route to one level, the quietest unit's (but not below the route's
+/// highest minimum, [`HardwareVolumeRoute::floor_db`]), so the reported level,
+/// the primary's, is an upper bound on every branch. Runs under
+/// `StartupVolume::Keep` too: a louder unit is lowered, never left above the
+/// reported level. Other units are only ever lowered. The primary is raised only
+/// when it sits below another unit's minimum, and then only under `Attenuate`
+/// and not above the ceiling; when that is not possible the route cannot be
+/// both safe and honest and is refused. Every write is read back. Updates the
+/// report's `applied_db` and `attenuated` for the primary; returns whether it
+/// wrote. Caller holds HARDWARE_VOLUME_MUTEX.
+fn align_route_units(
+    device: &UsbDevice,
+    route: &HardwareVolumeRoute,
+    report: &mut StartupVolumeReport,
+) -> Result<bool, String> {
+    let curve = playback_volume_curve();
+    let current = route
+        .units()
+        .iter()
+        .map(|unit| read_channel_volumes(device, unit))
+        .collect::<Result<Vec<_>, _>>()?;
+    let quietest = route
+        .units()
+        .iter()
+        .zip(&current)
+        .flat_map(|(unit, raws)| raws.iter().map(|&raw| curve.db(raw, &unit.ranges)))
+        .fold(f64::INFINITY, f64::min);
+    let level = quietest.max(route.floor_db(curve));
+    let primary_target = route.primary_at_least(level, curve);
+    let follow = route.targets(primary_target, curve);
+    let ceiling = match settings().config.startup_volume {
+        StartupVolume::Attenuate { max_db } => Some(max_db),
+        StartupVolume::Keep => None,
+    };
+    // The invariant itself: a unit whose range lies wholly above the primary's
+    // (it cannot come down to the primary's level) makes the route dishonest.
+    let primary_db = curve.db(primary_target, &route.primary().ranges);
+    if let Some(unit) = route
+        .units()
+        .iter()
+        .zip(&follow)
+        .find(|(unit, &target)| curve.db(target, &unit.ranges) > primary_db)
+        .map(|(unit, _)| unit)
+    {
+        return Err(format!(
+            "feature unit {} cannot come down to the level of feature unit {}",
+            unit.feature_unit_id,
+            route.primary().feature_unit_id
+        ));
+    }
+    let mut wrote = false;
+    let mut targets = Vec::new();
+    for (index, (unit, raws)) in route.units().iter().zip(&current).enumerate() {
+        let unit_targets: Vec<i16> = raws
+            .iter()
+            .map(|&raw| {
+                if index == 0 {
+                    follow[0]
+                } else {
+                    raw.min(follow[index])
+                }
+            })
+            .collect();
+        for ((&channel, &raw), &target) in unit.volume_channels.iter().zip(raws).zip(&unit_targets)
+        {
+            if target == raw {
+                continue;
+            }
+            if target > raw {
+                let allowed = ceiling
+                    .and_then(|max_db| curve.floor_db(max_db, &unit.ranges))
+                    .is_some_and(|ceiling| target <= ceiling);
+                if !allowed {
+                    return Err(format!(
+                        "feature unit {} is below the minimum of another unit of the route; it cannot be brought to one level without raising it{}",
+                        unit.feature_unit_id,
+                        if ceiling.is_some() { " above the ceiling" } else { "" }
+                    ));
+                }
+            }
+            write_feature_unit_i16_control(
+                device,
+                unit.interface_number,
+                unit.feature_unit_id,
+                channel,
+                UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+                target,
+            )
+            .map_err(|error| format!("feature unit {}: {error}", unit.feature_unit_id))?;
+            wrote = true;
+        }
+        targets.push(unit_targets);
+    }
+    if wrote {
+        for ((unit, targets), _) in route.units().iter().zip(&targets).zip(&current) {
+            let after = read_channel_volumes(device, unit)?;
+            if &after != targets {
+                return Err(format!(
+                    "feature unit {}: the alignment could not be verified: wrote {targets:?}, the DAC reads {after:?}",
+                    unit.feature_unit_id
+                ));
+            }
+        }
+    }
+    let primary = route.primary();
+    report.applied_db = targets[0]
+        .iter()
+        .map(|&raw| curve.db(raw, &primary.ranges))
+        .collect();
+    report.attenuated = report
+        .applied_db
+        .iter()
+        .zip(&report.original_db)
+        .any(|(applied, original)| applied < original);
+    Ok(wrote)
 }
 
 /// The start-up step on one unit. Caller holds HARDWARE_VOLUME_MUTEX.

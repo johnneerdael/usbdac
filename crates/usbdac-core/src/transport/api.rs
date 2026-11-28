@@ -737,11 +737,16 @@ pub(crate) fn capabilities() -> Result<Capabilities, Error> {
             }),
         native_dsd_bit_rates,
         has_explicit_feedback: alts.iter().any(|alt| alt.feedback_endpoint.is_some()),
-        volume: control.map(|control| crate::volume::VolumeRange {
-            min_db: crate::volume::raw_to_db(control.min_volume_raw),
-            max_db: crate::volume::raw_to_db(control.max_volume_raw),
-            res_db: crate::volume::raw_to_db(control.resolution_raw.max(1)),
-        }),
+        volume: route
+            .zip(control)
+            .map(|(route, control)| crate::volume::VolumeRange {
+                // Never below what every unit of the route can follow.
+                min_db: crate::volume::raw_to_db(
+                    route.primary_floor_raw(super::volume_hw::playback_volume_curve()),
+                ),
+                max_db: crate::volume::raw_to_db(control.max_volume_raw),
+                res_db: crate::volume::raw_to_db(control.resolution_raw.max(1)),
+            }),
         has_hardware_volume: control.is_some(),
         has_mute: route.is_some_and(HardwareVolumeRoute::has_mute),
     })
