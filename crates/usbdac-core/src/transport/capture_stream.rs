@@ -1665,7 +1665,12 @@ pub(super) fn status_target(
     if !matches!(endpoint.protocol, 0x20 | 0x30) {
         return Ok(None);
     }
-    let proven = if let Some(route) = endpoint.adc3_route.as_ref() {
+    // A rate-unverified clock (a SWAP_RATES device, whose raw read-back is
+    // no proof, references/linux/sound/usb/clock.c:672-677) gets no CUR
+    // expectation to watch, as playback watches only a verified clock.
+    let proven = if !rate_verified {
+        None
+    } else if let Some(route) = endpoint.adc3_route.as_ref() {
         let Some(choice) = route.choice.as_ref() else {
             return Ok(None);
         }; // BADD
@@ -1725,9 +1730,9 @@ pub(super) fn configure_capture_endpoint_guarded(
     candidate: &CaptureEndpoint,
     expected_source: Option<(&ClockChoice, u32)>,
 ) -> Result<CaptureActivation, Error> {
-    // Every caller refuses earlier; kept here so no path reaches the raw
-    // read-back comparisons below on a SWAP_RATES device (final review, item 1).
-    swap_rates_capture_refusal(candidate.protocol, candidate.vendor_pcm.is_some())?;
+    // Every caller checks earlier; kept here so no path reaches the clock
+    // writes below on a SWAP_RATES device without it.
+    swap_rates_capture_preflight(candidate)?;
     verify_standard_capture(claimed, candidate)?;
     if let Some(profile) = candidate.vendor_pcm.as_ref() {
         verify_vendor_capture(claimed, candidate)?;
@@ -1939,6 +1944,39 @@ pub(super) fn configure_capture_endpoint_guarded(
             clock_id: choice.source_id,
         };
         verify_uac2_clock_factors(&claimed.handle, &choice).map_err(Error::Control)?;
+        if clock::swap_base_rates() {
+            // SWAP_RATES: the clock's owner (the capture route transaction, or
+            // the duplex attachment, or playback for a shared root) has sent
+            // the source its one swapped SET; nothing here writes the rate or
+            // compares a raw read-back with it (clock.c:612-613, 672-677).
+            if expected_source.map(|(expected, _)| expected) != Some(&choice) {
+                return Err(Error::InvalidState(
+                    "SWAP_RATES capture clock is not the source its owner programmed".into(),
+                ));
+            }
+            let multiplied = choice.path.iter().any(|hop| {
+                matches!(
+                    hop.kind,
+                    crate::clock_resolution::ClockHopKind::Multiplier
+                        | crate::clock_resolution::ClockHopKind::RateMultiplier { .. }
+                )
+            });
+            let activation = activate_swap_capture(
+                &mut UsbSwapCaptureActivation {
+                    claimed,
+                    config: &config,
+                    candidate,
+                    choice: &choice,
+                    validity_control: source[5] & 0x04 != 0,
+                },
+                rate,
+                multiplied,
+            )?;
+            if matches!(activation, CaptureActivation::Active { .. }) {
+                verify_standard_capture(claimed, candidate)?;
+            }
+            return Ok(activation);
+        }
         let original_source =
             get_sampling_frequency(&claimed.handle, candidate.control, choice.source_id)
                 .map_err(Error::Control)?;
@@ -1951,7 +1989,7 @@ pub(super) fn configure_capture_endpoint_guarded(
         }
         let reported = get_wire_frequency(&claimed.handle, clock, Some(&choice)).ok();
         // Raw equality decides whether to SET. Never reached on a SWAP_RATES
-        // device, where it is no proof (`swap_rates_capture_refusal` above).
+        // device, where it is no proof (`activate_swap_capture` above).
         if reported != Some(rate) {
             // A caller that already proved the target source rate expects a
             // read-only verification during activation.
@@ -2080,24 +2118,168 @@ pub(super) fn configure_capture_endpoint_guarded(
     Ok(CaptureActivation::Active { rate_verified })
 }
 
-/// Refuses a clock-entity capture (UAC2 or UAC3, not vendor PCM) on a
-/// SWAP_RATES device (final review, item 1). Linux sends the partner rate in
-/// the SAM_FREQ SET_CUR (references/linux/sound/usb/clock.c:612-613) and only
-/// logs a raw GET_CUR mismatch (clock.c:672-677), so no read-back proves the
-/// rate. The capture and duplex clock paths are built on exact raw read-back
-/// proof: they skip the SET when GET_CUR already matches, require GET_CUR to
-/// equal the request, and compare and restore originals by value. None of that
-/// is honest on such a device, so rather than report a rate that may be the
-/// partner, capture and duplex refuse before any clock write. UAC1 endpoints
-/// (no clock entity, no swap in clock.c set_sample_rate_v1) are unaffected.
-/// The row (NUX NAI-24, 3703:2000) applies only under `QuirkPolicy::SourceBacked`.
-pub(super) fn swap_rates_capture_refusal(protocol: u8, vendor_pcm: bool) -> Result<(), Error> {
-    if protocol == 0 || vendor_pcm || !clock::swap_base_rates() {
+/// The SWAP_RATES check capture and duplex input run before any clock or
+/// alternate write (`open_capture`, `duplex::prepare_endpoint` and the
+/// activation itself). On such a device (NUX NAI-24 3703:2000, applied only
+/// under `QuirkPolicy::SourceBacked`) Linux sends the partner rate in the
+/// SAM_FREQ SET_CUR (references/linux/sound/usb/clock.c:612-613) and only
+/// logs a raw GET_CUR mismatch (clock.c:672-677). A UAC2 capture takes the
+/// same honest path as playback: one swapped SET by the clock's owner (the
+/// capture route transaction, or the duplex attachment), no read-back proof,
+/// the rate-unverified tier (`swap_capture_gate`), and the original restored
+/// raw on close. What refuses either way still refuses here, before any
+/// write: `Quirk::RequireVerifiedRate`. UAC3 capture is still refused: the
+/// ADC3 clock writer (`adc3::configure_adc3`) does not swap and proves the
+/// rate by raw read-back, which is not honest on such a device. UAC1
+/// endpoints (no clock entity, no swap in clock.c set_sample_rate_v1) and
+/// vendor PCM are unaffected.
+pub(super) fn swap_rates_capture_preflight(endpoint: &CaptureEndpoint) -> Result<(), Error> {
+    if endpoint.protocol == 0 || endpoint.vendor_pcm.is_some() || !clock::swap_base_rates() {
         return Ok(());
     }
-    Err(Error::Unsupported {
-        reason: "SWAP_RATES device: the sampling frequency read-back is never rate proof, so UAC2/UAC3 capture and duplex input are refused".into(),
-        offered: vec![],
+    if endpoint.protocol != 0x20 {
+        return Err(Error::Unsupported {
+            reason: "SWAP_RATES device: the UAC3 capture clock path cannot program the partner rate and proves the rate by read-back, so UAC3 capture and duplex input are refused".into(),
+            offered: vec![],
+        });
+    }
+    swap_capture_gate(endpoint.format.sample_rate(), false)
+}
+
+/// [`SwapCaptureActivation`] over the device handle.
+struct UsbSwapCaptureActivation<'a> {
+    claimed: &'a ClaimedHandle,
+    config: &'a ConfigDescriptor,
+    candidate: &'a CaptureEndpoint,
+    choice: &'a ClockChoice,
+    /// The Clock Source advertises Clock Validity (bmControls D3..2).
+    validity_control: bool,
+}
+
+impl SwapCaptureActivation for UsbSwapCaptureActivation<'_> {
+    fn validity(&mut self) -> Option<Result<bool, String>> {
+        self.validity_control.then(|| {
+            get_clock_validity(
+                &self.claimed.handle,
+                self.candidate.control,
+                self.choice.source_id,
+            )
+        })
+    }
+    fn read_raw(&mut self) -> Result<u32, String> {
+        get_sampling_frequency(
+            &self.claimed.handle,
+            self.candidate.control,
+            self.choice.source_id,
+        )
+    }
+    fn activate(&mut self) -> Result<bool, Error> {
+        self.claimed
+            .try_set_alternate_setting(self.candidate.interface, self.candidate.alternate)
+            .map_err(|error| {
+                if crate::error::is_device_gone(&error) {
+                    Error::DeviceLost
+                } else {
+                    Error::Claim(error)
+                }
+            })
+    }
+    fn route_unchanged(&mut self) -> bool {
+        strict_implicit_clock(
+            self.config,
+            &self.claimed.handle,
+            self.candidate.control,
+            Some(self.candidate.terminal),
+        )
+        .as_ref()
+            == Some(self.choice)
+            && verify_uac2_clock_factors(&self.claimed.handle, self.choice).is_ok()
+    }
+}
+
+/// A SWAP_RATES capture rate through the playback open's admission gate
+/// (`stream_open::rate_gate`): an acknowledged SET with no usable read-back,
+/// as on playback. Admitted in the unverified tier (`rate_verified` false),
+/// also with `require_verified_rate` on (ruling 9, the opt-in row); refused
+/// under `Quirk::RequireVerifiedRate` and for a multiplied clock.
+pub(super) fn swap_capture_gate(requested: u32, multiplied: bool) -> Result<(), Error> {
+    match stream_open::rate_gate(
+        &stream_open::ClockEvidence {
+            is_uac1: false,
+            clock_present: true,
+            attempted: true,
+            succeeded: true,
+            verified: false,
+            reported: None,
+            requested,
+            post_alt_mismatch: false,
+            multiplied,
+            dsd: false,
+        },
+        false,
+    ) {
+        stream_open::ClockGate::Unverified => Ok(()),
+        stream_open::ClockGate::Verified | stream_open::ClockGate::Refused => {
+            Err(Error::ClockUnverified {
+                requested_hz: requested,
+                reported_hz: None,
+            })
+        }
+    }
+}
+
+/// The steps a UAC2 capture alternate's activation takes on a SWAP_RATES
+/// device, after its clock owner sent the source its one swapped SET.
+pub(super) trait SwapCaptureActivation {
+    /// Clock Validity GET_CUR, or None where the source has no validity control.
+    fn validity(&mut self) -> Option<Result<bool, String>>;
+    /// SAM_FREQ GET_CUR, raw: logged, never compared.
+    fn read_raw(&mut self) -> Result<u32, String>;
+    /// SET_INTERFACE to the capture alternate; `Ok(false)` when the
+    /// alternate is cleanly unavailable.
+    fn activate(&mut self) -> Result<bool, Error>;
+    /// Whether the terminal still resolves to the programmed clock path.
+    fn route_unchanged(&mut self) -> bool;
+}
+
+/// A UAC2 capture alternate's activation on a SWAP_RATES device, after the
+/// clock's owner sent the source its one swapped SET (`clock::program_swap_source`).
+/// Clock Validity FALSE refuses before and after the alternate switch, as
+/// Linux returns -ENXIO for an invalid clock after programming
+/// (references/linux/sound/usb/clock.c:692-694); the raw GET_CUR is logged
+/// and never compared (clock.c:672-677). The stream is rate-unverified
+/// through the playback gate (`swap_capture_gate`), which refuses a
+/// multiplied clock and `Quirk::RequireVerifiedRate` before any switch.
+pub(super) fn activate_swap_capture(
+    io: &mut impl SwapCaptureActivation,
+    rate: u32,
+    multiplied: bool,
+) -> Result<CaptureActivation, Error> {
+    swap_capture_gate(rate, multiplied)?;
+    let invalid = || Error::ClockUnverified {
+        requested_hz: rate,
+        reported_hz: None,
+    };
+    if !matches!(io.validity(), None | Some(Ok(true))) {
+        return Err(invalid());
+    }
+    let raw = io.read_raw();
+    log_info!(
+        "[USB] SWAP_RATES: capture clock raw read-back {raw:?} for {rate} Hz is not rate proof; capture is rate-unverified"
+    );
+    if !io.activate()? {
+        return Ok(CaptureActivation::Unavailable);
+    }
+    if !io.route_unchanged() {
+        return Err(Error::InvalidState(
+            "capture clock route changed during activation".into(),
+        ));
+    }
+    if !matches!(io.validity(), None | Some(Ok(true))) {
+        return Err(invalid());
+    }
+    Ok(CaptureActivation::Active {
+        rate_verified: false,
     })
 }
 
@@ -2581,8 +2763,8 @@ pub(crate) fn open_capture(
     // Live UAC2 alternate validity may reject the preferred descriptor match.
     // Keep retries inside that same capture route; never switch function,
     // terminal, interface or protocol because its first alternate is invalid.
-    // Before any clock or alternate write (final review, item 1).
-    swap_rates_capture_refusal(endpoint.protocol, endpoint.vendor_pcm.is_some())?;
+    // Before any clock or alternate write.
+    swap_rates_capture_preflight(&endpoint)?;
     let standard_uac2 =
         endpoint.protocol == 0x20 && endpoint.vendor_pcm.is_none() && endpoint.adc3_route.is_none();
     let input = (
@@ -4273,6 +4455,13 @@ mod tests {
         let length = raw.len() as u16;
         raw[2..4].copy_from_slice(&length.to_le_bytes());
         raw
+    }
+
+    /// The UAC2 capture endpoint discovery parses from `configuration(0x20)`.
+    pub(super) fn uac2_capture_endpoint() -> CaptureEndpoint {
+        capture_candidates(&configuration(0x20), 1, Speed::Full, 48_000, None)
+            .unwrap()
+            .remove(0)
     }
 
     fn superspeed_configuration(protocol: u8, packet: u16, extra: &[u8]) -> Vec<u8> {
@@ -5977,37 +6166,178 @@ mod uac1_capture_rate_tests {
         }
     }
 
-    // Final review, item 1: on a SWAP_RATES device (NUX NAI-24, 3703:2000,
-    // source-backed) the UAC2 SAM_FREQ read-back is raw and never rate proof
-    // (references/linux/sound/usb/clock.c:612-613, 672-677), and the capture
-    // clock path is built on exact read-back proof (skip the SET on a matching
-    // GET_CUR, require GET_CUR == request, restore the original by value). So a
-    // clock-entity capture or duplex input on such a device is refused before
-    // any clock write; UAC1 endpoints (no clock entity, no swap) and vendor
-    // PCM are unaffected, as is every device without the row.
-    #[test]
-    fn a_swap_rates_device_refuses_clock_entity_capture() {
-        let swap = DacConfig {
+    fn swap_policy() -> DacConfig {
+        DacConfig {
             quirk_policy: crate::QuirkPolicy::SourceBacked,
             ..DacConfig::default()
-        };
-        with_device(swap.clone(), 0x3703, 0x2000, || {
-            for protocol in [0x20, 0x30] {
-                assert!(matches!(
-                    swap_rates_capture_refusal(protocol, false),
-                    Err(Error::Unsupported { .. })
-                ));
-            }
-            assert_eq!(swap_rates_capture_refusal(0, false), Ok(()));
-            assert_eq!(swap_rates_capture_refusal(0x20, true), Ok(()));
+        }
+    }
+
+    /// The UAC2 capture endpoint of `tests::configuration(0x20)`, as
+    /// discovery parses it from the descriptors.
+    fn uac2_endpoint() -> CaptureEndpoint {
+        super::tests::uac2_capture_endpoint()
+    }
+
+    // CLK-5: on a SWAP_RATES device (NUX NAI-24, 3703:2000, SourceBacked
+    // only) Linux sends the partner rate in the SAM_FREQ SET_CUR
+    // (references/linux/sound/usb/clock.c:612-613) and only logs a raw GET_CUR
+    // mismatch (clock.c:672-677). UAC2 capture and duplex input now take the
+    // honest path, as playback does: one swapped SET, no read-back proof, the
+    // rate-unverified tier. The check open_capture, duplex::prepare_endpoint
+    // and the activation run before any clock or alternate write admits the
+    // UAC2 endpoint discovery found. UAC3 still refuses: the ADC3 clock writer
+    // does not swap. UAC1 (no clock entity) and vendor PCM are unaffected.
+    #[test]
+    fn a_swap_rates_device_admits_uac2_capture_before_any_clock_write() {
+        with_device(swap_policy(), 0x3703, 0x2000, || {
+            let endpoint = uac2_endpoint();
+            assert_eq!(endpoint.protocol, 0x20);
+            assert_eq!(swap_rates_capture_preflight(&endpoint), Ok(()));
+            let uac3 = CaptureEndpoint {
+                protocol: 0x30,
+                ..endpoint.clone()
+            };
+            assert!(matches!(
+                swap_rates_capture_preflight(&uac3),
+                Err(Error::Unsupported { .. })
+            ));
+            let uac1 = CaptureEndpoint {
+                protocol: 0,
+                ..endpoint
+            };
+            assert_eq!(swap_rates_capture_preflight(&uac1), Ok(()));
         });
-        // The row is source-backed: the default policy does not swap, so the
-        // strict read-back path is honest and stays.
+        // The row is source-backed: the default policy does not swap.
         with_device(DacConfig::default(), 0x3703, 0x2000, || {
-            assert_eq!(swap_rates_capture_refusal(0x20, false), Ok(()));
+            assert!(!clock::swap_base_rates());
+            assert_eq!(swap_rates_capture_preflight(&uac2_endpoint()), Ok(()));
         });
-        with_device(swap, 0x1209, 0x0001, || {
-            assert_eq!(swap_rates_capture_refusal(0x20, false), Ok(()));
+        with_device(swap_policy(), 0x1209, 0x0001, || {
+            assert!(!clock::swap_base_rates());
+        });
+    }
+
+    // Quirk::RequireVerifiedRate refuses before any write, as on playback
+    // (`Settings::allow_unusable_clock_readback`); the host's
+    // require_verified_rate alone does not (ruling 9, the opt-in row).
+    #[test]
+    fn require_verified_rate_still_refuses_swap_rates_capture() {
+        let strict = DacConfig {
+            quirks: vec![crate::config::QuirkOverride {
+                vendor_id: 0x3703,
+                product_id: 0x2000,
+                name_contains: None,
+                quirks: vec![crate::Quirk::RequireVerifiedRate],
+            }],
+            ..swap_policy()
+        };
+        with_device(strict, 0x3703, 0x2000, || {
+            assert!(clock::swap_base_rates());
+            assert!(matches!(
+                swap_rates_capture_preflight(&uac2_endpoint()),
+                Err(Error::ClockUnverified {
+                    requested_hz: 48_000,
+                    reported_hz: None
+                })
+            ));
+            assert!(swap_capture_gate(48_000, false).is_err());
+        });
+        with_device(swap_policy(), 0x3703, 0x2000, || {
+            assert!(settings().require_verified_rate());
+            assert_eq!(swap_capture_gate(48_000, false), Ok(()));
+            // A multiplied clock refuses either way.
+            assert!(swap_capture_gate(48_000, true).is_err());
+        });
+    }
+
+    #[derive(Default)]
+    struct SwapActivation {
+        validity: Option<Result<bool, String>>,
+        raw: u32,
+        unavailable: bool,
+        route_changed: bool,
+        steps: Vec<&'static str>,
+    }
+    impl SwapCaptureActivation for SwapActivation {
+        fn validity(&mut self) -> Option<Result<bool, String>> {
+            self.steps.push("validity");
+            self.validity.clone()
+        }
+        fn read_raw(&mut self) -> Result<u32, String> {
+            self.steps.push("get_cur");
+            Ok(self.raw)
+        }
+        fn activate(&mut self) -> Result<bool, Error> {
+            self.steps.push("set_interface");
+            Ok(!self.unavailable)
+        }
+        fn route_unchanged(&mut self) -> bool {
+            self.steps.push("route");
+            !self.route_changed
+        }
+    }
+
+    // The activation after the swapped SET: the raw read-back (equal to the
+    // request or not) is never proof, so the stream is rate-unverified
+    // (`rate_verified` false through the playback gate, `rate_gate`). Clock
+    // Validity FALSE still refuses, as Linux returns -ENXIO (clock.c:692-694).
+    #[test]
+    fn swap_rates_capture_activates_rate_unverified_whatever_get_cur_reads() {
+        with_device(swap_policy(), 0x3703, 0x2000, || {
+            for raw in [48_000, 44_100, 0] {
+                let mut io = SwapActivation {
+                    raw,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    activate_swap_capture(&mut io, 48_000, false),
+                    Ok(CaptureActivation::Active {
+                        rate_verified: false
+                    })
+                );
+                assert!(io.steps.contains(&"set_interface"));
+            }
+            let mut valid = SwapActivation {
+                validity: Some(Ok(true)),
+                ..Default::default()
+            };
+            assert!(matches!(
+                activate_swap_capture(&mut valid, 48_000, false),
+                Ok(CaptureActivation::Active {
+                    rate_verified: false
+                })
+            ));
+            for validity in [Ok(false), Err("stall".to_string())] {
+                let mut io = SwapActivation {
+                    validity: Some(validity),
+                    ..Default::default()
+                };
+                assert!(matches!(
+                    activate_swap_capture(&mut io, 48_000, false),
+                    Err(Error::ClockUnverified { .. })
+                ));
+                assert!(!io.steps.contains(&"set_interface"));
+            }
+            let mut unavailable = SwapActivation {
+                unavailable: true,
+                ..Default::default()
+            };
+            assert_eq!(
+                activate_swap_capture(&mut unavailable, 48_000, false),
+                Ok(CaptureActivation::Unavailable)
+            );
+            let mut drifted = SwapActivation {
+                route_changed: true,
+                ..Default::default()
+            };
+            assert!(matches!(
+                activate_swap_capture(&mut drifted, 48_000, false),
+                Err(Error::InvalidState(_))
+            ));
+            let mut multiplied = SwapActivation::default();
+            assert!(activate_swap_capture(&mut multiplied, 48_000, true).is_err());
+            assert!(!multiplied.steps.contains(&"set_interface"));
         });
     }
 

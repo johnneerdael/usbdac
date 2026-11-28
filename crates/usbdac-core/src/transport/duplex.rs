@@ -16,7 +16,11 @@ pub(super) struct Attachment {
     isolated_failure: Arc<AtomicBool>,
     capture_retired: Arc<AtomicBool>,
     deferred: Arc<capture_stream::DeferredCapture>,
-    original_rate: Mutex<Option<(ClockChoice, u32, u32)>>,
+    /// A distinct capture source this attachment programmed: its clock, its
+    /// raw original, the target, and whether the target went through the
+    /// SWAP_RATES writer (then hand-back writes the raw original back
+    /// without comparing read-backs).
+    original_rate: Mutex<Option<(ClockChoice, u32, u32, bool)>>,
     uac1_rate: Mutex<Option<Uac1DuplexRate>>,
     rate_uncertain: AtomicBool,
     /// The capture rate was read back, or descriptors or the live rate proof
@@ -473,8 +477,8 @@ fn prepare_endpoint(
     endpoint: CaptureEndpoint,
     capacity: usize,
 ) -> Result<Attachment, Error> {
-    // Before any clock or alternate write (final review, item 1).
-    capture_stream::swap_rates_capture_refusal(endpoint.protocol, endpoint.vendor_pcm.is_some())?;
+    // Before any clock or alternate write.
+    capture_stream::swap_rates_capture_preflight(&endpoint)?;
     let shared = validate_alternates(playback, &endpoint)?;
     if !shared {
         let geometry = IsoQueueGeometry::for_config(endpoint.service_us, &settings().config);
@@ -1063,6 +1067,50 @@ impl Attachment {
         *self.uac1_rate.lock() = None;
         Ok(())
     }
+    /// A distinct UAC2 capture source on a SWAP_RATES device: one SET through
+    /// the swapping writer (references/linux/sound/usb/clock.c:612-613), never
+    /// skipped because a raw read-back already equals the request, and the
+    /// raw original kept for hand-back before it is sent. A root shared with
+    /// playback is playback's: playback sent its swapped SET, so nothing is
+    /// written here. No raw read-back is compared with the request
+    /// (clock.c:672-677); the capture is rate-unverified. Returns the clock.
+    fn configure_swap_capture_source(
+        &self,
+        claimed: &ClaimedHandle,
+        expected: &crate::StreamFormat,
+    ) -> Result<ClockChoice, Error> {
+        let clock = input_clock(claimed, &self.endpoint)
+            .ok_or_else(|| Error::Control("capture clock disappeared".into()))?;
+        let target = capture_source_rate(&self.endpoint, Some(&clock))?;
+        let shared_root = expected.clock.as_ref().is_some_and(|output| {
+            (output.control_interface, output.source_id)
+                == (clock.control_interface, clock.source_id)
+        });
+        if !shared_root {
+            verify_uac2_clock_factors(&claimed.handle, &clock).map_err(Error::Control)?;
+        }
+        let multiplied = clock.path.iter().any(|hop| {
+            matches!(
+                hop.kind,
+                crate::clock_resolution::ClockHopKind::Multiplier
+                    | crate::clock_resolution::ClockHopKind::RateMultiplier { .. }
+            )
+        });
+        program_swap_duplex_source(
+            &mut clock::UsbSwapSource {
+                handle: &claimed.handle,
+                control: clock.control_interface,
+                source: clock.source_id,
+            },
+            shared_root,
+            target,
+            self.endpoint.format.sample_rate(),
+            multiplied,
+            |original| *self.original_rate.lock() = Some((clock.clone(), original, target, true)),
+        )?;
+        Ok(clock)
+    }
+
     fn configure(
         &self,
         claimed: &ClaimedHandle,
@@ -1123,13 +1171,36 @@ impl Attachment {
                 )
                 .ok()
             };
-            if reported != Some(self.endpoint.format.sample_rate()) {
+            if clock::swap_base_rates() && self.endpoint.adc3_route.is_none() {
+                // SWAP_RATES: playback sent the shared source its swapped SET
+                // and is itself unverified; the raw read-back proves nothing
+                // (references/linux/sound/usb/clock.c:612-613, 672-677).
+                log_info!(
+                    "[USB] SWAP_RATES: shared duplex capture clock raw read-back {reported:?} is not rate proof"
+                );
+                capture_stream::swap_capture_gate(self.endpoint.format.sample_rate(), false)?;
+                self.rate_verified.store(false, Ordering::Release);
+            } else if reported != Some(self.endpoint.format.sample_rate()) {
                 return Err(Error::ClockUnverified {
                     requested_hz: self.endpoint.format.sample_rate(),
                     reported_hz: reported,
                 });
+            } else {
+                self.rate_verified.store(true, Ordering::Release);
             }
-            self.rate_verified.store(true, Ordering::Release);
+        } else if clock::swap_base_rates() && self.endpoint.adc3_route.is_none() {
+            let clock = self.configure_swap_capture_source(claimed, expected)?;
+            // The activation only checks the clock identity on such a device.
+            match capture_stream::configure_capture_endpoint_guarded(
+                claimed,
+                &self.endpoint,
+                Some((&clock, 0)),
+            )? {
+                capture_stream::CaptureActivation::Unavailable => return Ok(false),
+                capture_stream::CaptureActivation::Active { rate_verified } => {
+                    self.rate_verified.store(rate_verified, Ordering::Release);
+                }
+            }
         } else {
             let mut expected_source = None;
             if let Some(clock) = input_clock(claimed, &self.endpoint) {
@@ -1157,7 +1228,7 @@ impl Attachment {
                     expected_source = Some((clock.clone(), original));
                 }
                 if !shared_root && original != target {
-                    *self.original_rate.lock() = Some((clock, original, target));
+                    *self.original_rate.lock() = Some((clock, original, target, false));
                 }
             }
             match capture_stream::configure_capture_endpoint_guarded(
@@ -1354,7 +1425,7 @@ impl Attachment {
             )));
             return false;
         }
-        let Some((clock, rate, target)) = self.original_rate.lock().clone() else {
+        let Some((clock, rate, target, swapped)) = self.original_rate.lock().clone() else {
             return !self.rate_uncertain.load(Ordering::Acquire);
         };
         // Only a distinct source can have a saved rate. Retire callbacks and
@@ -1402,6 +1473,18 @@ impl Attachment {
                         );
                     }
                 }
+                if swapped {
+                    // After a swapped SET no read-back says what the clock
+                    // runs at: the raw original goes back as read, once.
+                    return clock::restore_swap_source(
+                        &mut clock::UsbSwapSource {
+                            handle: &claimed.handle,
+                            control: clock.control_interface,
+                            source: clock.source_id,
+                        },
+                        rate,
+                    );
+                }
                 let current = get_sampling_frequency(
                     &claimed.handle,
                     clock.control_interface,
@@ -1429,11 +1512,12 @@ impl Attachment {
                         return Err("capture clock route changed during rollback".into());
                     }
                 }
-                if get_sampling_frequency(
-                    &claimed.handle,
-                    clock.control_interface,
-                    clock.source_id,
-                )? == rate
+                if swapped
+                    || get_sampling_frequency(
+                        &claimed.handle,
+                        clock.control_interface,
+                        clock.source_id,
+                    )? == rate
                 {
                     Ok(())
                 } else {
@@ -1926,6 +2010,32 @@ impl Drop for InputPool {
     }
 }
 
+/// The SET a duplex attachment sends a SWAP_RATES capture source
+/// (`Attachment::configure_swap_capture_source`). A root shared with playback
+/// is playback's and takes nothing here. Otherwise a multiplied clock and
+/// `Quirk::RequireVerifiedRate` refuse before any write
+/// (`capture_stream::swap_capture_gate`), the raw original goes to
+/// `record_original` before the SET (a SET that fails or times out may have
+/// taken effect, and cleanup then writes it back raw), and the source takes
+/// exactly one swapped SET, whatever its raw GET_CUR reads
+/// (references/linux/sound/usb/clock.c:612-613, 672-677).
+fn program_swap_duplex_source(
+    io: &mut impl clock::SwapSourceIo,
+    shared_root: bool,
+    target: u32,
+    requested: u32,
+    multiplied: bool,
+    record_original: impl FnOnce(u32),
+) -> Result<(), Error> {
+    if shared_root {
+        return Ok(());
+    }
+    capture_stream::swap_capture_gate(requested, multiplied)?;
+    let original = io.read_raw().map_err(Error::Control)?;
+    record_original(original);
+    clock::program_swap_source(io, target).map_err(Error::Control)
+}
+
 /// Pair an already negotiated output with an exact capture request under the
 /// one session gate. Refuse stale negotiation instead of changing a clock
 /// before the capture endpoint has been selected.
@@ -1953,6 +2063,114 @@ pub(crate) fn open(
 mod tests {
     use super::*;
     use crate::clock_resolution::ClockResolution;
+
+    /// A SWAP_RATES capture source: logs each wire value, reads back `raw`.
+    struct SwapSource {
+        raw: u32,
+        writes: Vec<u32>,
+    }
+    impl clock::SwapSourceIo for SwapSource {
+        fn read_raw(&mut self) -> Result<u32, String> {
+            Ok(self.raw)
+        }
+        fn write_wire(&mut self, value: u32) -> Result<(), String> {
+            self.writes.push(value);
+            self.raw = value;
+            Ok(())
+        }
+    }
+
+    fn with_nai24<T>(quirks: Vec<crate::Quirk>, test: impl FnOnce() -> T) -> T {
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        let config = crate::DacConfig {
+            quirk_policy: crate::QuirkPolicy::SourceBacked,
+            quirks: vec![crate::config::QuirkOverride {
+                vendor_id: 0x3703,
+                product_id: 0x2000,
+                name_contains: None,
+                quirks,
+            }],
+            ..crate::DacConfig::default()
+        };
+        crate::settings::install(crate::settings::Settings::for_device(
+            config,
+            &crate::DeviceInfo::new(0x3703, 0x2000, "NAI-24"),
+        ));
+        crate::settings::install_descriptor_identity(0x3703, 0x2000, 0x0100);
+        test()
+    }
+
+    // CLK-5 duplex: a distinct capture source on a SWAP_RATES device takes
+    // exactly one swapped SET (references/linux/sound/usb/clock.c:612-613),
+    // also when its raw GET_CUR already reads the request; the raw original
+    // is kept before the SET and handed back raw on close, with no read-back
+    // compared (clock.c:672-677). A root shared with playback takes nothing.
+    #[test]
+    fn swap_rates_duplex_capture_sends_one_swapped_set_and_restores_raw() {
+        with_nai24(vec![], || {
+            assert!(clock::swap_base_rates());
+            for raw in [48_000, 96_000] {
+                let mut io = SwapSource {
+                    raw,
+                    writes: vec![],
+                };
+                let mut original = None;
+                assert_eq!(
+                    program_swap_duplex_source(&mut io, false, 48_000, 48_000, false, |o| {
+                        original = Some(o)
+                    }),
+                    Ok(())
+                );
+                assert_eq!(original, Some(raw), "the raw original, read before the SET");
+                assert_eq!(io.writes, [44_100], "one SET, the partner rate");
+                assert_eq!(clock::restore_swap_source(&mut io, raw), Ok(()));
+                assert_eq!(io.writes, [44_100, raw], "the original back, raw");
+            }
+            let mut shared = SwapSource {
+                raw: 48_000,
+                writes: vec![],
+            };
+            assert_eq!(
+                program_swap_duplex_source(&mut shared, true, 48_000, 48_000, false, |_| {
+                    panic!("playback owns a shared root")
+                }),
+                Ok(())
+            );
+            assert!(shared.writes.is_empty());
+        });
+    }
+
+    // Refusals that hold either way refuse before any write.
+    #[test]
+    fn swap_rates_duplex_capture_refuses_a_multiplied_clock_and_require_verified_rate() {
+        with_nai24(vec![], || {
+            let mut io = SwapSource {
+                raw: 48_000,
+                writes: vec![],
+            };
+            assert!(matches!(
+                program_swap_duplex_source(&mut io, false, 48_000, 48_000, true, |_| {
+                    panic!("nothing recorded")
+                }),
+                Err(Error::ClockUnverified { .. })
+            ));
+            assert!(io.writes.is_empty());
+        });
+        with_nai24(vec![crate::Quirk::RequireVerifiedRate], || {
+            let mut io = SwapSource {
+                raw: 48_000,
+                writes: vec![],
+            };
+            assert!(matches!(
+                program_swap_duplex_source(&mut io, false, 48_000, 48_000, false, |_| {
+                    panic!("nothing recorded")
+                }),
+                Err(Error::ClockUnverified { .. })
+            ));
+            assert!(io.writes.is_empty());
+        });
+    }
     #[test]
     fn uac1_rates_require_a_common_cadence_only_within_the_same_proven_function() {
         assert!(uac1_pair_rates(0, 0, 48_000, 48_000).is_ok());

@@ -517,11 +517,70 @@ impl SamFreqValue {
     }
 }
 
-/// A route transaction (clock selection for playback or capture) programs a
-/// source frequency only to prove it by an exact raw read-back. On a
+/// A clock source's SAM_FREQ control on a SWAP_RATES device, at the wire.
+pub(super) trait SwapSourceIo {
+    /// GET_CUR, raw.
+    fn read_raw(&mut self) -> Result<u32, String>;
+    /// SET_CUR of exactly this value.
+    fn write_wire(&mut self, value: u32) -> Result<(), String>;
+}
+
+/// Programs `rate` on a SWAP_RATES clock source: exactly one SET_CUR, of the
+/// partner rate (QUIRK_FLAG_SWAP_RATES, references/linux/sound/usb/clock.c:612-613,
+/// `swap_base_rate` at 551-571), never skipped because a raw GET_CUR already
+/// reads the request. The raw read-back after it is logged and decides
+/// nothing: Linux compares it with the request and only logs a mismatch
+/// (clock.c:672-677). A failed SET is an error (the caller refuses).
+pub(super) fn program_swap_source(io: &mut impl SwapSourceIo, rate: u32) -> Result<(), String> {
+    let wire = SamFreqValue::Requested(rate).wire(true);
+    io.write_wire(wire)?;
+    let raw = io.read_raw();
+    log_info!(
+        "[USB] SWAP_RATES: capture clock sent {wire} Hz for {rate} Hz; raw read-back {raw:?} is not rate proof"
+    );
+    Ok(())
+}
+
+/// Writes a SWAP_RATES clock source's original back raw, exactly as GET_CUR
+/// read it (`SamFreqValue::Raw`), even when the raw read-back already equals
+/// it: after a swapped SET no read-back says what the clock runs at. The
+/// read-back after the write is logged only (clock.c:672-677).
+pub(super) fn restore_swap_source(io: &mut impl SwapSourceIo, original: u32) -> Result<(), String> {
+    io.write_wire(SamFreqValue::Raw(original).wire(true))?;
+    let raw = io.read_raw();
+    log_info!(
+        "[USB] SWAP_RATES: capture clock original {original} restored raw; read-back {raw:?} (not compared)"
+    );
+    Ok(())
+}
+
+/// One clock source's SAM_FREQ control over the device handle.
+pub(super) struct UsbSwapSource<'a> {
+    pub(super) handle: &'a DeviceHandle<Context>,
+    pub(super) control: u8,
+    pub(super) source: u8,
+}
+
+impl SwapSourceIo for UsbSwapSource<'_> {
+    fn read_raw(&mut self) -> Result<u32, String> {
+        get_sampling_frequency(self.handle, self.control, self.source)
+    }
+    /// `value` is already the wire value; it is sent unchanged.
+    fn write_wire(&mut self, value: u32) -> Result<(), String> {
+        set_sampling_frequency_raw(self.handle, self.control, self.source, value)?;
+        thread::sleep(Duration::from_millis(settings().settle_delay_ms()));
+        Ok(())
+    }
+}
+
+/// A playback route transaction (`select_requested_clock_route`) programs a
+/// source frequency only to prove the route by an exact raw read-back. On a
 /// SWAP_RATES device that read-back is never rate proof (Linux only logs a
-/// mismatch, references/linux/sound/usb/clock.c:672-677), so such a
-/// transaction never programs the frequency there (final review, item 1).
+/// mismatch, references/linux/sound/usb/clock.c:672-677), so that SET could
+/// prove nothing and is not sent: the playback open sends its own swapped SET
+/// (`apply_sampling_frequency_with`) and is never reported verified. The
+/// capture route transaction programs through the swapping writer instead
+/// (`CaptureClockIo::swap`, `program_swap_source`).
 pub(super) fn route_frequency_program_refusal(swap: bool, program: bool) -> Result<(), String> {
     if swap && program {
         return Err("SWAP_RATES device: a clock route transaction cannot prove a programmed frequency by read-back; not programmed".into());
@@ -2435,6 +2494,7 @@ pub(super) fn select_requested_clock_route(
                 source: plan.source_id,
                 original: current,
                 target: rate,
+                swapped: false,
             });
             // Retain recovery before selectors or a frequency SET can reach the
             // device. A failed rollback must prevent trying another source.
@@ -2458,6 +2518,7 @@ pub(super) fn select_requested_clock_route(
                     program_attempted: false,
                     factors: None,
                     route: plan,
+                    swap: false,
                 };
                 apply_playback_frequency_plan(&mut frequency_io, plan, frequency)
             } else {
@@ -2533,6 +2594,7 @@ pub(super) fn select_requested_clock_route(
             source: plan.source_id,
             original,
             target: source_rate,
+            swapped: false,
         };
         let mut io = CaptureClockIo {
             usb: UsbClockPlanIo {
@@ -2545,6 +2607,7 @@ pub(super) fn select_requested_clock_route(
             program_attempted: false,
             factors: Some(&choice),
             route: plan,
+            swap: false,
         };
         verify_uac2_clock_factors(&claimed.handle, &choice)?;
         if mutation {
@@ -2651,6 +2714,7 @@ pub(super) fn select_requested_clock_route(
                         source: proven.source_id,
                         original: source,
                         target: source,
+                        swapped: false,
                     }),
                     choice: Some(proven),
                 });
@@ -2680,6 +2744,10 @@ struct CaptureFrequency {
     source: u8,
     original: u32,
     target: u32,
+    /// The target went through the SWAP_RATES writer (clock.c:612-613): no
+    /// read-back says what the clock runs at, so hand-back writes the raw
+    /// `original` back without comparing read-backs.
+    swapped: bool,
 }
 trait CaptureFrequencyIo {
     fn read_frequency(&mut self, source: u8) -> Result<u32, String>;
@@ -2691,6 +2759,10 @@ struct CaptureClockIo<'a> {
     program_attempted: bool,
     factors: Option<&'a ClockChoice>,
     route: &'a crate::clock_resolution::ClockPlan,
+    /// A capture transaction on a SWAP_RATES device: the source is always
+    /// programmed, once, through the swapping writer, and no raw read-back is
+    /// compared with the request (`program_swap_source`).
+    swap: bool,
 }
 impl CaptureFrequencyIo for CaptureClockIo<'_> {
     fn read_frequency(&mut self, source: u8) -> Result<u32, String> {
@@ -2699,11 +2771,10 @@ impl CaptureFrequencyIo for CaptureClockIo<'_> {
         }
         get_sampling_frequency(self.usb.handle, self.usb.control, source)
     }
-    /// `rate` is a raw register value: an original GET_CUR read, or a target
-    /// the transaction proves by an exact raw GET_CUR. It is written as is, so
-    /// a restore puts back exactly what was read (final review, item 1; on a
-    /// SWAP_RATES device the transaction never programs a target, see
-    /// `route_frequency_program_refusal`).
+    /// `rate` is a raw register value: an original GET_CUR read, a target
+    /// the transaction proves by an exact raw GET_CUR, or a wire value
+    /// `SwapSourceIo` computed. It is written as is, so a restore puts back
+    /// exactly what was read (final review, item 1).
     fn write_frequency(&mut self, source: u8, rate: u32) -> Result<(), String> {
         if let Some(choice) = self.factors {
             verify_uac2_clock_factors(self.usb.handle, choice)?;
@@ -2748,6 +2819,18 @@ impl crate::clock_resolution::ClockPlanIo for CaptureClockIo<'_> {
         if before != self.expected_frequency {
             return Err("capture source frequency drifted before programming".into());
         }
+        if self.swap {
+            // SWAP_RATES: one swapped SET whatever the raw GET_CUR reads, no
+            // read-back proof (clock.c:612-613, 672-677); validity is still
+            // checked after programming, as Linux does (clock.c:692-694).
+            let (allow, rate) = (self.usb.allow_program, self.usb.rate);
+            self.program_attempted = allow && controls & 3 == 3;
+            program_swap_route_source(self, source, controls, allow, rate)?;
+            crate::clock_resolution::clock_validity(controls, || {
+                get_programmed_clock_validity(self.usb.handle, self.usb.control, source)
+            })?;
+            return Ok(());
+        }
         let programmed = before != self.usb.rate;
         if programmed {
             if !self.usb.allow_program || controls & 3 != 3 {
@@ -2788,6 +2871,17 @@ fn restore_capture_frequency(
     io: &mut impl CaptureFrequencyIo,
     saved: CaptureFrequency,
 ) -> Result<(), String> {
+    if saved.swapped {
+        // After a swapped SET no read-back says what the clock runs at, so
+        // there is no drift to compare: the raw original goes back as read.
+        return restore_swap_source(
+            &mut FrequencyAsSwapSource {
+                io,
+                source: saved.source,
+            },
+            saved.original,
+        );
+    }
     if saved.original == saved.target {
         return Ok(());
     }
@@ -2804,6 +2898,39 @@ fn restore_capture_frequency(
     }
     Ok(())
 }
+/// The frequency step of a capture route transaction on a SWAP_RATES device
+/// (`CaptureClockIo::swap`): a writable source (bmControls D1..0 = 0b11,
+/// UAC2 §4.7.2.1) takes one swapped SET (`program_swap_source`), whatever
+/// its raw GET_CUR reads.
+fn program_swap_route_source(
+    io: &mut impl CaptureFrequencyIo,
+    source: u8,
+    controls: u32,
+    allow_program: bool,
+    rate: u32,
+) -> Result<(), String> {
+    if !allow_program || controls & 3 != 3 {
+        return Err("capture clock frequency is not writable at the requested rate".into());
+    }
+    program_swap_source(&mut FrequencyAsSwapSource { io, source }, rate)
+}
+
+/// A route transaction's frequency IO as one source's SAM_FREQ control.
+/// `write_frequency` sends its value unchanged, so the wire value
+/// `SwapSourceIo` computes goes out as is.
+struct FrequencyAsSwapSource<'a, T: CaptureFrequencyIo> {
+    io: &'a mut T,
+    source: u8,
+}
+impl<T: CaptureFrequencyIo> SwapSourceIo for FrequencyAsSwapSource<'_, T> {
+    fn read_raw(&mut self) -> Result<u32, String> {
+        self.io.read_frequency(self.source)
+    }
+    fn write_wire(&mut self, value: u32) -> Result<(), String> {
+        self.io.write_frequency(self.source, value)
+    }
+}
+
 /// ClockPlan rolls back pins after a failed source check. Restore a possibly
 /// effective frequency SET as well, including short writes and readback errors.
 fn apply_playback_frequency_plan(
@@ -2892,6 +3019,12 @@ pub(super) fn select_capture_clock_route(
         get_clock_selector_pin(&claimed.handle, control, id)
     })?;
     let mut last = "no capture source serves the exact requested rate".to_string();
+    // SWAP_RATES (NUX NAI-24, SourceBacked): the source is programmed once
+    // through the swapping writer and no raw read-back is compared
+    // (references/linux/sound/usb/clock.c:612-613, 672-677), so the stream
+    // opens rate-unverified. A multiplied clock needs exact live evidence,
+    // which such a device cannot give: that path is not taken.
+    let swap = swap_base_rates();
     for plan in plans.into_iter().take(8) {
         let Ok(choice) = prove_uac2_clock_choice(
             &claimed.handle,
@@ -2900,6 +3033,10 @@ pub(super) fn select_capture_clock_route(
         ) else {
             continue;
         };
+        if swap && has_multiplier(Some(&choice)) {
+            last = "SWAP_RATES device: a multiplied capture clock cannot be verified".into();
+            continue;
+        }
         let Some(source_rate) = uac2_clock_ratio(Some(&choice))?.source_rate(rate) else {
             continue;
         };
@@ -2912,7 +3049,9 @@ pub(super) fn select_capture_clock_route(
         if original == 0 {
             continue;
         }
-        let mutation = capture_clock_mutates(&plan, original, source_rate);
+        // On a SWAP_RATES device a raw GET_CUR equal to the request proves
+        // nothing, so the source is always programmed.
+        let mutation = swap || capture_clock_mutates(&plan, original, source_rate);
         if mutation {
             let Ok(ranges) =
                 get_uac2_sampling_frequency_ranges(&claimed.handle, control, plan.source_id)
@@ -2932,6 +3071,7 @@ pub(super) fn select_capture_clock_route(
             source: plan.source_id,
             original,
             target: source_rate,
+            swapped: swap,
         };
         let mut io = CaptureClockIo {
             usb: UsbClockPlanIo {
@@ -2944,6 +3084,7 @@ pub(super) fn select_capture_clock_route(
             program_attempted: false,
             factors: Some(&choice),
             route: &plan,
+            swap,
         };
         *saved = Some(CaptureClockRoute {
             control,
@@ -2985,6 +3126,8 @@ pub(super) fn select_capture_clock_route(
                 if !io.program_attempted {
                     if let Some(saved) = saved.as_mut() {
                         saved.frequency.target = original;
+                        // Nothing was sent: nothing to write back.
+                        saved.frequency.swapped = false;
                     }
                 }
                 if !error.rollback_errors.is_empty() || restored.is_err() {
@@ -3029,7 +3172,8 @@ pub(super) fn restore_capture_clock_route(
     saved: &CaptureClockRoute,
 ) -> Result<(), String> {
     verify_uac2_clock_factors(&claimed.handle, &saved.choice)?;
-    let mutation = saved.frequency.original != saved.frequency.target
+    let mutation = saved.frequency.swapped
+        || saved.frequency.original != saved.frequency.target
         || saved
             .plan
             .selectors
@@ -3052,6 +3196,7 @@ pub(super) fn restore_capture_clock_route(
         program_attempted: false,
         factors: Some(&saved.choice),
         route: &saved.plan,
+        swap: false,
     };
     restore_capture_transaction(&mut io, &saved.plan, saved.frequency)?;
     verify_uac2_clock_factors(&claimed.handle, &saved.choice)
@@ -3124,6 +3269,7 @@ pub(super) fn restore_requested_clock_route(claimed: &ClaimedHandle) -> Result<(
             program_attempted: false,
             factors: Some(choice),
             route: &selected.plan,
+            swap: false,
         };
         restore_capture_transaction(&mut io, &selected.plan, frequency)?;
         verify_uac2_clock_factors(&claimed.handle, choice)?;
@@ -3299,6 +3445,7 @@ mod capture_clock_transaction_tests {
             source: 9,
             original: 44_100,
             target: 48_000,
+            swapped: false,
         }
     }
     fn route() -> CaptureClockRoute {
@@ -3448,6 +3595,114 @@ mod capture_clock_transaction_tests {
             assert_eq!(crate::error::is_device_gone(&error), device_lost);
         }
     }
+    /// A SWAP_RATES clock source: it logs every wire value it is sent and
+    /// reads back whatever `raw` holds, which is no rate proof.
+    struct SwapSource {
+        raw: u32,
+        writes: Vec<u32>,
+    }
+    impl SwapSourceIo for SwapSource {
+        fn read_raw(&mut self) -> Result<u32, String> {
+            Ok(self.raw)
+        }
+        fn write_wire(&mut self, value: u32) -> Result<(), String> {
+            self.writes.push(value);
+            self.raw = value;
+            Ok(())
+        }
+    }
+
+    // CLK-5: on a SWAP_RATES device (NUX NAI-24 3703:2000, SourceBacked) the
+    // SET carries the partner rate (references/linux/sound/usb/clock.c:612-613,
+    // swap_base_rate at 551-571) and the raw GET_CUR is never proof: Linux
+    // only logs a mismatch (clock.c:672-677). So the capture source is sent
+    // exactly one swapped SET, even when the raw read-back already equals the
+    // request, and no read-back decides anything.
+    #[test]
+    fn a_swap_rates_source_takes_one_swapped_set_whatever_it_reads_back() {
+        for raw in [48_000, 44_100, 0] {
+            let mut io = SwapSource {
+                raw,
+                writes: vec![],
+            };
+            assert_eq!(program_swap_source(&mut io, 48_000), Ok(()));
+            assert_eq!(io.writes, [44_100], "one SET, the partner rate");
+        }
+        // A rate with no partner goes as is.
+        let mut io = SwapSource {
+            raw: 0,
+            writes: vec![],
+        };
+        assert_eq!(program_swap_source(&mut io, 32_000), Ok(()));
+        assert_eq!(io.writes, [32_000]);
+    }
+
+    // The original goes back raw, as GET_CUR read it, and is written even
+    // when the raw read-back already equals it; a read-back after the write
+    // is logged only (clock.c:672-677).
+    #[test]
+    fn a_swap_rates_original_is_restored_raw_without_read_back_proof() {
+        for raw in [48_000, 44_100] {
+            let mut io = SwapSource {
+                raw,
+                writes: vec![],
+            };
+            assert_eq!(restore_swap_source(&mut io, 48_000), Ok(()));
+            assert_eq!(io.writes, [48_000], "raw, never swapped");
+        }
+    }
+
+    // The capture route transaction on a SWAP_RATES device programs a
+    // writable source once through the swapping writer, also when its raw
+    // GET_CUR already reads the request; a read-only source is not written.
+    #[test]
+    fn a_swap_rates_capture_route_programs_its_source_once() {
+        for current in [48_000, 44_100] {
+            let mut io = Io {
+                pin: 1,
+                rate: current,
+                writes: vec![],
+            };
+            assert_eq!(
+                program_swap_route_source(&mut io, 9, 0b11, true, 48_000),
+                Ok(())
+            );
+            assert_eq!(
+                (io.writes.as_slice(), io.rate),
+                (["rate"].as_slice(), 44_100)
+            );
+        }
+        for (controls, allow) in [(0b01, true), (0b11, false)] {
+            let mut io = Io {
+                pin: 1,
+                rate: 48_000,
+                writes: vec![],
+            };
+            assert!(program_swap_route_source(&mut io, 9, controls, allow, 48_000).is_err());
+            assert!(io.writes.is_empty());
+        }
+    }
+
+    // The route transaction's frequency snapshot on a SWAP_RATES device: the
+    // hand-back writes the raw original once, with no drift comparison.
+    #[test]
+    fn a_swapped_capture_frequency_hands_back_the_raw_original() {
+        for current in [44_100, 48_000, 96_000] {
+            let mut io = Io {
+                pin: 2,
+                rate: current,
+                writes: vec![],
+            };
+            let saved = CaptureFrequency {
+                swapped: true,
+                ..frequency()
+            };
+            restore_capture_transaction(&mut io, &plan(), saved).unwrap();
+            assert_eq!((io.pin, io.rate), (1, 44_100));
+            assert_eq!(io.writes, ["rate", "pin"]);
+        }
+    }
+
     #[test]
     fn exact_current_route_needs_no_mutation_but_alternatives_do() {
         let mut selected = plan();
@@ -4210,12 +4465,14 @@ mod sampling_frequency_tests {
         assert_eq!(SamFreqValue::Raw(96_000).wire(false), 96_000);
     }
 
-    // Final review, item 1: route transactions prove a programmed source by
-    // an exact raw read-back. On a SWAP_RATES device that is no proof, so they
-    // never program the frequency there (the generic playback programming
-    // still sets the swapped rate and opens unverified).
+    // Playback route transactions prove a programmed source by an exact raw
+    // read-back. On a SWAP_RATES device that is no proof, so they never
+    // program the frequency there (the generic playback programming still
+    // sets the swapped rate and opens unverified). The capture route
+    // transaction programs through the swapping writer instead
+    // (`a_swap_rates_capture_route_programs_its_source_once`).
     #[test]
-    fn route_transactions_never_program_a_swap_rates_clock() {
+    fn playback_route_transactions_never_program_a_swap_rates_clock() {
         assert!(route_frequency_program_refusal(true, true).is_err());
         assert!(route_frequency_program_refusal(true, false).is_ok());
         assert!(route_frequency_program_refusal(false, true).is_ok());
