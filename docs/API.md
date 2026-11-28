@@ -911,7 +911,12 @@ is rolled back on the units already changed, best effort; a cut (volume down,
 mute) keeps the progress made, so a branch the user turned down or silenced is
 not turned back up. Either way the level published is the loudest unit's, from
 a fresh read or, where a unit cannot be read, from what the library last knew,
-and `muted` is unknown when the units disagree. `set_mute` needs a
+counting a write it could not read back at the louder of the level before and
+the level written; `muted` is unknown when the units disagree. A level at or
+below `range().min_db` lands on that floor, or stays where the primary is when
+that is quieter, so a silent primary stays silent (the others go to their
+minimum). A step down moves every unit down to its follow level or leaves it,
+so units out of step after a cut that stopped part-way come down too. `set_mute` needs a
 writable master mute on every unit, and `muted` reads true only when every unit
 is muted. A one-unit route behaves exactly as before.
 

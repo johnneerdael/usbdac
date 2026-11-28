@@ -846,8 +846,14 @@ impl HardwareVolumeRoute {
         let db = curve.db(primary_raw, &primary.ranges);
         self.units
             .iter()
-            .map(|unit| {
-                if unit.ranges == primary.ranges {
+            .enumerate()
+            .map(|(index, unit)| {
+                if index == 0 {
+                    return primary_raw;
+                }
+                // A silent primary: the others go to their minimum, never the
+                // silence code (follow_db of -inf).
+                if unit.ranges == primary.ranges && primary_raw != crate::volume::RAW_SILENCE {
                     primary_raw
                 } else {
                     curve.follow_db(db, &unit.ranges)
@@ -1030,6 +1036,11 @@ pub(super) fn apply_android_usb_hardware_volume(
                     device, route, generation, &previous, targets, &written, believed, error,
                 );
             }
+            // On a route of several units a channel already at its target is
+            // not written (a silent primary is never sent the silence code).
+            if multi && previous[unit_index][channel_index] == target {
+                continue;
+            }
             written.push((unit_index, channel_index));
             if let Err(error) = write_feature_unit_i16_control(
                 device,
@@ -1043,13 +1054,16 @@ pub(super) fn apply_android_usb_hardware_volume(
                     return Err(error);
                 }
                 // The SET may have reached the DAC: count the louder of both.
-                let was = previous[unit_index][channel_index];
-                believed[unit_index][channel_index] = was.max(target);
+                let known = &mut believed[unit_index][channel_index];
+                *known = (*known).max(target);
                 return stop_route_write(
                     device, route, generation, &previous, targets, &written, believed, error,
                 );
             }
-            believed[unit_index][channel_index] = target;
+            // Not confirmed by a read yet (review round 3, fix 1): the unit may
+            // still be at the louder of before and after.
+            let known = &mut believed[unit_index][channel_index];
+            *known = (*known).max(target);
         }
     }
 
@@ -1062,6 +1076,10 @@ pub(super) fn apply_android_usb_hardware_volume(
         }
         Err(error) => return Err(error),
     };
+    // What the read-back observed is what each unit is at.
+    for (known, &raw) in believed.iter_mut().zip(&raws) {
+        known.iter_mut().for_each(|level| *level = raw);
+    }
     for ((unit, &target), raw) in route.units().iter().zip(targets).zip(raws) {
         if raw != target {
             dev_eprintln!(
@@ -1119,7 +1137,9 @@ fn stop_route_write(
         )
         .is_ok()
         {
-            believed[unit_index][channel_index] = was;
+            // Unconfirmed as well: it moves the belief up, never down.
+            let known = &mut believed[unit_index][channel_index];
+            *known = (*known).max(was);
         }
     }
     publish_or_forget(
@@ -1183,6 +1203,7 @@ pub(crate) fn read_volume_state() -> Result<VolumeState, String> {
 }
 
 /// Sets the primary unit to `target_raw` and every other unit to follow it.
+/// Sets the primary unit to `target_raw` and every other unit to follow it.
 /// Caller holds HARDWARE_VOLUME_MUTEX.
 fn write_volume_raw_locked(
     state: &SessionState,
@@ -1190,18 +1211,37 @@ fn write_volume_raw_locked(
     target_raw: i16,
 ) -> Result<VolumeState, String> {
     // Never below what every unit can follow (review fix 2). A one-unit route
-    // has no such floor.
+    // has no such floor. Review round 3, fix 2: a level at or below the floor
+    // lands on the floor or stays where the primary is if that is quieter, so
+    // a silent primary is never lifted out of silence.
     let target_raw = if route.units().len() > 1 {
-        target_raw.max(route.primary_floor_raw(playback_volume_curve()))
+        let floor = route.primary_floor_raw(playback_volume_curve());
+        if target_raw <= floor {
+            let current = read_channel_volumes(&state.device, route.primary())
+                .inspect_err(|e| set_hardware_volume_error(Some(e.clone())))?;
+            floor.min(current.into_iter().min().unwrap_or(floor))
+        } else {
+            target_raw
+        }
     } else {
         target_raw
     };
     let targets = route.targets(target_raw, playback_volume_curve());
+    write_targets_locked(state, route, &targets)
+}
+
+/// Writes one level per unit (`targets`, in unit order) and publishes the
+/// state read back. Caller holds HARDWARE_VOLUME_MUTEX.
+fn write_targets_locked(
+    state: &SessionState,
+    route: &HardwareVolumeRoute,
+    targets: &[i16],
+) -> Result<VolumeState, String> {
     let snapshot = apply_android_usb_hardware_volume(
         &state.device,
         route,
         state.hardware_volume_generation,
-        &targets,
+        targets,
     )
     .inspect_err(|e| {
         dev_eprintln!("[VolFlow] SET_CUR failed: {e}");
@@ -1233,7 +1273,7 @@ pub(crate) fn write_volume_fraction(fraction: f64) -> Result<VolumeState, String
 pub(crate) fn step_volume(direction: i8, steps: u8) -> Result<VolumeState, String> {
     let _hold = HARDWARE_VOLUME_MUTEX.lock();
     let (state, route) = volume_route()?;
-    let (snapshot, _) = refresh_route_snapshot(&state.device, &route)
+    let (snapshot, raws) = refresh_route_snapshot(&state.device, &route)
         .inspect_err(|e| set_hardware_volume_error(Some(e.clone())))?;
     if direction == 0 {
         let volume = volume_state_of(&snapshot);
@@ -1254,10 +1294,11 @@ pub(crate) fn step_volume(direction: i8, steps: u8) -> Result<VolumeState, Strin
     } else {
         step_target_raw(snapshot.raw, snapshot.volume, direction, steps, ranges)
     };
+    let multi = route.units().len() > 1;
     // The floor of a multi-unit route (review fix 2), but a step down never
     // raises the level (review round 2, fix 3: from the silence code, the
     // floor or the minimum would be louder).
-    let target_raw = if route.units().len() > 1 {
+    let target_raw = if multi {
         target_raw.max(route.primary_floor_raw(playback_volume_curve()))
     } else {
         target_raw
@@ -1267,6 +1308,21 @@ pub(crate) fn step_volume(direction: i8, steps: u8) -> Result<VolumeState, Strin
     } else {
         target_raw
     };
+    if multi && direction < 0 {
+        // Review round 3, fix 3: a step down on a route of several units moves
+        // each unit to its follow target or keeps it where it is if that is
+        // quieter. Units out of step (a cut that stopped part-way) come down
+        // even when the primary is already at the floor; no unit is raised.
+        let targets: Vec<i16> = route
+            .targets(target_raw, playback_volume_curve())
+            .into_iter()
+            .zip(&raws)
+            .map(|(target, &now)| target.min(now))
+            .collect();
+        if targets != raws {
+            return write_targets_locked(&state, &route, &targets);
+        }
+    }
     if target_raw == snapshot.raw {
         let volume = volume_state_of(&snapshot);
         publish_hardware_volume_snapshot(state.hardware_volume_generation, volume)?;
@@ -1926,15 +1982,37 @@ fn align_route_units(
             }
         }
     }
+    // Review round 3, fix 4: the report agrees with the published state, whose
+    // level is the loudest unit's (a unit at its minimum under a silent
+    // primary), and `attenuated` counts every unit.
+    let loudest = route
+        .units()
+        .iter()
+        .zip(&targets)
+        .flat_map(|(unit, raws)| raws.iter().map(|&raw| curve.db(raw, &unit.ranges)))
+        .fold(f64::NEG_INFINITY, f64::max);
     report.applied_db = targets[0]
         .iter()
-        .map(|&raw| curve.db(raw, &primary.ranges))
+        .map(|&raw| curve.db(raw, &primary.ranges).max(loudest))
         .collect();
-    report.attenuated = report
-        .applied_db
-        .iter()
-        .zip(&report.original_db)
-        .any(|(applied, original)| applied < original);
+    let key = original_volume_device_key(device);
+    let records = ORIGINAL_HARDWARE_VOLUME.lock();
+    report.attenuated =
+        route
+            .units()
+            .iter()
+            .zip(&targets)
+            .zip(&current)
+            .any(|((unit, targets), now)| {
+                let originals = records
+                    .peek(&key, unit)
+                    .map(|original| original.channels.clone())
+                    .unwrap_or_else(|| now.clone());
+                targets
+                    .iter()
+                    .zip(&originals)
+                    .any(|(applied, original)| applied < original)
+            });
     Ok(wrote)
 }
 

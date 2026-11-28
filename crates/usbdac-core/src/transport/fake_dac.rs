@@ -29,6 +29,8 @@ pub(crate) struct FakeDac {
     pub fail_writes: bool,
     /// Unit `UNIT` takes this many more SET_CURs, then fails every one after.
     pub writes_before_failing: Option<usize>,
+    /// Once unit `UNIT` has taken a SET_CUR, every read of it fails.
+    pub reads_fail_after_a_write: bool,
     /// Holds the next volume SET_CUR: reports on the sender that it has
     /// arrived, then waits for the receiver before it takes effect.
     pub hold_next_volume_write: Option<(Sender<()>, Receiver<()>)>,
@@ -39,6 +41,8 @@ pub(crate) struct FakeDac {
     pub units: HashMap<u8, FakeUnit>,
     /// Every control transfer that reached the fake, answered or not, in order.
     pub requests: Vec<FakeRequest>,
+    /// Unit `UNIT` has taken a SET_CUR.
+    pub wrote: bool,
 }
 
 /// A Feature Unit other than `UNIT`.
@@ -182,8 +186,12 @@ fn answer(
     if request == UAC1_REQUEST_GET_CUR && !reading {
         return Err(std::io::Error::other("GET_CUR sent as OUT"));
     }
+    if reading && dac.lock().unwrap().reads_fail_after_a_write && dac.lock().unwrap().wrote {
+        return Err(std::io::Error::other("GET_CUR failed"));
+    }
     if !reading {
         let mut fake = dac.lock().unwrap();
+        fake.wrote = true;
         match fake.writes_before_failing.as_mut() {
             Some(0) => return Err(std::io::Error::other("SET_CUR stalled")),
             Some(left) => *left -= 1,
