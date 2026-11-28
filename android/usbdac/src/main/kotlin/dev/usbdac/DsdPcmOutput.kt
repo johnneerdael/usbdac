@@ -10,20 +10,32 @@ import java.nio.ByteBuffer
  * are supported. Source positions are DSD byte-frames at [dsdBitRate] / 8.
  * Construction synthesizes filters and belongs off the audio thread.
  */
-public class DsdPcmOutput(
+public class DsdPcmOutput internal constructor(
     private val target: PcmOutput,
     private val dsdBitRate: Int,
     private val channels: Int,
     private val targetRate: Int,
     private val targetChannels: Int,
-    private val targetLayout: PcmLayout,
-    options: ConversionOptions = ConversionOptions(),
+    /** Significant bits of the target samples, left-justified in [targetSlotBytes]; 0 for float. */
+    targetBits: Int,
+    private val targetSlotBytes: Int,
+    options: ConversionOptions,
 ) : PcmOutput {
+    public constructor(
+        target: PcmOutput,
+        dsdBitRate: Int,
+        channels: Int,
+        targetRate: Int,
+        targetChannels: Int,
+        targetLayout: PcmLayout,
+        options: ConversionOptions = ConversionOptions(),
+    ) : this(target, dsdBitRate, channels, targetRate, targetChannels, targetLayout.bits, targetLayout.slotBytes, options)
+
     private val lock = Any()
     private val handle = run {
         require(options.sourceLayout == null) { "PCM source layout is not valid for native DSD" }
         require(options.ditherSeed == null || options.ditherSeed >= 0) { "dither seed must not be negative" }
-        nativeCall { DsdPcmNative.create(dsdBitRate, channels, targetRate, targetChannels, targetLayout.bits, targetLayout.slotBytes,
+        nativeCall { DsdPcmNative.create(dsdBitRate, channels, targetRate, targetChannels, targetBits, targetSlotBytes,
             if (options.quality == ResampleQuality.HIGH) 0 else 1,
             if (options.narrowing == NarrowingMode.TPDF_DITHER) 0 else 1,
             options.headroomDb, options.ditherSeed ?: -1) }
@@ -87,7 +99,7 @@ public class DsdPcmOutput(
     }
     override val writableBytes: Int get() = synchronized(lock) {
         if (closed) 0 else { targetFailure?.let { throw it }; if (draining) 0 else { pump(); if (pending.hasRemaining()) 0 else {
-            val frames = target.writableBytes.toLong() / (targetChannels * targetLayout.slotBytes)
+            val frames = target.writableBytes.toLong() / (targetChannels * targetSlotBytes)
             (frames * (dsdBitRate / 8L) / targetRate * channels).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         } } }
     }

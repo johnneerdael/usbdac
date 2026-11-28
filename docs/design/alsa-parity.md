@@ -1950,7 +1950,10 @@ the Kotlin `OutputSelector` (`pcmRequestDepth`, `pcmAlternateSupports`) plan
 the alternate as a conversion to its own valid bits, so a 24-bit source on a
 20-bit alternate is lossy and a 16-bit source is bit-exact; the cached Kotlin
 verdict reports `DIRECT` only for an alternate of the request's own
-resolution. Full UAC3 playback (`transport/adc3.rs`) still requires 16, 24 or
+resolution. A DSD-to-PCM conversion onto such a wire targets its own valid
+bits in both the Rust engine (`engine_for`) and Android's `DsdPcmOutput`, and
+the candidate's `meaningful_depth_bits` is capped at the wire's valid bits, so
+a 3/20 candidate reports 20, not 24 (FMT2-2). Full UAC3 playback (`transport/adc3.rs`) still requires 16, 24 or
 32 bits.
 
 ### DoP marker phase across a cancelling flush

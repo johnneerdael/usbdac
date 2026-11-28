@@ -110,6 +110,38 @@ class RealCoreRankingTest {
         }
     }
 
+    // FMT2-2: the driver can plan DSD-to-PCM onto a 3/20 alternate (pcm_request_depth). The
+    // converter targets the wire's own 20 valid bits, left-justified in the 3-byte subslot, as the
+    // core's engine_for does (SampleFormat::int(20, 3)); the low four bits stay zero.
+    @Test fun dsdToPcmOnATwentyBitWireConvertsToTheWiresOwnValidBits() {
+        assumeTrue("host conversion gate requires library loading", System.getenv("USBDAC_TEST_DSD_PCM") == "1")
+        val fake = FakePlatform()
+        val link = fake.attach(fakeDac())
+        val wire = fakeFormat(176_400, 20, 3)
+        val platform = object : OutputPlatform by fake {
+            override fun openDac(dac: DacDeviceInfo, config: DacConfig): dev.usbdac.internal.DirectLink =
+                object : dev.usbdac.internal.DirectLink by link {
+                    override val supportsDriverPlayback = true
+                    override fun resolvePlayback(request: StreamRequest, policy: OutputPolicy, bypassLimits: Boolean) =
+                        DriverPlaybackDecision(wire, "dsd_to_pcm", "lossy", 2, null)
+                }
+        }
+        val selected = OutputSelector(platform, OutputPolicy(force = OutputKind.DIRECT_USB)).open(StreamRequest.dsdNative(2_822_400, 2))
+        try {
+            val input = ByteBuffer.allocateDirect(64 * 1024).apply {
+                var state = 0x1234_5678
+                while (hasRemaining()) { state = state * 1_103_515_245 + 12_345; put((state ushr 16).toByte()) }
+                flip()
+            }
+            while (input.hasRemaining()) assertTrue(selected.write(input) > 0)
+            selected.drain()
+            val bytes = link.streams.single().received
+            assertTrue(bytes.size >= 3 && bytes.size % 6 == 0)
+            assertTrue(bytes.any { it.toInt() != 0 })
+            for (index in bytes.indices step 3) assertEquals("sample at byte $index", 0, bytes[index].toInt() and 0x0f)
+        } finally { selected.close() }
+    }
+
     // PcmOutput.write: the return value equals the position delta, and Media3's
     // AudioSink.handleBuffer must report consumed bytes. The converter consumed source bytes
     // before the target failed, so the count is returned and the failure is rethrown later.
