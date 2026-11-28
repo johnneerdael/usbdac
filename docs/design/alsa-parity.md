@@ -422,6 +422,14 @@ intervals. Allow a two-frame tolerance for packet boundaries and
 fixed-point rounding. Standalone capture and duplex wait for this
 proof before delivering audio. If timing or frame-count proof is lost,
 suppress capture until it recovers or the bounded deadline expires.
+A single packet with an error status, or one that is not whole frames,
+does not lose the proof: it is left out of the measurement (no frames
+and no service time) and only its own frames are dropped and counted in
+`failed_packets` or `malformed_packets`. Linux logs such a packet and
+keeps streaming (`retire_capture_urb`,
+`references/linux/sound/usb/pcm.c` 1335-1339). A packet whose submitted
+length differs from the endpoint's is a geometry change and still
+restarts the proof.
 Exercise two rates on one adaptive alternate during final hardware
 acceptance and confirm the measured cadence follows the rate word.
 

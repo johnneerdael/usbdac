@@ -721,8 +721,10 @@ capture.available_frames() / stats() / state() / last_error() / close()
 - `CaptureStats` keeps the causes of missing input apart: `missing_frames` and the
   failed, short, empty and malformed packet counters describe the bus,
   `overrun_frames` is audio dropped because the reader was too slow,
-  `proof_suppressed_frames` counts valid frames withheld during startup and rate proof,
-  and `device_position_frames()` includes those frames as a lower bound from configuration.
+  `proof_suppressed_frames` counts valid frames withheld during startup and rate proof
+  (a single failed or malformed packet once the rate is proven is only that packet,
+  counted in `failed_packets` or `malformed_packets`; it does not withhold the frames
+  around it), and `device_position_frames()` includes those frames as a lower bound from configuration.
   The presentation timeline begins after the suppressed region. Standalone capture drops
   oldest queued frames on overflow; duplex drops newly arriving frames when its bounded
   owned-frame pool is full. `contention_frames` is retained for compatibility.
