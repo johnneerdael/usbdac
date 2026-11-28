@@ -395,8 +395,12 @@ fn complete_uac2_type_i(extra: &[u8]) -> bool {
                     if general || len != 16 || d[3] == 0 || d[5] != 1 || d[10] == 0 {
                         return false;
                     }
-                    let bits = u32::from_le_bytes([d[6], d[7], d[8], d[9]]);
-                    if bits == 0 || bits & !0x7 != 0 {
+                    // A bitmap with no bit set is PCM, as the scan reads it
+                    // (DESC-1, references/linux/sound/usb/format.c:91-97).
+                    let bits = super::scan::uac2_type_i_formats(u32::from_le_bytes([
+                        d[6], d[7], d[8], d[9],
+                    ]));
+                    if bits & !0x7 != 0 {
                         return false;
                     }
                     general = true;
@@ -1926,6 +1930,22 @@ mod evidence_tests {
         let mut bad_format = descriptor;
         bad_format[21] = 24;
         assert!(!super::complete_uac2_type_i(&bad_format));
+    }
+
+    // DESC-1: a bmFormats with no bit set is PCM, as Linux reads it
+    // (references/linux/sound/usb/format.c:91-97, scan::uac2_type_i_formats),
+    // so the alternate is complete standard Type I shape evidence too.
+    // RAW_DATA (D31) stays non-PCM (format.c:60-66).
+    #[test]
+    fn uac2_type_i_with_no_format_bit_is_complete_pcm_evidence() {
+        let mut no_bit = [
+            16, 0x24, 1, 1, 0, 1, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 6, 0x24, 2, 1, 2, 16,
+        ];
+        no_bit[6] = 0;
+        assert!(super::complete_uac2_type_i(&no_bit));
+        let mut raw_data = no_bit;
+        raw_data[9] = 0x80;
+        assert!(!super::complete_uac2_type_i(&raw_data));
     }
 
     #[test]
