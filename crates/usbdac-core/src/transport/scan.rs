@@ -3056,6 +3056,35 @@ pub(super) fn parse_android_streaming_interface_format(
     parse_streaming_extra(descriptor.protocol_code(), descriptor.extra())
 }
 
+/// A UAC1 Type I wFormatTag as Linux reads it. `TYPE_I_UNDEFINED` (0,
+/// `references/usb-if/text/uac1_frmts10.txt:1404`) and any tag of 64 or more
+/// are played as PCM: "some devices don't define this correctly"
+/// (`references/linux/sound/usb/format.c:43-49` for >= 64, `91-97` for 0,
+/// `parse_audio_format_i_type`). The defined tags 1-5 and the undefined 6-63
+/// keep their value, so A-law, mu-law and unknown low tags never become PCM.
+/// Only Type I descriptors reach this (the parser reads no other format type).
+pub(super) fn uac1_type_i_format_tag(tag: u16) -> u16 {
+    if tag == 0 || tag >= 64 {
+        dev_eprintln!("[USB] UAC1 wFormatTag {tag:#06x} is not a defined Type I format; processed as PCM, as Linux does");
+        FORMAT_TAG_PCM
+    } else {
+        tag
+    }
+}
+
+/// A UAC2 Type I bmFormats as Linux reads it: a bitmap with no bit set is PCM
+/// (`references/linux/sound/usb/format.c:91-97`). RAW_DATA (D31) alone is not
+/// "no bit": Linux marks it `SNDRV_PCM_FMTBIT_SPECIAL` first (`format.c:60-66`),
+/// so it stays a non-PCM alternate, as do A-law, mu-law and reserved bits.
+pub(super) fn uac2_type_i_formats(bits: u32) -> u32 {
+    if bits == 0 {
+        dev_eprintln!("[USB] UAC2 bmFormats 0 has no format bit; processed as PCM, as Linux does");
+        1
+    } else {
+        bits
+    }
+}
+
 pub(super) fn parse_streaming_extra(
     protocol: u8,
     bytes: &[u8],
@@ -3086,14 +3115,18 @@ pub(super) fn parse_streaming_extra(
                 }
                 if is_uac1 {
                     if extra.len() >= 7 {
-                        format_tag = Some(u16::from_le_bytes([extra[5], extra[6]]));
+                        format_tag = Some(uac1_type_i_format_tag(u16::from_le_bytes([
+                            extra[5], extra[6],
+                        ])));
                     }
                 } else if extra.len() >= 16 {
                     if extra[5] != UAC2_FORMAT_TYPE_I {
                         return None;
                     }
                     channels = Some(extra[10] as u16);
-                    let bits = u32::from_le_bytes([extra[6], extra[7], extra[8], extra[9]]);
+                    let bits = uac2_type_i_formats(u32::from_le_bytes([
+                        extra[6], extra[7], extra[8], extra[9],
+                    ]));
                     uac2_formats = Some(bits);
                     format_tag = Some(uac2_primary_format(bits));
                 } else if extra.len() >= 7 {
@@ -4231,5 +4264,91 @@ mod rate_cache_tests {
             assert_eq!(ranges, rates(&[44_100, 48_000]));
         }
         assert_eq!(queries, 1);
+    }
+}
+
+#[cfg(test)]
+mod undefined_format_tests {
+    use super::*;
+
+    /// A UAC2 Type I alternate: AS_GENERAL with `bm_formats`, Format Type I 3/24.
+    fn uac2(bm_formats: u32) -> Vec<u8> {
+        let mut d = vec![16, 0x24, 1, 2, 0, 1];
+        d.extend_from_slice(&bm_formats.to_le_bytes());
+        d.extend_from_slice(&[2, 3, 0, 0, 0, 0]);
+        d.extend_from_slice(&[6, 0x24, 2, 1, 3, 24]);
+        d
+    }
+
+    /// A UAC1 Type I alternate: AS_GENERAL with `tag`, Format Type I 2/16 at 48 kHz.
+    fn uac1(tag: u16) -> Vec<u8> {
+        let mut d = vec![7, 0x24, 1, 1, 1];
+        d.extend_from_slice(&tag.to_le_bytes());
+        d.extend_from_slice(&[11, 0x24, 2, 1, 2, 2, 16, 1, 0x80, 0xbb, 0]);
+        d
+    }
+
+    #[test]
+    fn uac2_bm_formats_zero_is_pcm_as_linux_reads_it() {
+        // references/linux/sound/usb/format.c:91-97.
+        let parsed = parse_streaming_extra(0x20, &uac2(0)).unwrap();
+        assert_eq!(parsed.format_tag, FORMAT_TAG_PCM);
+        assert_eq!(parsed.uac2_formats, Some(1));
+        assert_eq!(alt_format(parsed.format_tag), AltFormat::Pcm);
+    }
+
+    #[test]
+    fn raw_data_and_other_uac2_formats_never_become_pcm() {
+        // RAW_DATA sets SNDRV_PCM_FMTBIT_SPECIAL first (format.c:60-66), and a
+        // defined non-PCM bit is a format of its own.
+        for bits in [0x8000_0000, 8, 16, 0x20] {
+            let parsed = parse_streaming_extra(0x20, &uac2(bits)).unwrap();
+            assert_eq!(parsed.uac2_formats, Some(bits), "bmFormats {bits:#x}");
+            assert_ne!(parsed.format_tag, FORMAT_TAG_PCM, "bmFormats {bits:#x}");
+        }
+    }
+
+    #[test]
+    fn uac1_undefined_and_out_of_range_tags_are_pcm_as_linux_reads_them() {
+        // references/linux/sound/usb/format.c:43-49 (>= 64) and 91-97 (0).
+        for tag in [0u16, 64, 0x1001, 0xffff] {
+            let parsed = parse_streaming_extra(0x00, &uac1(tag)).unwrap();
+            assert_eq!(parsed.format_tag, FORMAT_TAG_PCM, "wFormatTag {tag:#x}");
+        }
+        for tag in [2u16, 3, 4, 5, 6, 63] {
+            let parsed = parse_streaming_extra(0x00, &uac1(tag)).unwrap();
+            assert_eq!(parsed.format_tag, tag, "wFormatTag {tag:#x} is kept");
+        }
+    }
+
+    fn pcm(bit_depth: u8) -> PlaybackFormat {
+        PlaybackFormat {
+            pcm_encoding: PcmEncoding::Signed,
+            sample_rate: 48_000,
+            bit_depth,
+            channels: 2,
+            is_dop: false,
+            dsd_transport: DsdTransportMode::None,
+            dsd_bit_rate: 0,
+        }
+    }
+
+    #[test]
+    fn undefined_format_alternates_are_selected_for_pcm() {
+        let uac2_zero = parse_streaming_extra(0x20, &uac2(0)).unwrap();
+        assert_ne!(
+            transport_compatibility_penalty(&uac2_zero, pcm(24)),
+            u32::MAX
+        );
+        let uac1_zero = parse_streaming_extra(0x00, &uac1(0)).unwrap();
+        assert_ne!(
+            transport_compatibility_penalty(&uac1_zero, pcm(16)),
+            u32::MAX
+        );
+        let raw_only = parse_streaming_extra(0x20, &uac2(0x8000_0000)).unwrap();
+        assert_eq!(
+            transport_compatibility_penalty(&raw_only, pcm(24)),
+            u32::MAX
+        );
     }
 }

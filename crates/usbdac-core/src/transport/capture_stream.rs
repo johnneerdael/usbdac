@@ -294,7 +294,11 @@ fn capture_format(
         return None;
     }
     if as_interface.protocol == 0 {
-        if general.len() != 7 || general[5..7] != [1, 0] || pcm.len() < 8 {
+        if general.len() != 7
+            || uac1_type_i_format_tag(u16::from_le_bytes([general[5], general[6]]))
+                != FORMAT_TAG_PCM
+            || pcm.len() < 8
+        {
             return None;
         }
         let channels = u16::from(pcm[4]);
@@ -334,7 +338,7 @@ fn capture_format(
         if general.len() != 16 || general[5] != 1 || pcm.len() != 6 {
             return None;
         }
-        let formats = u32::from_le_bytes(general[6..10].try_into().ok()?);
+        let formats = uac2_type_i_formats(u32::from_le_bytes(general[6..10].try_into().ok()?));
         if formats & 1 == 0 {
             return None;
         }
@@ -4700,6 +4704,47 @@ mod tests {
         assert!(capture_candidates(&raw, 1, Speed::Full, 44_100, None)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn undefined_type_i_formats_capture_as_pcm() {
+        // references/linux/sound/usb/format.c:43-49, 91-97.
+        let uac1 = configuration(0);
+        let general = uac1.windows(4).position(|w| w == [7, 0x24, 1, 3]).unwrap();
+        for tag in [0u16, 0x0040, 0xffff] {
+            let mut raw = uac1.clone();
+            raw[general + 5..general + 7].copy_from_slice(&tag.to_le_bytes());
+            assert_eq!(
+                capture_candidates(&raw, 1, Speed::Full, 48_000, None)
+                    .unwrap()
+                    .len(),
+                1,
+                "UAC1 wFormatTag {tag:#x}"
+            );
+        }
+        let mut alaw = uac1.clone();
+        alaw[general + 5] = 4;
+        assert!(capture_candidates(&alaw, 1, Speed::Full, 48_000, None)
+            .unwrap()
+            .is_empty());
+
+        let uac2 = configuration(0x20);
+        let general = uac2.windows(4).position(|w| w == [16, 0x24, 1, 3]).unwrap();
+        for (bits, admitted) in [(0u32, true), (0x8000_0000, false), (8, false)] {
+            let mut raw = uac2.clone();
+            raw[general + 6..general + 10].copy_from_slice(&bits.to_le_bytes());
+            let found = capture_candidates(&raw, 1, Speed::High, 48_000, None)
+                .map(|c| c.len())
+                .unwrap_or(0);
+            assert_eq!(found == 1, admitted, "UAC2 bmFormats {bits:#x}");
+        }
+        // The unmodified UAC2 fixture is captured at all on this link.
+        assert_eq!(
+            capture_candidates(&uac2, 1, Speed::High, 48_000, None)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

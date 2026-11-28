@@ -1748,3 +1748,18 @@ a class-1 alternate numbered 2, 3, 5 or 6. Linux's `device_setup` alternate
 skipping (`quirks.c:1522-1621`, which keeps only the Fast Track Pro's 16-bit
 alternate 1 by default) is not ported. Hardware evidence is pending for all
 three devices.
+
+### Undefined Type I format tags
+
+Linux plays a Type I alternate whose format field names no format as PCM:
+a UAC2 `bmFormats` of 0 and a UAC1 `wFormatTag` of 0 (`TYPE_I_UNDEFINED`)
+or of 64 and above (`references/linux/sound/usb/format.c:43-49, 91-97`,
+"some devices don't define this correctly"). The playback parser
+(`transport/scan.rs`, `uac1_type_i_format_tag` and `uac2_type_i_formats`) and
+the capture parser (`capture_format`) now do the same, with a debug log line,
+so such an alternate is published as PCM and can be selected. RAW_DATA alone
+(`bmFormats` D31) stays non-PCM, because Linux marks it
+`SNDRV_PCM_FMTBIT_SPECIAL` before the format-0 test (`format.c:60-66`); the
+defined A-law and mu-law values and the undefined UAC1 tags 6 to 63 also keep
+their meaning. A UAC1 tag of `0xFFFF` was previously read as the library's
+internal native-DSD tag; it is now PCM like any other tag of 64 or more.
