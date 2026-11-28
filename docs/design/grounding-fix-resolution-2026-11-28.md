@@ -169,6 +169,13 @@ Minor follow-ups resolved on this branch afterwards (M1-M4):
 | M3 | The cited `clock.c` blocks are complete: 654-660 (the `ALWAYS_SET_RATE` skip closes at 660) and 606-610 (the writeable check returns at 610), in code comments and here. | `30b79e9` | |
 | M4 | Call-site coverage for the duplex `SWAP_RATES` source: `Attachment::configure_swap_capture_source` runs `configure_swap_capture_source_with` over a small `SwapDuplexClock` trait (input clock, factor proof, raw GET_CUR, wire SET_CUR, GET_RANGE) that the device handle and a test fake implement; the steps and their order are unchanged. Tests pin the whole step sequence: one swapped SET after the factor proof, GET_RANGE and raw original, also when the raw GET_CUR reads the request; the original recorded raw before the SET; nothing after the clock lookup for a root playback owns; `RequireVerifiedRate`, a multiplied clock, a read-only or undescribed source, a missed, empty or failed GET_RANGE and a vanished clock refusing before any SET with their exact errors. | `4258a7b` | `open_capture` and `duplex::prepare_endpoint` are still not driven end to end (see Later). |
 
+Pass-2 fixes (found by the second grounding pass, `docs/design/grounding-pass2-2026-11-28.md`):
+
+| ID | Resolution | Commit | Residual |
+|---|---|---|---|
+| CLK2-1 | UAC2 capture and duplex input take ALSA's single-rate Clock Validity exception, as playback does since CLK-11: a FALSE reading on an internal source with one discrete rate that the terminal names directly is valid (`clock.c` 197-207; capture runs the same `uac_clock_source_is_valid`, 320-326, 692-694). `clock::capture_clock_validity` reuses the playback predicate in the capture route transaction (plain and `SWAP_RATES` frequency steps) and the capture activation before and after the alternate switch; RANGE is read only after a FALSE reading, and a failed read still refuses. | `d1dec12` | UAC3 stays strict (`clock.c` 194). The multiplied current-route proof keeps the strict check, which is equivalent because a multiplied path is never a direct link. Playback selector-route probes (`probe_clock_source`) are not changed. |
+| CAP2-1 | A standalone capture session also claims the other AudioStreaming and MIDIStreaming interfaces of each UAC2 audio function that owns its input (additive `Dac::capture_function_preflight`, `function_interfaces` in the preflight JSON), so the route transaction may change a clock the function shares with its output, as Linux programs a capture-only clock no other open endpoint holds (`endpoint.c` 1335-1355, 1438-1460). The AudioControl claim had already taken them from Android (`card.c` 1112-1119). Kotlin claims them as optional and skips one another driver or `usbfs` connection holds; the LIFE-2 hand-back resets and releases them before AudioControl. When the function is still not owned, the refusal now says so. | `0b07eff` | An interface of the function held by another connection keeps the clock at its current rate (and refuses `SWAP_RATES` capture). A Rust host that claims only `capture_preflight`'s set keeps the old behaviour with the new reason. Duplex claim sets are unchanged. Not checked on hardware (NAI-24 capture, R1, still listed below). |
+
 Later:
 
 - UAC3 playback on a `SWAP_RATES` device does not swap (pre-existing); UAC3 capture on it is refused until it does.
@@ -189,7 +196,9 @@ Hardware validation still needed:
 - one TEAC/Denon delay row (LIFE-1; the delays are not observable over USB/IP);
 - a DoP seek on an implicit-feedback DAC (FMT-1);
 - an Android microphone and MIDI hand-back on two phones, checking logcat for `left USB interface N alone` (LIFE-2);
-- NUX NAI-24 capture and duplex under `SourceBacked`: the swapped SET, the recorded rate and the raw hand-back (R1);
+- NUX NAI-24 capture and duplex under `SourceBacked`: the swapped SET, the recorded rate and the raw hand-back (R1), now including standalone capture on Android with the function claims (CAP2-1);
+- a standalone UAC2 capture at a rate other than the one the clock runs at, on an input+output interface, with logcat showing the function interfaces claimed and handed back (CAP2-1);
+- a Denon DJ controller (or any single-rate internal clock that reads invalid) recording (CLK2-1);
 - a Focusrite or PreSonus Studio capture at a rate one alternate excludes, under `SourceBacked` (R2);
 - an Active Alternate interrupt from a device that stalls the re-read (R4).
 
