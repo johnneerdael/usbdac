@@ -71,13 +71,19 @@ Finalize an archive before offering it for Save or Share. If flushing an optiona
 - On hardware with confirmed support, repeat native DSD and DoP through the direct driver. Check the DAC’s indicated mode or an external capture against the run leg. When hardware supports one mode only, verify unsupported modes and failed claims remain individually diagnosable and the capture stays exportable.
 - Keep the app artifacts, representative reports and anonymized hardware evidence identifiable by build and platform. Label any hardware-dependent result that remains unverified.
 
-The first physical acceptance target is the TOPPING D10 Balanced. Its USB input lists PCM to 384 kHz, DoP through DSD128 and native DSD through DSD256. The SMSL AO300 adds a higher-rate USB PCM and DSD target on a different device. Run the Schiit Modius and Fosi DAC-Q4 as additional PCM coverage and retain the exact device revision and negotiated capabilities in each report. [TOPPING D10 Balanced manual](https://dl.topping.audio/usermanual/d10b.pdf), [SMSL AO300 manual](https://www.smsl-audio.com/upload/portal/download/AO300Manual.pdf), [Schiit Modius introduction](https://www.schiit.com/news/news/introducing-modius), [Fosi DAC-Q4 manual](https://fosiaudio.com/pages/user-instruction-q4).
+The first physical acceptance target was the TOPPING D10 Balanced. Its USB input lists PCM to 384 kHz, DoP through DSD128 and native DSD through DSD256; the 28 November 2026 run passed PCM and DoP but found no native DSD alternate admitted. The SMSL AO300 adds a higher-rate USB PCM and DSD target on a different device. Run the Schiit Modius and Fosi DAC-Q4 as additional PCM coverage and retain the exact device revision and negotiated capabilities in each report. [TOPPING D10 Balanced manual](https://dl.topping.audio/usermanual/d10b.pdf), [SMSL AO300 manual](https://www.smsl-audio.com/upload/portal/download/AO300Manual.pdf), [Schiit Modius introduction](https://www.schiit.com/news/news/introducing-modius), [Fosi DAC-Q4 manual](https://fosiaudio.com/pages/user-instruction-q4).
 
 Use the iBasso DC04 Ultra for the first Android USB-C run, including native DSD up to the rate recognized by the driver. The Hidizs AP80 Pro-X in USB DAC mode provides a second portable USB target and an independent display for checking the received format. [iBasso DC04 Ultra](https://ibassousa.com/ibasso-dc04ultra/), [Hidizs AP80 Pro-X specifications](https://www.hidizs.net/pages/ap80pro-x-specifications).
 
 ### Android hardware evidence
 
-The OnePlus CPH2747 captures on 27 November 2026 reported successful USB delivery and session close for these stereo paths. These captures exercised the exact playback matrix on the stated Android USB transport and do not establish fallback behavior or other host routes. Standard admission probes and physical fallback validation require a fresh run. The DoP results cover the carrier, with decoder lock unobserved.
+The OnePlus CPH2747 captures on 27 and 28 November 2026 reported successful USB
+delivery and session close for these stereo paths. These captures exercised the
+exact playback matrix on the stated Android USB transport and do not establish
+fallback behavior or other host routes. Standard admission probes and physical
+fallback validation require a fresh run. The DoP results cover the carrier, with
+decoder lock unobserved. The structured matrix is in the [hardware validation
+page](../sdk/hardware.md#hardware-matrix).
 
 | USB product | VID:PID and bcdDevice | PCM tested | Native DSD tested | DoP carriers tested |
 | --- | --- | --- | --- | --- |
@@ -85,7 +91,17 @@ The OnePlus CPH2747 captures on 27 November 2026 reported successful USB deliver
 | SMSL USB AUDIO | `152a:85dd`, `0x0315` | 24 and 32 bit through 768 kHz | DSD64 through DSD512 and corresponding 48 kHz-family bit rates | 176.4, 352.8 and 705.6 kHz |
 | Schiit Unison Modius E | `30be:101a`, `0x0100` | 16, 24 and 32 bit through 192 kHz | No admitted cases | 176.4 kHz |
 | Hidizs AP80 Pro-X | `c502:0072`, `0xffff` | 16, 24 and 32 bit from 32 to 384 kHz | DSD64, DSD128 and DSD256 | 176.4 and 352.8 kHz |
+| Topping D10 Balanced | `152a:8750`, `0x0110` | 24 and 32 bit through 384 kHz | No native alternate admitted | 176.4, 192, 352.8 and 384 kHz |
+| Soundcraft Notepad-8FX | `05fc:0031`, `0x0109` | 16 and 24 bit at 44.1 and 48 kHz | Not advertised | Not advertised |
+| AYINO HD950 | `0d8c:000c`, `0x0100` | 16 bit at 44.1 and 48 kHz | Not advertised | Not advertised |
 
 ### macOS hardware evidence
 
-An administrator-authorized run on 27 November 2026 with macOS 15.8.3 arm64 and the iBasso DC04 Ultra (`0661:0883`) observed access denial on the ordinary claim. Whole-device capture and reclaim of interfaces 1 and 2 succeeded. The run reported USB delivery for all 50 exact playback cases: 30 PCM, 8 native DSD including DSD512 and 48 kHz-family rates, and 12 DoP carriers. All 188 exact admission probes were expected rejections; 41 converted fallbacks passed USB verification and 159 had no fallback. Session close returned `Ok(())`. DoP decoder lock and analog output were not observed. The capture is `macOS-DC04U-admin-whole-capture-playback.zip`.
+An administrator-authorized run on 27 November 2026 with macOS 15.8.3 arm64 and the iBasso DC04 Ultra (`0661:0883`) observed access denial on the ordinary claim. Whole-device capture and reclaim of interfaces 1 and 2 succeeded. The run reported USB delivery for all 50 exact playback cases: 30 PCM, 8 native DSD including DSD512 and 48 kHz-family rates, and 12 DoP carriers. All 188 exact admission probes were expected rejections; 41 converted fallbacks passed USB verification and 159 had no fallback. Session close returned `Ok(())`. DoP decoder lock and analog output were not observed. The capture is `macOS-DC04U-admin-whole-capture-playback.zip`. That archive is not in the checked ledger, so it is not counted in the 164 exact cases.
+
+An administrator-authorized run on 28 November 2026 with macOS 27.2.1 arm64 and
+an SMSL A50 Pro (`8888:1719`, bcdDevice `0x0100`) passed 2 of 2 exact UAC1 legs
+at 16-bit/44.1 and 48 kHz. The descriptor has a valid playback alternate on
+interface 1 (endpoint `0x05`), but Android did not detect the same device in a
+separate attempt. The [A50 Pro case](../sdk/hardware.md#a50-pro) records the
+descriptor and the diagnosis.
