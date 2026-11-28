@@ -4045,33 +4045,65 @@ mod volume_unit_set_tests {
         assert_eq!(levels(&dac), (0, -20 * DB));
     }
 
+    /// Review round 2, fix 4: alignment only ever lowers. A primary below
+    /// another unit's minimum could only be made honest by raising it, so the
+    /// route is refused, under Attenuate and Keep alike.
     #[test]
-    fn a_unit_below_another_units_minimum_is_raised_only_up_to_the_ceiling() {
-        // FU 5 cannot go below -60 dB; the primary sits at -70 dB.
+    fn a_primary_below_another_units_minimum_refuses_the_route() {
         let coarse = RawRange {
             min: -60 * DB,
             max: 0,
             resolution: DB,
         };
-        let dac = registered(&[SECOND], 0);
-        dac.dac.lock().unwrap().range = Some(coarse);
-        set_unit(&dac, SECOND, -70 * DB);
-        open_with(&dac, ATTENUATE);
-        assert_eq!(
-            levels(&dac),
-            (-60 * DB, -60 * DB),
-            "still below the ceiling"
-        );
-        assert_eq!(cached_volume_state().unwrap().db, -60.0);
-        drop(dac);
-        // With Keep nothing may be raised: the route cannot be honest, so it
-        // is not offered.
-        let dac = registered(&[SECOND], 0);
-        dac.dac.lock().unwrap().range = Some(coarse);
-        set_unit(&dac, SECOND, -70 * DB);
-        open_with(&dac, crate::config::StartupVolume::Keep);
-        assert!(!has_hardware_volume());
-        assert_eq!(levels(&dac), (0, -70 * DB), "nothing raised");
+        for startup in [ATTENUATE, crate::config::StartupVolume::Keep] {
+            let dac = registered(&[SECOND], 0);
+            dac.dac.lock().unwrap().range = Some(coarse);
+            set_unit(&dac, SECOND, -70 * DB);
+            open_with(&dac, startup);
+            assert!(!has_hardware_volume(), "{startup:?}");
+            let fake = dac.dac.lock().unwrap();
+            assert!(
+                fake.units[&SECOND].volume_writes.is_empty(),
+                "the primary is never raised: {:?}",
+                fake.units[&SECOND].volume_writes
+            );
+        }
+    }
+
+    #[test]
+    fn a_silent_primary_stays_silent_and_the_others_go_to_their_minimum() {
+        for startup in [ATTENUATE, crate::config::StartupVolume::Keep] {
+            let dac = registered(&[SECOND], 0);
+            set_unit(&dac, SECOND, crate::volume::RAW_SILENCE);
+            open_with(&dac, startup);
+            assert!(has_hardware_volume(), "{startup:?}");
+            let fake = dac.dac.lock().unwrap();
+            assert!(fake.units[&SECOND].volume_writes.is_empty(), "{startup:?}");
+            assert_eq!(fake.units[&SECOND].volume[0], crate::volume::RAW_SILENCE);
+            assert_eq!(fake.volume[0], -80 * DB, "{startup:?}");
+            drop(fake);
+            // The reported level is the loudest branch's: FU 5 at its minimum.
+            assert_eq!(cached_volume_state().unwrap().db, -80.0);
+        }
+    }
+
+    #[test]
+    fn an_off_lattice_primary_is_not_rounded_up() {
+        // -40.5 dB on a 1 dB lattice: the step above is -40 dB, louder.
+        let off = -40 * DB - 128;
+        for startup in [ATTENUATE, crate::config::StartupVolume::Keep] {
+            let dac = registered(&[SECOND], 0);
+            set_unit(&dac, SECOND, off);
+            open_with(&dac, startup);
+            let fake = dac.dac.lock().unwrap();
+            assert!(
+                fake.units[&SECOND].volume_writes.is_empty(),
+                "{startup:?}: {:?}",
+                fake.units[&SECOND].volume_writes
+            );
+            assert_eq!(fake.units[&SECOND].volume[0], off);
+            assert_eq!(fake.volume[0], -41 * DB, "{startup:?}: the step below");
+        }
     }
 
     #[test]
@@ -4102,9 +4134,10 @@ mod volume_unit_set_tests {
         );
     }
 
-    /// Review fix 3: a write that fails part-way does not leave branches split.
+    /// Review fixes 3 and round 2: a write that raises and fails part-way is
+    /// rolled back; the published level is the true one.
     #[test]
-    fn a_volume_write_that_fails_on_the_second_unit_restores_the_first() {
+    fn a_volume_raise_that_fails_on_the_second_unit_restores_the_first() {
         let dac = registered(&[SECOND], 0);
         open(&dac, &fan_out());
         assert_eq!(levels(&dac), (-40 * DB, -40 * DB));
@@ -4112,6 +4145,7 @@ mod volume_unit_set_tests {
         dac.dac.lock().unwrap().fail_writes = true;
         assert!(write_volume_db(-20.0).is_err());
         assert_eq!(levels(&dac), (-40 * DB, -40 * DB));
+        assert_eq!(cached_volume_state().unwrap().db, -40.0);
         dac.dac.lock().unwrap().fail_writes = false;
         // FU 5 takes the SET but reads back its old level: the read-back
         // mismatch also restores FU 6, and the published level is the true one.
@@ -4119,6 +4153,45 @@ mod volume_unit_set_tests {
         assert!(write_volume_db(-20.0).is_err());
         assert_eq!(levels(&dac), (-40 * DB, -40 * DB));
         assert_eq!(cached_volume_state().unwrap().db, -40.0);
+    }
+
+    /// Round 2, fix 1: the rollback itself STALLs. The published level is the
+    /// loudest unit's, never the primary's when another branch is louder.
+    #[test]
+    fn a_failed_rollback_publishes_the_loudest_unit() {
+        let dac = registered(&[SECOND], 0);
+        open(&dac, &fan_out());
+        // A raise to -20 dB: the primary (FU 6) takes the SET but stays at
+        // -40 dB, FU 5 takes it, the mismatch rolls the raise back, and FU 5's
+        // restore STALLs.
+        {
+            let mut fake = dac.dac.lock().unwrap();
+            fake.units.get_mut(&SECOND).unwrap().ignore_volume_writes = true;
+            fake.writes_before_failing = Some(1);
+        }
+        assert!(write_volume_db(-20.0).is_err());
+        assert_eq!(levels(&dac), (-20 * DB, -40 * DB), "FU 5's restore STALLed");
+        assert_eq!(
+            cached_volume_state().unwrap().db,
+            -20.0,
+            "the loudest branch"
+        );
+    }
+
+    /// Round 2, fix 2: a lowering that fails part-way keeps what was lowered.
+    #[test]
+    fn a_volume_cut_that_fails_on_the_second_unit_keeps_the_first_lowered() {
+        let dac = registered(&[SECOND], 0);
+        open(&dac, &fan_out());
+        write_volume_db(-20.0).unwrap();
+        dac.dac.lock().unwrap().fail_writes = true;
+        assert!(write_volume_db(-50.0).is_err());
+        assert_eq!(levels(&dac), (-20 * DB, -50 * DB), "FU 6 stays down");
+        assert_eq!(
+            cached_volume_state().unwrap().db,
+            -20.0,
+            "the level of the louder branch"
+        );
     }
 
     #[test]
@@ -4132,6 +4205,43 @@ mod volume_unit_set_tests {
         assert!(fake.muted && fake.units[&SECOND].muted, "both still muted");
         drop(fake);
         assert_eq!(cached_volume_state().unwrap().muted, Some(true));
+    }
+
+    #[test]
+    fn a_mute_that_fails_on_the_second_unit_keeps_the_first_muted() {
+        let dac = registered(&[SECOND], 0);
+        open(&dac, &fan_out());
+        dac.dac.lock().unwrap().fail_writes = true;
+        assert!(write_mute(true).is_err());
+        let fake = dac.dac.lock().unwrap();
+        assert!(
+            fake.units[&SECOND].muted,
+            "the branch that could be silenced is"
+        );
+        assert!(!fake.muted);
+        drop(fake);
+        assert_eq!(
+            cached_volume_state().unwrap().muted,
+            None,
+            "the units disagree"
+        );
+    }
+
+    /// Round 2, fix 5: muting needs no pre-read, so a mute GET_CUR that would
+    /// fail cannot stop it.
+    #[test]
+    fn muting_reads_nothing_before_it_writes() {
+        let dac = registered(&[SECOND], 0);
+        open(&dac, &fan_out());
+        dac.dac.lock().unwrap().requests.clear();
+        write_mute(true).unwrap();
+        let fake = dac.dac.lock().unwrap();
+        let first = fake.requests.first().copied().unwrap();
+        assert!(
+            first.is_set() && first.selector == 0x0100,
+            "{:?}",
+            fake.requests
+        );
     }
 
     #[test]
@@ -4231,6 +4341,37 @@ mod volume_unit_set_tests {
             vec![(0, -40 * DB), (0, -20 * DB), (0, -15 * DB), (0, 0)]
         );
         assert_eq!(fake.mute_writes, vec![true]);
+    }
+
+    /// Round 2, fix 3: on a one-unit route a step down from the silence code
+    /// writes nothing (it must never raise the level out of silence).
+    #[test]
+    fn a_step_down_from_silence_writes_nothing() {
+        let dac = Registered::new(false, true);
+        dac.dac.lock().unwrap().volume = [crate::volume::RAW_SILENCE; 3];
+        let state = step_volume(-1, 16).unwrap();
+        assert_eq!(state.db, f64::NEG_INFINITY);
+        assert!(dac.dac.lock().unwrap().volume_writes.is_empty());
+    }
+
+    /// The same on a multi-unit route with a silent primary.
+    #[test]
+    fn a_step_down_from_a_silent_primary_writes_nothing() {
+        let dac = registered(&[SECOND], 0);
+        set_unit(&dac, SECOND, crate::volume::RAW_SILENCE);
+        open(&dac, &fan_out());
+        dac.dac
+            .lock()
+            .unwrap()
+            .units
+            .get_mut(&SECOND)
+            .unwrap()
+            .volume_writes
+            .clear();
+        dac.dac.lock().unwrap().volume_writes.clear();
+        step_volume(-1, 16).unwrap();
+        let fake = dac.dac.lock().unwrap();
+        assert!(fake.volume_writes.is_empty() && fake.units[&SECOND].volume_writes.is_empty());
     }
 
     #[test]

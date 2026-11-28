@@ -27,6 +27,8 @@ pub(crate) struct FakeDac {
     pub ignore_volume_writes: bool,
     /// Fails every SET_CUR (volume and mute) of unit `UNIT`, as a STALL would.
     pub fail_writes: bool,
+    /// Unit `UNIT` takes this many more SET_CURs, then fails every one after.
+    pub writes_before_failing: Option<usize>,
     /// Holds the next volume SET_CUR: reports on the sender that it has
     /// arrived, then waits for the receiver before it takes effect.
     pub hold_next_volume_write: Option<(Sender<()>, Receiver<()>)>,
@@ -51,6 +53,8 @@ pub(crate) struct FakeUnit {
     pub ignore_volume_writes: bool,
     /// Fails every SET_CUR (volume and mute), as a STALL would.
     pub fail_writes: bool,
+    /// Takes this many more SET_CURs, then fails every one after them.
+    pub writes_before_failing: Option<usize>,
 }
 
 impl FakeUnit {
@@ -62,6 +66,7 @@ impl FakeUnit {
             volume_writes: Vec::new(),
             ignore_volume_writes: false,
             fail_writes: false,
+            writes_before_failing: None,
         }
     }
 }
@@ -177,8 +182,16 @@ fn answer(
     if request == UAC1_REQUEST_GET_CUR && !reading {
         return Err(std::io::Error::other("GET_CUR sent as OUT"));
     }
-    if !reading && dac.lock().unwrap().fail_writes {
-        return Err(std::io::Error::other("SET_CUR stalled"));
+    if !reading {
+        let mut fake = dac.lock().unwrap();
+        match fake.writes_before_failing.as_mut() {
+            Some(0) => return Err(std::io::Error::other("SET_CUR stalled")),
+            Some(left) => *left -= 1,
+            None => {}
+        }
+        if fake.fail_writes {
+            return Err(std::io::Error::other("SET_CUR stalled"));
+        }
     }
     match (selector, reading) {
         (VOLUME_SELECTOR, true) => {
@@ -244,6 +257,13 @@ fn answer_unit(
 ) -> std::io::Result<usize> {
     let mut dac = dac.lock().unwrap();
     let state = dac.units.get_mut(&unit).expect("checked above");
+    if !reading {
+        match state.writes_before_failing.as_mut() {
+            Some(0) => return Err(std::io::Error::other("SET_CUR stalled")),
+            Some(left) => *left -= 1,
+            None => {}
+        }
+    }
     if !reading && state.fail_writes {
         return Err(std::io::Error::other("SET_CUR stalled"));
     }

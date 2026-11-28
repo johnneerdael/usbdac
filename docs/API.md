@@ -893,20 +893,25 @@ with a usable volume, walking from the input. A unit above a fan-out is the unit
 of every path through it; units in series behind the chosen one are not touched
 (no start-up step, no writes, no hand-back). A terminal that feeds a headphone
 and a speaker output through a separate unit each has a route of two units. The
-first unit the topology walk meets is the primary: its range is `range()` and
-its level is what `get()` reports. Writes drive every unit of the route: a unit
+first unit the topology walk meets is the primary: its range is `range()`, and
+`get()` reports the level of the loudest unit (the primary's when they are in
+step), so the reported level is an upper bound on every branch. Writes drive every unit of the route: a unit
 with the primary's ranges takes the same raw value; a unit with other ranges
 takes the primary's level in dB, rounded down to its own step and clamped to its
 own range. The control never sets the primary below the highest minimum of the
 route's units (`range().min_db` is that level), so no unit is ever clamped up
-above the primary: the reported level is an upper bound on every branch. After
-the start-up step every unit is brought to the quietest unit's level (with
-`StartupVolume::Keep` too); a unit is only lowered for that, except that the
-primary may be raised up to the route's highest minimum when it sits below it,
-and only with `Attenuate` and not above the ceiling. A route whose units cannot
-be brought to one such level is not offered. A write, mute or unmute that fails
-part-way on one unit puts the units already changed back (best effort) and
-publishes the level the DAC then reads. `set_mute` needs a
+above the primary. After the start-up step every unit is brought down to the
+quietest unit's level (with `StartupVolume::Keep` too), on each unit's own
+steps; alignment only ever lowers. A silent primary (CUR 0x8000) stays silent
+and the other units go to their minimum. A primary below another unit's minimum
+could only be made honest by raising it, so such a route is not offered. A step
+down never raises the level (from the silence code, a one-unit route writes
+nothing). When a write fails part-way on one unit, a raise (volume up, unmute)
+is rolled back on the units already changed, best effort; a cut (volume down,
+mute) keeps the progress made, so a branch the user turned down or silenced is
+not turned back up. Either way the level published is the loudest unit's, from
+a fresh read or, where a unit cannot be read, from what the library last knew,
+and `muted` is unknown when the units disagree. `set_mute` needs a
 writable master mute on every unit, and `muted` reads true only when every unit
 is muted. A one-unit route behaves exactly as before.
 
