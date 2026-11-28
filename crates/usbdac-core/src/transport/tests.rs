@@ -4120,3 +4120,121 @@ mod volume_unit_set_tests {
         assert!(dac.dac.lock().unwrap().requests_to(SECOND).is_empty());
     }
 }
+
+/// VOL-3: a stream whose volume discovery fails keeps the route found before
+/// only when its terminal resolves to the same units; otherwise the route goes,
+/// so the required-volume guard refuses the stream instead of letting it play
+/// through a unit that was never lowered.
+#[cfg(test)]
+mod volume_rediscovery_tests {
+    use super::fake_dac::UNIT;
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    const OTHER: u8 = 6;
+
+    fn through(unit: u8) -> AudioControlTopology {
+        topology(
+            AudioControlProtocol::Uac2,
+            &[(unit, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(10, unit, 0x0302)],
+        )
+    }
+
+    fn rediscover(topology: &AudioControlTopology) {
+        let _hold = HARDWARE_VOLUME_MUTEX.lock();
+        let discovered =
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), topology, USB_IT, 2);
+        assert!(discovered.is_err(), "{discovered:?}");
+        settle_discovered_volume_route(&fake_dac::device(), discovered);
+    }
+
+    fn error() -> String {
+        SESSION_STATE
+            .lock()
+            .as_ref()
+            .and_then(|state| state.hardware_volume_error.clone())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_failed_discovery_on_other_units_drops_the_route_and_the_stream_is_refused() {
+        // Open found FU 5 through the first playback stream and lowered it.
+        let dac = registered(&[], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &through(UNIT), 2);
+        assert!(has_hardware_volume());
+        // The stream that opens plays through FU 6, whose RANGE read fails.
+        rediscover(&through(OTHER));
+        assert!(!has_hardware_volume(), "FU 6 was never lowered");
+        assert_eq!(
+            ensure_volume_if_required(true),
+            Err(crate::Error::VolumeUnavailable)
+        );
+        assert!(error().contains("unit=6"), "{}", error());
+        assert_eq!(dac.dac.lock().unwrap().volume[0], -40 * 256);
+    }
+
+    #[test]
+    fn a_failed_discovery_on_the_same_units_keeps_the_route() {
+        let dac = registered(&[], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &through(UNIT), 2);
+        let generation = dac.generation();
+        dac.dac.lock().unwrap().unreachable = true;
+        rediscover(&through(UNIT));
+        dac.dac.lock().unwrap().unreachable = false;
+        assert!(has_hardware_volume(), "the same unit, already lowered");
+        assert_eq!(dac.generation(), generation, "not a new route");
+        assert_eq!(ensure_volume_if_required(true), Ok(()));
+        assert!(!error().is_empty(), "the failure is still reported");
+    }
+
+    #[test]
+    fn a_wider_stream_on_the_same_per_channel_unit_is_not_the_same_route() {
+        // FU 5 has no master volume: the stereo route at open drives channels 1
+        // and 2 only, so a six-channel stream whose discovery fails cannot keep it.
+        let per_channel = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[0, 0b1100, 0b1100])],
+            &[(10, UNIT, 0x0302)],
+        );
+        let dac = registered(&[], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &per_channel, 2);
+        assert!(has_hardware_volume());
+        {
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            let resolved = VolumeUnitSet {
+                interface_number: fake_dac::INTERFACE,
+                unit_ids: vec![UNIT],
+                channels: 6,
+            };
+            settle_discovered_volume_route(
+                &fake_dac::device(),
+                Err(VolumeDiscoveryError {
+                    message: "RANGE read failed".into(),
+                    unit_set: Some(resolved),
+                }),
+            );
+        }
+        assert!(!has_hardware_volume());
+    }
+
+    #[test]
+    fn a_failure_before_the_units_are_known_drops_the_route() {
+        let dac = registered(&[], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &through(UNIT), 2);
+        {
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            settle_discovered_volume_route(
+                &fake_dac::device(),
+                Err("USB playback AudioControl topology is missing or ambiguous"
+                    .to_string()
+                    .into()),
+            );
+        }
+        assert!(!has_hardware_volume());
+        assert_eq!(
+            ensure_volume_if_required(true),
+            Err(crate::Error::VolumeUnavailable)
+        );
+    }
+}

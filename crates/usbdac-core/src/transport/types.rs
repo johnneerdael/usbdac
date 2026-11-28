@@ -167,6 +167,21 @@ pub(super) struct ClockApplyOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HardwareVolumeRoute {
     pub(super) units: Vec<HardwareVolumeControl>,
+    /// The candidate units the descriptors put on the route, which `units`
+    /// were built from.
+    pub(super) unit_set: VolumeUnitSet,
+}
+
+/// The Feature Units a stream's terminal resolves to from the descriptors
+/// alone, before any control transfer: the AudioControl interface, the unit
+/// IDs, sorted, and the stream's channel count (a unit without a master volume
+/// is driven per channel, so a wider stream needs more of its channels). Two
+/// streams with the same set play through the same units and channels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VolumeUnitSet {
+    pub(super) interface_number: u8,
+    pub(super) unit_ids: Vec<u8>,
+    pub(super) channels: u16,
 }
 
 /// One Feature Unit of a [`HardwareVolumeRoute`].

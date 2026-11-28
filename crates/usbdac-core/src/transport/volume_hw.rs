@@ -513,6 +513,24 @@ pub(super) fn volume_unit_candidates<'a>(
     candidates
 }
 
+/// A volume discovery that failed, with the unit set the stream's terminal
+/// resolved to if the descriptors got that far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct VolumeDiscoveryError {
+    pub(super) message: String,
+    pub(super) unit_set: Option<VolumeUnitSet>,
+}
+
+impl From<String> for VolumeDiscoveryError {
+    /// A failure before the unit set was known.
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            unit_set: None,
+        }
+    }
+}
+
 /// The volume route of `terminal_link`: every candidate unit
 /// ([`volume_unit_candidates`]) that has a usable volume control. The first is
 /// the route's primary, the unit a single-unit walk found.
@@ -521,9 +539,17 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
     topology: &AudioControlTopology,
     terminal_link: u8,
     channels: u16,
-) -> Result<Option<HardwareVolumeRoute>, String> {
+) -> Result<Option<HardwareVolumeRoute>, VolumeDiscoveryError> {
+    let candidates = volume_unit_candidates(device, topology, terminal_link);
+    let mut unit_ids: Vec<u8> = candidates.iter().map(|unit| unit.b_unit_id).collect();
+    unit_ids.sort_unstable();
+    let unit_set = VolumeUnitSet {
+        interface_number: topology.interface_number,
+        unit_ids,
+        channels,
+    };
     let mut units = Vec::new();
-    for feature_unit in volume_unit_candidates(device, topology, terminal_link) {
+    for feature_unit in candidates {
         match build_hardware_volume_control_from_feature_unit(
             device,
             topology,
@@ -539,10 +565,15 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
                 log_warn!("[USB] Optional mixer unit {} unavailable: {}; startup attenuation and mandatory control failures remain strict",
                     feature_unit.b_unit_id,error);
             }
-            Err(error) => return Err(error),
+            Err(message) => {
+                return Err(VolumeDiscoveryError {
+                    message,
+                    unit_set: Some(unit_set),
+                })
+            }
         }
     }
-    Ok(HardwareVolumeRoute::new(units))
+    Ok(HardwareVolumeRoute::new(units, unit_set))
 }
 
 pub(super) fn discover_android_usb_hardware_volume_control(
@@ -552,7 +583,7 @@ pub(super) fn discover_android_usb_hardware_volume_control(
     interface_number: u8,
     channels: u16,
     clock_interface: Option<u8>,
-) -> Result<Option<HardwareVolumeRoute>, String> {
+) -> Result<Option<HardwareVolumeRoute>, VolumeDiscoveryError> {
     let terminal =
         terminal_link.ok_or_else(|| "no playback terminal link for USB volume".to_string())?;
     let config = descriptors
@@ -590,7 +621,9 @@ pub(super) fn discover_android_usb_hardware_volume_control(
         })
         .collect();
     if matches.len() != 1 {
-        return Err("USB playback AudioControl topology is missing or ambiguous".to_string());
+        return Err("USB playback AudioControl topology is missing or ambiguous"
+            .to_string()
+            .into());
     }
     discover_hardware_volume_control_for_terminal(device, matches[0], terminal, channels)
 }
@@ -679,14 +712,27 @@ impl HardwareVolumeControl {
 
 impl From<HardwareVolumeControl> for HardwareVolumeRoute {
     fn from(unit: HardwareVolumeControl) -> Self {
-        Self { units: vec![unit] }
+        Self {
+            unit_set: VolumeUnitSet {
+                interface_number: unit.interface_number,
+                unit_ids: vec![unit.feature_unit_id],
+                // A unit built outside the walk (tests) names no channel count.
+                channels: 0,
+            },
+            units: vec![unit],
+        }
     }
 }
 
 impl HardwareVolumeRoute {
     /// `None` for no units: the route has no hardware volume.
-    pub(super) fn new(units: Vec<HardwareVolumeControl>) -> Option<Self> {
-        (!units.is_empty()).then_some(Self { units })
+    pub(super) fn new(units: Vec<HardwareVolumeControl>, unit_set: VolumeUnitSet) -> Option<Self> {
+        (!units.is_empty()).then_some(Self { units, unit_set })
+    }
+
+    /// The descriptor-level unit set the route was built from.
+    pub(super) fn unit_set(&self) -> &VolumeUnitSet {
+        &self.unit_set
     }
 
     /// The unit whose range is the control's range and whose level is reported.
@@ -1053,24 +1099,47 @@ pub(super) fn refresh_stream_volume_control(
         channels,
         clock_interface,
     );
-    let control = match discovered {
-        Ok(control) => {
-            set_hardware_volume_error(if control.is_none() {
+    settle_discovered_volume_route(device, discovered);
+}
+
+/// What a stream's volume discovery leaves installed. Caller holds
+/// HARDWARE_VOLUME_MUTEX.
+pub(super) fn settle_discovered_volume_route(
+    device: &UsbDevice,
+    discovered: Result<Option<HardwareVolumeRoute>, VolumeDiscoveryError>,
+) {
+    let route = match discovered {
+        Ok(route) => {
+            set_hardware_volume_error(if route.is_none() {
                 Some("no writable volume on the active USB playback topology".to_string())
             } else {
                 None
             });
-            control
+            route
         }
         Err(error) => {
-            log_error!("[USB] Hardware volume discovery failed: {}", error);
-            set_hardware_volume_error(Some(error));
-            // Keep whatever route was found before; a failed rediscovery is not
-            // proof that the volume went away.
+            log_error!("[USB] Hardware volume discovery failed: {}", error.message);
+            // A failed rediscovery is not proof that the volume went away, so a
+            // route on the same units (already lowered, read back) stays. On any
+            // other units, or when the descriptors did not get as far as naming
+            // them, the stream may play through a unit the start-up step never
+            // lowered: the route goes, so the required-volume guard
+            // (`ensure_volume_if_required`, decisions-volume.md §11) refuses it.
+            // No ALSA counterpart: ALSA has no start-up attenuation.
+            let same_units = SESSION_STATE
+                .lock()
+                .as_ref()
+                .and_then(|state| state.hardware_volume_control.as_ref())
+                .zip(error.unit_set.as_ref())
+                .is_some_and(|(installed, resolved)| installed.unit_set() == resolved);
+            if !same_units {
+                install_volume_control(None);
+            }
+            set_hardware_volume_error(Some(error.message));
             return;
         }
     };
-    adopt_volume_control(device, control);
+    adopt_volume_control(device, route);
 }
 
 /// Installs what discovery found as the route volume calls use, records the
