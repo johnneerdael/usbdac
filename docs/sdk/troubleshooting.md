@@ -96,7 +96,9 @@ USB permission is per device and asked at run time.
 3. Check that no other app (or an earlier session of yours) holds the DAC.
 4. Read the `usbdac` log for the interface number that failed.
 
-On release the library returns the streaming interfaces to alternate setting 0 and calls `releaseInterface`, which also asks Android to take its driver back. If the DAC does not come back as an Android audio output after `close()`, replug it.
+On release the library returns the streaming interfaces to alternate setting 0 and calls `releaseInterface`, which also asks Android to take its driver back. It also takes and releases the device's other audio streaming, MIDI and AudioControl interfaces before the AudioControl interface it claimed, so that Android's driver binds them again. If the DAC does not come back as an Android audio output after `close()`, replug it.
+
+**The microphone or MIDI port disappears while a session is open.** This is expected. A session claims AudioControl, and Android's USB audio driver then drops the whole device, the microphone and MIDI included, even though the session does not use them. They come back when the session closes. If they are still missing after `close()`, check the `usbdac` log for `could not give USB interface N back to Android`, and replug. Another app that holds one of those interfaces itself loses it when the session closes.
 
 ## Nothing plays
 

@@ -378,7 +378,7 @@ To make the system volume panel and the background volume keys drive the DAC thr
         }
 ```
 
-`DacStream.close()` releases only the stream. The session, the volume and the claim stay, and you can open another stream. `DacSession.close()` also hands the volume back (by default it writes back the level the DAC had before the library first changed it), releases the interfaces, asks Android to rebind its USB audio driver, and closes the USB connection. Closing takes about 100 ms or more.
+`DacStream.close()` releases only the stream. The session, the volume and the claim stay, and you can open another stream. `DacSession.close()` also hands the volume back (by default it writes back the level the DAC had before the library first changed it), releases the interfaces, asks Android to rebind its USB audio driver, and closes the USB connection. While a session is open, Android cannot use a microphone or MIDI port on the same device either, because its driver drops the whole device when the library takes the AudioControl interface. Closing gives those back too, without a replug. Closing takes about 100 ms or more.
 
 ## 10. Threading
 

@@ -1,0 +1,159 @@
+package dev.usbdac.internal
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The claim set and the release set of a session (LIFE-2): which interfaces a session takes
+ * from Android, and the order in which it gives them, and every other interface of the audio
+ * function, back.
+ */
+class UsbHandBackTest {
+    private val audio = 1
+    private val vendor = 0xff
+
+    private fun control(id: Int) = InterfaceInfo(id, 0, audio, 0x01, false)
+    private fun idle(id: Int, cls: Int = audio) = InterfaceInfo(id, 0, cls, 0x02, false)
+    private fun playback(id: Int, alt: Int = 1) = InterfaceInfo(id, alt, audio, 0x02, true)
+    private fun capture(id: Int, alt: Int = 1) = InterfaceInfo(id, alt, audio, 0x02, false, true)
+    private fun midi(id: Int, cls: Int = audio) = InterfaceInfo(id, 0, cls, 0x03, false)
+    private fun hid(id: Int) = InterfaceInfo(id, 0, 3, 0, false, true)
+
+    /** A USB-C headset dongle: playback, a microphone, MIDI and HID buttons. */
+    private val headset = listOf(
+        control(0), idle(1), playback(1), playback(1, 2), idle(2), capture(2), midi(3), hid(4),
+    )
+
+    private fun reset(id: Int) = HandBackStep.Reset(id)
+    private fun release(id: Int) = HandBackStep.Release(id)
+    private fun detach(id: Int) = HandBackStep.Detach(id)
+    private fun releaseDetached(id: Int) = HandBackStep.ReleaseDetached(id)
+
+    @Test
+    fun aPlaybackSessionClaimsOnlyControlAndPlayback() {
+        val plan = planClaims(headset)!!
+        assertEquals(listOf(0, 1), plan.allIds)
+    }
+
+    @Test
+    fun aPlaybackSessionGivesBackTheMicrophoneAndMidiBeforeItsAudioControl() {
+        val steps = planHandBack(claimed = listOf(control(0), idle(1)), active = headset)
+        assertEquals(
+            listOf(reset(1), release(1), detach(2), detach(3), releaseDetached(2), releaseDetached(3), release(0)),
+            steps,
+        )
+    }
+
+    @Test
+    fun aCaptureSessionGivesBackPlaybackAndMidi() {
+        val plan = planCaptureClaims(headset, listOf(0), listOf(2))!!
+        assertEquals(listOf(0, 2), plan.allIds)
+        val steps = planHandBack(claimed = listOf(control(0), idle(2)), active = headset)
+        assertEquals(
+            listOf(reset(2), release(2), detach(1), detach(3), releaseDetached(1), releaseDetached(3), release(0)),
+            steps,
+        )
+    }
+
+    @Test
+    fun aDuplexSessionOwnsEveryStreamAndGivesBackOnlyMidi() {
+        val steps = planHandBack(claimed = listOf(control(0), idle(1), idle(2)), active = headset)
+        assertEquals(
+            listOf(reset(2), release(2), reset(1), release(1), detach(3), releaseDetached(3), release(0)),
+            steps,
+        )
+    }
+
+    @Test
+    fun anImplicitFeedbackClaimIsReleasedFirstAsBefore() {
+        // claimOptional appends the IN interface after the base claims.
+        val steps = planHandBack(claimed = listOf(control(0), idle(1), idle(2)), active = headset.filterNot { it.id == 3 })
+        assertEquals(listOf(reset(2), release(2), reset(1), release(1), release(0)), steps)
+    }
+
+    @Test
+    fun aDeviceWithOnlyControlAndPlaybackKeepsTheOriginalOrder() {
+        val dac = listOf(control(0), idle(1), playback(1))
+        assertEquals(listOf(reset(1), release(1), release(0)), planHandBack(listOf(control(0), idle(1)), dac))
+    }
+
+    @Test
+    fun aVendorRoutingInterfaceClaimedAfterControlIsStillReleasedBeforeIt() {
+        val scarlett = InterfaceInfo(3, 0, vendor, 0, false)
+        val dac = listOf(control(0), idle(1), playback(1), scarlett)
+        assertEquals(
+            listOf(reset(1), release(1), reset(3), release(3), release(0)),
+            planHandBack(listOf(control(0), scarlett, idle(1)), dac),
+        )
+    }
+
+    @Test
+    fun vendorClassStreamingAndMidiInterfacesAreGivenBackAsAlsaBindsThem() {
+        // card.c snd_usb_create_stream binds AUDIO or VENDOR_SPEC class with subclass 2 or 3.
+        val device = listOf(control(0), idle(1), playback(1), idle(2, vendor), midi(3, vendor),
+            InterfaceInfo(4, 0, vendor, 0, false), hid(5))
+        assertEquals(
+            listOf(reset(1), release(1), detach(2), detach(3), releaseDetached(2), releaseDetached(3), release(0)),
+            planHandBack(listOf(control(0), idle(1)), device),
+        )
+    }
+
+    @Test
+    fun anotherAudioControlOfTheCardIsDetachedBeforeAnyAudioControlIsReprobed() {
+        // Two functions on one card: the capture session claims only the owning AudioControl.
+        val device = listOf(control(0), idle(1), playback(1), control(4), idle(5), capture(5))
+        assertEquals(
+            listOf(reset(5), release(5), detach(0), detach(1), releaseDetached(1), releaseDetached(0), release(4)),
+            planHandBack(listOf(control(4), idle(5)), device),
+        )
+    }
+
+    @Test
+    fun withoutAnAudioControlClaimNothingElseIsTouched() {
+        val pioneer = listOf(InterfaceInfo(0, 0, vendor, 0, false), InterfaceInfo(0, 1, vendor, 0, true, true), midi(1))
+        assertEquals(listOf(reset(0), release(0)), planHandBack(listOf(pioneer[0]), pioneer))
+    }
+
+    @Test
+    fun aMissingDetachSkipsItsReleaseAndIsNotAFailure() {
+        val io = FakeIo(detachFails = setOf(2))
+        val failures = runHandBack(
+            listOf(reset(1), release(1), detach(2), detach(3), releaseDetached(2), releaseDetached(3), release(0)), io,
+        )
+        assertTrue(failures.isEmpty())
+        assertEquals(listOf("reset 1", "release 1", "detach 2", "detach 3", "release 3", "release 0"), io.calls)
+    }
+
+    @Test
+    fun everyStepRunsAndEveryOwnedFailureIsReported() {
+        val io = FakeIo(resetFails = setOf(1), releaseFails = setOf(3, 0), throwOn = setOf("release 1"))
+        val failures = runHandBack(
+            listOf(reset(1), release(1), detach(3), releaseDetached(3), release(0)), io,
+        )
+        assertEquals(listOf("reset 1", "release 1", "detach 3", "release 3", "release 0"), io.calls)
+        assertEquals(4, failures.size)
+        assertEquals(
+            listOf("could not reset USB interface 1", "could not release USB interface 1",
+                "could not give USB interface 3 back to Android", "could not release USB interface 0"),
+            failures.map { it.detail },
+        )
+    }
+
+    private class FakeIo(
+        val resetFails: Set<Int> = emptySet(),
+        val releaseFails: Set<Int> = emptySet(),
+        val detachFails: Set<Int> = emptySet(),
+        val throwOn: Set<String> = emptySet(),
+    ) : HandBackIo {
+        val calls = mutableListOf<String>()
+        private fun call(name: String, id: Int, fails: Set<Int>): Boolean {
+            calls += "$name $id"
+            if ("$name $id" in throwOn) throw IllegalStateException("$name $id")
+            return id !in fails
+        }
+        override fun reset(id: Int) = call("reset", id, resetFails)
+        override fun release(id: Int) = call("release", id, releaseFails)
+        override fun detach(id: Int) = call("detach", id, detachFails)
+    }
+}

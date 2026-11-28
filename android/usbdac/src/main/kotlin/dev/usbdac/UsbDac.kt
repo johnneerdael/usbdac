@@ -220,7 +220,9 @@ public object UsbDac {
      * Pass an advertised `configurationId` to select it explicitly before claims; null keeps
      * the active configuration. Selection and restoration require GET_CONFIGURATION readback.
      * Native descriptor preflight claims only supported PCM IN interfaces and their owning
-     * AudioControl interfaces in the active configuration. Call off the main thread.
+     * AudioControl interfaces in the active configuration. Claiming AudioControl takes the whole
+     * USB audio function away from Android, playback and MIDI included, until close, which hands
+     * every audio interface of the function back. Call off the main thread.
      */
     public fun openCapture(context: Context, device: DacDeviceInfo, config: DacConfig = DacConfig()): DacCaptureSession =
         openCapture(context, device, config, configurationId = null)
@@ -316,7 +318,11 @@ public object UsbDac {
      * finds the volume control. It does not touch the clock and starts no audio. It blocks for
      * tens of milliseconds or more: **call it off the main thread**.
      *
-     * Android's system audio stops using the DAC while the session is open. The session keeps the
+     * Android's system audio stops using the DAC while the session is open, and a microphone or
+     * MIDI port on the same device is gone from Android too, although the session does not claim
+     * it: Android's driver drops the whole USB audio device when it loses AudioControl. Closing
+     * gives every audio interface of the device back, so Android re-creates it with its microphone
+     * and MIDI, without a replug. The session keeps the
      * USB connection until [DacSession.close].
      *
      * @throws DacException [DacErrorCode.PERMISSION_DENIED] without USB permission,

@@ -74,7 +74,12 @@ Android host using Rust directly does the following:
 4. Pass `connection.fileDescriptor` and the resulting `DeviceInfo` to
    `Dac::open`. The library duplicates the descriptor. The host keeps its
    connection open until the `Dac` is closed or dropped, then releases the
-   interfaces.
+   interfaces: streaming interfaces first, then every other audio streaming,
+   MIDI and AudioControl interface of the device that it did not claim (claim
+   each with `claimInterface(iface, true)` and release it), and its
+   AudioControl interface last. Without that middle step Android re-creates the
+   card without its microphone and MIDI until a replug, as `UsbDac` sessions
+   avoid (`android/usbdac/.../internal/UsbInterfaces.kt`, `planHandBack`).
 
 `DeviceInfo.claimed_interfaces` holds the actual successful claims for the
 active configuration. It includes the required control and playback interfaces

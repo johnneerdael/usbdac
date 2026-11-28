@@ -202,6 +202,50 @@ once, after the call succeeds. Each retry is logged as
 hand-back in `UsbInterfaces.kt` uses Android's `setInterface` and does not
 retry.
 
+### Android hand-back of the whole card
+
+The Kotlin SDK claims only the interfaces a session drives: AudioControl,
+the playback AudioStreaming interfaces, and IN interfaces only for capture,
+duplex or implicit feedback (`planClaims`, `planCaptureClaims` in
+`UsbInterfaces.kt`). Claiming AudioControl still costs Android the whole
+card. `snd-usb-audio` matches only AudioControl
+(`references/linux/sound/usb/card.c:1303-1308`, `usb_audio_ids`) and binds
+the streaming and MIDI interfaces it parses to that card as secondaries
+(`card.c:287-322`, `snd_usb_create_stream`). The force claim detaches
+AudioControl, which runs `usb_audio_disconnect` and tears down the card,
+capture and MIDI included (`card.c:1112-1119`, `__usb_audio_disconnect`).
+The secondaries stay bound, because `card.c:1137-1138` returns for
+`USB_AUDIO_IFACE_UNUSED`. When AudioControl is released and probed again,
+`card.c:281-285` skips every interface that is still bound ("skipping,
+already claimed"). Before this change, the re-created card had no
+microphone and no MIDI after a playback session, and no playback after a
+capture session, until the device was replugged.
+
+Close now follows `planHandBack`. First the session's own non-AudioControl
+interfaces are reset to alternate 0 and released, in reverse claim order.
+Then every interface the session did not claim is detached with a force
+claim: AUDIO or VENDOR_SPEC class with the streaming or MIDI subclass (the
+classes `snd_usb_create_stream` binds), and any other AudioControl
+interface. Each detached interface is released, the secondaries first,
+and the session's own AudioControl is released last. The other
+AudioControl interfaces are included because the probe refuses a device
+whose old card is still held by one of them (`card.c:963-968`, "USB device
+is in the shutdown state"). A failed detach is skipped and is not an
+error. A detached interface that cannot be released is reported like any
+other release failure. Interfaces of other classes are never touched, and
+a session that claimed no AudioControl gives back only its own claims.
+
+The kernel side is read in the pinned source. The usbfs and AOSP side is
+not in `references/`. AOSP's `android_hardware_UsbDeviceConnection.cpp`
+force claim issues `USBDEVFS_DISCONNECT` and claims again after `EBUSY`,
+and its `releaseInterface` issues `USBDEVFS_CONNECT` after a successful
+release. Linux `drivers/usb/core/devio.c` maps those to
+`usb_driver_release_interface` and `device_attach`. Both were read
+upstream, not in a pinned snapshot. For hardware acceptance, open a
+playback session on a headset or DAC with a microphone and MIDI, close it,
+and check that Android lists the input device and the MIDI port again
+without a replug. Then repeat with `openCapture`.
+
 ### Full ADC3 alternate selection after clock setup
 
 Read Valid Alternate Settings once the requested clock is configured.

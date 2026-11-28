@@ -10,6 +10,7 @@ import dev.usbdac.DacException
 
 private const val SUBCLASS_AUDIO_CONTROL = 0x01
 private const val SUBCLASS_AUDIO_STREAMING = 0x02
+private const val SUBCLASS_MIDI_STREAMING = 0x03
 
 /** The facts about one USB interface (one alternate setting of it) that the claim plan needs. */
 internal data class InterfaceInfo(
@@ -107,7 +108,9 @@ internal fun planCaptureClaims(interfaces: List<InterfaceInfo>, controls: List<I
  * interface or no playback AudioStreaming interface.
  *
  * Playback AudioStreaming interfaces are those with at least one alternate setting that has an
- * isochronous OUT endpoint; capture-only interfaces are left to Android.
+ * isochronous OUT endpoint. Capture-only and MIDI interfaces are not claimed. Android still cannot
+ * use them while the session is open: claiming AudioControl tears down the kernel driver's whole
+ * card (see [planHandBack]). Closing gives them back.
  */
 internal fun planClaims(interfaces: List<InterfaceInfo>): ClaimPlan? {
     val control = interfaces.filter { it.isAudioControl }.map { it.id }.distinct()
@@ -173,9 +176,19 @@ private const val REQUEST_GET_CONFIGURATION = 0x08
  * Releasing is the reverse and matters as much: a streaming interface is returned to alternate
  * setting 0 (no isochronous stream, the DAC stops), and `releaseInterface`, unlike closing the
  * connection, also asks Android to rebind its driver, so the DAC is usable by the system again.
+ * AOSP's `android_hardware_UsbDeviceConnection_release_interface` issues `USBDEVFS_CONNECT` after
+ * a successful release ("allow kernel to reconnect its driver"), and `claim_interface` with
+ * `force` issues `USBDEVFS_DISCONNECT` and claims again when the first claim fails with `EBUSY`
+ * (frameworks/base `core/jni/android_hardware_UsbDeviceConnection.cpp`; neither file is in the
+ * pinned references). The session's own interfaces are released in reverse claim order with
+ * AudioControl last, and every other streaming, MIDI and AudioControl interface of the card is
+ * detached and released before that AudioControl, so the recreated card has its microphone and
+ * MIDI again ([planHandBack]). The hand-back `setInterface` is not retried on a protocol error.
  */
 internal class ClaimedInterfaces private constructor(
     private val connection: UsbDeviceConnection,
+    /** Every interface (every alternate setting) of the configuration the claims were made in. */
+    private val inventory: List<UsbInterface>,
     private val claimed: MutableList<UsbInterface>,
 ) {
     val ids: List<Int> get() = claimed.map { it.id }
@@ -192,37 +205,33 @@ internal class ClaimedInterfaces private constructor(
         }
     }
 
+    /** Give every claim back once, ignoring failures; used where nothing can be reported. */
     fun release() {
-        for (usbInterface in claimed.asReversed()) {
-            runCatching {
-                if (usbInterface.alternateSetting == 0 &&
-                    (usbInterface.interfaceSubclass == SUBCLASS_AUDIO_STREAMING || usbInterface.interfaceClass == 0xff)) {
-                    connection.setInterface(usbInterface)
-                }
-            }
-            runCatching { connection.releaseInterface(usbInterface) }
-        }
+        runHandBack(handBackSteps(), handBackIo())
         claimed.clear()
     }
 
     /** Release every claim once; refuse configuration restoration if any hand-back failed. */
     fun releaseChecked() {
-        var failure: Throwable? = null
-        fun attempt(description: String, action: () -> Boolean) {
-            val result = runCatching(action)
-            if (result.getOrDefault(false)) return
-            val error = DacException(DacErrorCode.CLAIM, description, result.exceptionOrNull())
-            if (failure == null) failure = error else failure?.addSuppressed(error)
-        }
-        for (usbInterface in claimed.asReversed()) {
-            if (usbInterface.alternateSetting == 0 &&
-                (usbInterface.interfaceSubclass == SUBCLASS_AUDIO_STREAMING || usbInterface.interfaceClass == 0xff)) {
-                attempt("could not reset USB interface ${usbInterface.id}") { connection.setInterface(usbInterface) }
-            }
-            attempt("could not release USB interface ${usbInterface.id}") { connection.releaseInterface(usbInterface) }
-        }
+        val failures = runHandBack(handBackSteps(), handBackIo())
         claimed.clear()
-        failure?.let { throw it }
+        val first = failures.firstOrNull() ?: return
+        failures.drop(1).forEach(first::addSuppressed)
+        throw first
+    }
+
+    private fun handBackSteps(): List<HandBackStep> =
+        planHandBack(claimed.map { it.toInfo() }, inventory.map { it.toInfo() })
+
+    private fun handBackIo(): HandBackIo = object : HandBackIo {
+        fun owned(id: Int) = claimed.last { it.id == id }
+        override fun reset(id: Int) = connection.setInterface(owned(id))
+        override fun release(id: Int) = connection.releaseInterface(claimed.lastOrNull { it.id == id } ?: idle(id))
+        override fun detach(id: Int) = connection.claimInterface(idle(id), true)
+        fun idle(id: Int): UsbInterface {
+            val candidates = inventory.filter { it.id == id }
+            return candidates.firstOrNull { it.alternateSetting == 0 } ?: candidates.first()
+        }
     }
 
     companion object {
@@ -233,7 +242,7 @@ internal class ClaimedInterfaces private constructor(
             plan: ClaimPlan,
             deviceLabel: String,
         ): ClaimedInterfaces {
-            val claimed = ClaimedInterfaces(connection, mutableListOf())
+            val claimed = ClaimedInterfaces(connection, interfaces, mutableListOf())
             try {
                 for (id in plan.allIds) {
                     // Any alternate setting names the interface; alternate 0 is the one to reset to on release.
@@ -260,3 +269,107 @@ internal class ClaimedInterfaces private constructor(
 /** Claim sources independently, preserving successful ownership when another source is unavailable. */
 internal fun claimOptionalSources(sourceIds: List<Int>, alreadyClaimed: List<Int>, claim: (Int) -> Boolean): List<Int> =
     sourceIds.distinct().filterNot { it in alreadyClaimed }.filterNot { claim(it) }
+
+/** One step of giving a session's interfaces back to Android, in the order the steps run. */
+internal sealed interface HandBackStep {
+    val id: Int
+
+    /** `setInterface` to alternate setting 0 on an interface the session claimed. */
+    data class Reset(override val id: Int) : HandBackStep
+
+    /** `releaseInterface` on an interface the session claimed. */
+    data class Release(override val id: Int) : HandBackStep
+
+    /** `claimInterface(force = true)` on an interface the session did not claim. */
+    data class Detach(override val id: Int) : HandBackStep
+
+    /** `releaseInterface` on an interface taken by [Detach]; skipped when that detach failed. */
+    data class ReleaseDetached(override val id: Int) : HandBackStep
+}
+
+/** The connection operations a hand-back needs, by interface number. A seam for tests. */
+internal interface HandBackIo {
+    fun reset(id: Int): Boolean
+    fun release(id: Int): Boolean
+    fun detach(id: Int): Boolean
+}
+
+private fun InterfaceInfo.resetsOnRelease(): Boolean =
+    alternateSetting == 0 && (interfaceSubclass == SUBCLASS_AUDIO_STREAMING || interfaceClass == 0xff)
+
+/**
+ * An interface snd-usb-audio binds to its card as a secondary when it probes an AudioControl
+ * interface: AUDIO or VENDOR_SPEC class with the MIDI Streaming or Audio Streaming subclass,
+ * `references/linux/sound/usb/card.c:287-299` and `:302-322` (`snd_usb_create_stream`).
+ */
+private fun InterfaceInfo.isCardSecondary(): Boolean =
+    (interfaceClass == UsbConstants.USB_CLASS_AUDIO || interfaceClass == 0xff) &&
+        (interfaceSubclass == SUBCLASS_AUDIO_STREAMING || interfaceSubclass == SUBCLASS_MIDI_STREAMING)
+
+/**
+ * The hand-back of a session that claimed [claimed] (in claim order) in a configuration whose
+ * interfaces are [active].
+ *
+ * The session's own interfaces keep the documented order: everything but AudioControl is reset
+ * to alternate setting 0 (streaming and vendor interfaces) and released in reverse claim order,
+ * and the session's AudioControl interfaces are released last, so the kernel driver's reprobe of
+ * AudioControl can bind the streaming interfaces released before it.
+ *
+ * Between the two, when the session claimed an AudioControl interface, every other interface of
+ * the card is detached and released (LIFE-2). Force-claiming AudioControl at open ran
+ * `usb_audio_disconnect`, which tears down the whole card, capture and MIDI included
+ * (`references/linux/sound/usb/card.c:1112-1119`, `__usb_audio_disconnect`), but leaves the
+ * secondary interfaces bound to the torn-down instance (`card.c:1137-1138`: `chip ==
+ * USB_AUDIO_IFACE_UNUSED` returns). The reprobe skips an interface that is still bound
+ * (`card.c:281-285`, "skipping, already claimed"), so without this step the recreated card has no
+ * microphone or MIDI until the device is replugged. Each is detached before any AudioControl is
+ * released, so it is free when the reprobe runs. Another AudioControl interface of the same card
+ * is detached as well: while it stays bound to the old instance, the reprobe refuses with "USB
+ * device is in the shutdown state" (`card.c:963-968`, `usb_audio_probe`). Interfaces of other
+ * classes (HID buttons, for example) are never touched. A session that claimed no AudioControl
+ * interface did not tear the card down and gives back only what it claimed.
+ */
+internal fun planHandBack(claimed: List<InterfaceInfo>, active: List<InterfaceInfo>): List<HandBackStep> {
+    val (ownControl, ownOther) = claimed.asReversed().partition { it.isAudioControl }
+    val steps = ownOther.flatMapTo(mutableListOf<HandBackStep>()) { info ->
+        listOfNotNull(HandBackStep.Reset(info.id).takeIf { info.resetsOnRelease() }, HandBackStep.Release(info.id))
+    }
+    if (ownControl.isNotEmpty()) {
+        val claimedIds = claimed.map { it.id }.toSet()
+        val others = active.filter { it.id !in claimedIds && (it.isAudioControl || it.isCardSecondary()) }
+        val secondaryIds = others.filter { it.isCardSecondary() }.map { it.id }.distinct()
+        val controlIds = others.filter { it.isAudioControl }.map { it.id }.distinct().filterNot { it in secondaryIds }
+        others.map { it.id }.distinct().mapTo(steps) { HandBackStep.Detach(it) }
+        secondaryIds.mapTo(steps) { HandBackStep.ReleaseDetached(it) }
+        controlIds.mapTo(steps) { HandBackStep.ReleaseDetached(it) }
+    }
+    ownControl.mapTo(steps) { HandBackStep.Release(it.id) }
+    return steps
+}
+
+/**
+ * Runs [steps] in order. Every step is attempted; the result lists one [DacException] per failed
+ * step on an interface the session held. A failed [HandBackStep.Detach] is not a failure: the
+ * session never owned that interface, and its [HandBackStep.ReleaseDetached] is skipped.
+ */
+internal fun runHandBack(steps: List<HandBackStep>, io: HandBackIo): List<DacException> {
+    val failures = mutableListOf<DacException>()
+    val detached = mutableSetOf<Int>()
+    fun attempt(description: String, action: () -> Boolean): Boolean {
+        val result = runCatching(action)
+        if (result.getOrDefault(false)) return true
+        failures += DacException(DacErrorCode.CLAIM, description, result.exceptionOrNull())
+        return false
+    }
+    for (step in steps) {
+        when (step) {
+            is HandBackStep.Reset -> attempt("could not reset USB interface ${step.id}") { io.reset(step.id) }
+            is HandBackStep.Release -> attempt("could not release USB interface ${step.id}") { io.release(step.id) }
+            is HandBackStep.Detach -> if (runCatching { io.detach(step.id) }.getOrDefault(false)) detached += step.id
+            is HandBackStep.ReleaseDetached -> if (step.id in detached) {
+                attempt("could not give USB interface ${step.id} back to Android") { io.release(step.id) }
+            }
+        }
+    }
+    return failures
+}
