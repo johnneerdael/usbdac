@@ -876,6 +876,43 @@ pub(super) fn validate_registration_handoff(
     Ok(())
 }
 
+/// Apply Linux's per-alternate rate rules (CLK-4, `transport/rate_filters.rs`)
+/// to a UAC2/UAC3 alternate's clock-derived ranges; Linux runs them only in
+/// the v2/v3 RANGE parser (references/linux/sound/usb/format.c:421-480).
+/// None when a rule leaves none of the clock's rates, so the alternate is not
+/// offered: an empty list would otherwise read as "no rate information".
+fn alternate_rate_ranges(
+    usb_id: Option<(u16, u16)>,
+    is_uac1: bool,
+    alternate: u8,
+    alt_count: usize,
+    extra: &[u8],
+    ranges: Vec<SamplingFrequencySubrange>,
+) -> Option<Vec<SamplingFrequencySubrange>> {
+    if is_uac1 || ranges.is_empty() {
+        return Some(ranges);
+    }
+    let source_backed = settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked;
+    let Some(rule) = super::rate_filters::AlternateRateRule::for_alternate(
+        source_backed,
+        usb_id,
+        alternate,
+        alt_count,
+        extra,
+    ) else {
+        return Some(ranges);
+    };
+    let filtered = super::rate_filters::filter_alternate_rates(&ranges, |rate| rule.allows(rate));
+    log_info!(
+        "[USB] Alternate {} rate rule {:?}: {} -> {}",
+        alternate,
+        rule,
+        format_sampling_frequency_ranges(&ranges),
+        format_sampling_frequency_ranges(&filtered),
+    );
+    (!filtered.is_empty()).then_some(filtered)
+}
+
 /// Clock-derived rate ranges, queried once per (interface, terminal) in a
 /// discovery pass.
 type StreamRateCache = std::collections::HashMap<(u8, Option<u8>), Vec<SamplingFrequencySubrange>>;
@@ -1193,6 +1230,16 @@ pub(super) fn build_usb_capability_model(
                         )
                     },
                 )
+            };
+            let Some(sample_rate_ranges) = alternate_rate_ranges(
+                usb_id,
+                stream_format.is_uac1,
+                descriptor.setting_number(),
+                interface.descriptors().count(),
+                descriptor.extra(),
+                sample_rate_ranges,
+            ) else {
+                continue;
             };
             let sample_rate_ranges = if ap80_dsd {
                 ap80_native_dsd_clock_rates(&sample_rate_ranges)
@@ -1952,6 +1999,16 @@ pub(super) fn select_stream_candidates(
                     )
                 },
             );
+            let Some(sample_rate_ranges) = alternate_rate_ranges(
+                usb_id,
+                stream_format.is_uac1,
+                descriptor.setting_number(),
+                interface.descriptors().count(),
+                descriptor.extra(),
+                sample_rate_ranges,
+            ) else {
+                continue;
+            };
             let sample_rate_ranges = if ap80_dsd {
                 ap80_native_dsd_clock_rates(&sample_rate_ranges)
             } else {
@@ -4096,6 +4153,46 @@ mod rate_cache_tests {
         let second = cached_stream_rate_ranges(&mut cache, 1, Some(1), &alt2, || alt2.clone());
         assert_eq!(first, alt1);
         assert_eq!(second, alt2);
+    }
+
+    // PreSonus Studio 1810c (format.c:450-452): alt 2 carries 88.2/96 kHz only.
+    #[test]
+    fn source_backed_alternate_rules_filter_or_drop_the_alternate() {
+        use crate::{DacConfig, DeviceInfo, QuirkPolicy};
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        let clock = rates(&[44_100, 48_000, 88_200, 96_000]);
+        let presonus = Some((0x194f, 0x010c));
+        // VerifiedOnly (the default): the clock's list is kept.
+        assert_eq!(
+            alternate_rate_ranges(presonus, false, 2, 4, &[], clock.clone()),
+            Some(clock.clone())
+        );
+        crate::settings::install(crate::settings::Settings::for_device(
+            DacConfig {
+                quirk_policy: QuirkPolicy::SourceBacked,
+                ..DacConfig::default()
+            },
+            &DeviceInfo::new(0x194f, 0x010c, "Studio 1810c"),
+        ));
+        assert_eq!(
+            alternate_rate_ranges(presonus, false, 2, 4, &[], clock.clone()),
+            Some(rates(&[88_200, 96_000]))
+        );
+        // Alt 3 carries none of these rates: the alternate is not offered.
+        assert_eq!(
+            alternate_rate_ranges(presonus, false, 3, 4, &[], clock.clone()),
+            None
+        );
+        // UAC1 tables and an empty "no information" list are left alone.
+        assert_eq!(
+            alternate_rate_ranges(presonus, true, 3, 4, &[], clock.clone()),
+            Some(clock)
+        );
+        assert_eq!(
+            alternate_rate_ranges(presonus, false, 3, 4, &[], Vec::new()),
+            Some(Vec::new())
+        );
     }
 
     #[test]

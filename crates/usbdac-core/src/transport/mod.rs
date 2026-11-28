@@ -160,6 +160,7 @@ pub(crate) mod context;
 pub(crate) mod fake_dac;
 mod output;
 mod playback_map;
+mod rate_filters;
 mod ring;
 pub(crate) mod routing_hw;
 mod scan;
