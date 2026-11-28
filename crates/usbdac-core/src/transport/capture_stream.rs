@@ -1130,6 +1130,33 @@ fn class_capture_candidates(
         .ok()
         .map(|d| (d.vendor_id(), d.product_id()));
     let mut candidates = capture_candidates(&raw, config.number(), speed, rate, usb_id)?;
+    retain_capture_alternate_rates(
+        &mut candidates,
+        &raw,
+        usb_id,
+        rate,
+        settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked,
+        |candidate| {
+            strict_implicit_clock(
+                config,
+                &claimed.handle,
+                candidate.control,
+                Some(candidate.terminal),
+            )
+            .and_then(|clock| {
+                clock::get_wire_frequency_ranges(
+                    &claimed.handle,
+                    AudioControlClock {
+                        interface_number: clock.control_interface,
+                        clock_id: clock.source_id,
+                    },
+                    Some(&clock),
+                )
+                .ok()
+            })
+            .unwrap_or_default()
+        },
+    );
     if settings().disable_feedback() {
         candidates.retain(|candidate| candidate.standard_feedforward.is_none());
     }
@@ -1144,6 +1171,78 @@ fn class_capture_candidates(
         )?);
     }
     Ok(candidates)
+}
+
+/// Linux's per-alternate rate rules (CLK-4, `transport/rate_filters.rs`) on
+/// the UAC2 capture alternates, as playback discovery applies them
+/// (`scan::alternate_rate_ranges`). Linux runs them in its UAC2 RANGE parser
+/// for every audioformat, capture included
+/// (references/linux/sound/usb/format.c:421-480): a PreSonus Studio
+/// 1810c/1824c/1824 alternate carries only its own rates (format.c:450-461,
+/// `s1810c_valid_sample_rate` at 278-305) and a Focusrite alternate only the
+/// pair its descriptors name (format.c:463-466, `focusrite_valid_sample_rate`
+/// at 322-406). An alternate whose rule leaves out `rate` is not offered for
+/// it. A clock that reports a continuous RANGE (RES = 1) builds no rate
+/// table, so no rule applies to it (format.c:436-446); `clock_ranges` is read
+/// only for an alternate a rule would drop. SourceBacked only, as on playback.
+/// UAC1 alternates carry their own rate table and take no rule.
+pub(super) fn retain_capture_alternate_rates(
+    candidates: &mut Vec<CaptureEndpoint>,
+    raw: &[u8],
+    usb_id: Option<(u16, u16)>,
+    rate: u32,
+    source_backed: bool,
+    mut clock_ranges: impl FnMut(&CaptureEndpoint) -> Vec<SamplingFrequencySubrange>,
+) {
+    if !source_backed {
+        return;
+    }
+    let Ok(interfaces) = raw_interfaces(raw) else {
+        return;
+    };
+    candidates.retain(|candidate| {
+        if candidate.protocol != 0x20 {
+            return true;
+        }
+        let Some(interface) = interfaces
+            .iter()
+            .find(|i| i.number == candidate.interface && i.alternate == candidate.alternate)
+        else {
+            return true;
+        };
+        // `iface->num_altsetting` and the alternate's class-specific
+        // interface descriptors, as `scan` passes them.
+        let alt_count = interfaces
+            .iter()
+            .filter(|i| i.number == candidate.interface)
+            .count();
+        let extra: Vec<u8> = interface
+            .descriptors
+            .iter()
+            .filter(|d| d[1] == USB_DT_CS_INTERFACE)
+            .flat_map(|d| d.iter().copied())
+            .collect();
+        let Some(rule) = super::rate_filters::AlternateRateRule::for_alternate(
+            source_backed,
+            usb_id,
+            candidate.alternate,
+            alt_count,
+            &extra,
+        ) else {
+            return true;
+        };
+        if rule.allows(rate) || clock_ranges(candidate).iter().any(|range| range.res == 1) {
+            return true;
+        }
+        log_info!(
+            "[USB] Capture interface {} alternate {} rate rule {:?}: {} Hz not carried",
+            candidate.interface,
+            candidate.alternate,
+            rule,
+            rate
+        );
+        false
+    });
 }
 
 /// A proven timing-only IN pipe must never fall through to class capture.
@@ -4189,6 +4288,107 @@ mod tests {
     fn update_configuration_length(raw: &mut [u8]) {
         let length = raw.len() as u16;
         raw[2..4].copy_from_slice(&length.to_le_bytes());
+    }
+
+    // CLK-4: Linux runs its per-alternate rate rules for every audioformat
+    // its UAC2 RANGE parser builds, capture included
+    // (references/linux/sound/usb/format.c:421-480, the PreSonus Studio rows
+    // at 450-461 with s1810c_valid_sample_rate at 278-305, Focusrite at
+    // 463-466). Alternate 2 of a Studio 1810c carries only 88.2/96 kHz, so
+    // it is not selected for 48 kHz; the rule is SourceBacked, and a clock
+    // whose RANGE is continuous (RES = 1) builds no table, so no rule applies
+    // (format.c:436-446).
+    #[test]
+    fn a_capture_alternate_a_rate_rule_excludes_is_not_selected_for_that_rate() {
+        let mut raw = configuration(0x20);
+        let alternate = raw.windows(4).position(|w| w == [9, 4, 1, 1]).unwrap();
+        raw[alternate + 3] = 2;
+        // Room for 88.2 kHz: a 1023-byte full-speed packet.
+        let endpoint = raw.windows(4).position(|w| w == [9, 5, 0x81, 5]).unwrap();
+        raw[endpoint + 4..endpoint + 6].copy_from_slice(&1023u16.to_le_bytes());
+        let presonus = Some((0x194f, 0x010c));
+        let discrete = |_: &CaptureEndpoint| {
+            vec![SamplingFrequencySubrange {
+                min: 44_100,
+                max: 96_000,
+                res: 0,
+            }]
+        };
+        let found = |rate| capture_candidates(&raw, 1, Speed::Full, rate, presonus).unwrap();
+        assert_eq!(found(48_000).len(), 1, "the descriptors alone offer it");
+
+        let mut candidates = found(48_000);
+        retain_capture_alternate_rates(&mut candidates, &raw, presonus, 48_000, true, discrete);
+        assert!(candidates.is_empty(), "alternate 2 does not carry 48 kHz");
+
+        let mut candidates = found(88_200);
+        assert_eq!(candidates.len(), 1);
+        retain_capture_alternate_rates(&mut candidates, &raw, presonus, 88_200, true, discrete);
+        assert_eq!(candidates.len(), 1, "alternate 2 carries 88.2 kHz");
+
+        // Default policy: unchanged.
+        let mut candidates = found(48_000);
+        retain_capture_alternate_rates(&mut candidates, &raw, presonus, 48_000, false, |_| {
+            panic!("no clock read without a rule")
+        });
+        assert_eq!(candidates.len(), 1);
+
+        // Another device: no rule, no clock read.
+        let mut candidates = found(48_000);
+        retain_capture_alternate_rates(
+            &mut candidates,
+            &raw,
+            Some((0x1209, 1)),
+            48_000,
+            true,
+            |_| panic!("no clock read without a rule"),
+        );
+        assert_eq!(candidates.len(), 1);
+
+        // A continuous clock RANGE: Linux applies no rule.
+        let mut candidates = found(48_000);
+        retain_capture_alternate_rates(&mut candidates, &raw, presonus, 48_000, true, |_| {
+            vec![SamplingFrequencySubrange {
+                min: 44_100,
+                max: 192_000,
+                res: 1,
+            }]
+        });
+        assert_eq!(candidates.len(), 1);
+    }
+
+    // The Focusrite rule reads the alternate's own descriptors: alt 1 of a
+    // VAL_ALT device with several alternates carries 44.1/48 kHz only
+    // (format.c:393-406).
+    #[test]
+    fn a_focusrite_capture_alternate_follows_its_alternate_number() {
+        let mut raw = configuration(0x20);
+        // AS_GENERAL bmControls: Valid Alternate Settings readable (D3..2 = 0b01).
+        let general = raw.windows(3).position(|w| w == [16, 0x24, 1]).unwrap();
+        raw[general + 4] = 0x04;
+        // A second streaming alternate on the same interface.
+        let alt1 = raw.windows(4).position(|w| w == [9, 4, 1, 1]).unwrap();
+        let block = raw[alt1..].to_vec();
+        raw.extend_from_slice(&block);
+        let alt2 = raw.len() - block.len();
+        raw[alt2 + 3] = 2;
+        update_configuration_length(&mut raw);
+        let focusrite = Some((0x1235, 0x8211));
+        let all = |rate| capture_candidates(&raw, 1, Speed::Full, rate, focusrite).unwrap();
+        let alternates = |candidates: &[CaptureEndpoint]| {
+            candidates.iter().map(|c| c.alternate).collect::<Vec<_>>()
+        };
+        let discrete = |_: &CaptureEndpoint| {
+            vec![SamplingFrequencySubrange {
+                min: 48_000,
+                max: 48_000,
+                res: 0,
+            }]
+        };
+        assert_eq!(alternates(&all(48_000)), vec![1, 2]);
+        let mut candidates = all(48_000);
+        retain_capture_alternate_rates(&mut candidates, &raw, focusrite, 48_000, true, discrete);
+        assert_eq!(alternates(&candidates), vec![1]);
     }
 
     fn adaptive_uac2_configuration() -> Vec<u8> {
