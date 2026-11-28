@@ -1457,7 +1457,7 @@ pub(super) fn rates_for_format(model: &CapabilityModel, format: PlaybackFormat) 
     for alt in &model.alt_settings {
         if alt.format != expected
             || alt.channels != format.channels
-            || alt.valid_bits != format.bit_depth
+            || !model_alternate_carries_depth(alt, format)
         {
             continue;
         }
@@ -1477,6 +1477,20 @@ pub(super) fn rates_for_format(model: &CapabilityModel, format: PlaybackFormat) 
         ));
     }
     rates
+}
+
+/// Whether a cached model alternate carries the request's depth, by the rule
+/// the transport's selector applies ([`alternate_carries_depth`]): signed PCM
+/// on the container (`capabilities::pcm_request_depth`; ALSA picks the format
+/// from bSubslotSize alone, `references/linux/sound/usb/format.c:104-130`
+/// `parse_audio_format_i_type`; Frmts20 §2.3.1.3), DoP, PCM8 and float on the
+/// exact resolution. Without it a 3/20 alternate the selector admits for a
+/// 24-bit request is refused here first (DESC2-1).
+fn model_alternate_carries_depth(
+    alt: &crate::capabilities::AltSetting,
+    format: PlaybackFormat,
+) -> bool {
+    alternate_carries_depth(format, alt.subslot_bytes, alt.valid_bits)
 }
 
 /// The cached capability model already rules out this PCM candidate.
@@ -1519,7 +1533,7 @@ pub(super) fn model_excludes(model: &CapabilityModel, format: PlaybackFormat) ->
         .filter(|alt| {
             alt.format == expected
                 && alt.channels == format.channels
-                && alt.valid_bits == format.bit_depth
+                && model_alternate_carries_depth(alt, format)
         })
         .peekable();
     if matching.peek().is_none() {
@@ -2214,6 +2228,74 @@ mod evidence_tests {
             ..pcm(176_400)
         };
         assert!(!model_excludes(&complete, dop));
+    }
+
+    // DESC2-1: a signed-PCM alternate matches the depth it carries
+    // (capabilities::pcm_request_depth; format.c:104-130 sizes the format from
+    // bSubslotSize alone; Frmts20 §2.3.1.3), as alternate_carries_depth does.
+    // PCM8 and float keep the exact resolution.
+    #[test]
+    fn cached_model_matches_a_signed_alternate_by_the_depth_it_carries() {
+        use crate::capabilities::AltFormat;
+        use crate::transport::types::{
+            CapabilityModel, DsdTransportMode, PcmEncoding, PlaybackFormat,
+        };
+        use crate::UacVersion;
+        let format = |pcm_encoding, bit_depth, sample_rate| PlaybackFormat {
+            pcm_encoding,
+            sample_rate,
+            bit_depth,
+            channels: 2,
+            is_dop: false,
+            dsd_transport: DsdTransportMode::None,
+            dsd_bit_rate: 0,
+        };
+        let alt = |format, subslot_bytes, valid_bits| {
+            let mut alt = test_model_alt(UacVersion::V2, &[(48_000, 48_000, 0)]);
+            alt.format = format;
+            alt.subslot_bytes = subslot_bytes;
+            alt.valid_bits = valid_bits;
+            alt
+        };
+        let model = |alts| CapabilityModel {
+            alt_settings: alts,
+            exclusion_snapshot_complete: true,
+            ..Default::default()
+        };
+        for (subslot, bits, carried) in [(3, 20, 24), (4, 20, 24), (4, 28, 32), (2, 12, 16)] {
+            let only = model(vec![alt(AltFormat::Pcm, subslot, bits)]);
+            let request = format(PcmEncoding::Signed, carried, 48_000);
+            assert!(!model_excludes(&only, request), "{subslot}/{bits}");
+            let other_rate = PlaybackFormat {
+                sample_rate: 44_100,
+                ..request
+            };
+            assert!(model_excludes(&only, other_rate));
+            for other in [16, 24, 32].into_iter().filter(|depth| *depth != carried) {
+                let other = format(PcmEncoding::Signed, other, 48_000);
+                assert!(model_excludes(&only, other), "{subslot}/{bits} {other:?}");
+            }
+            // NearestSupported lists the alternate's rates for the carried depth.
+            let mut rates = rates_for_format(&only, other_rate);
+            rank_sample_rates(&mut rates, other_rate.sample_rate);
+            assert_eq!(rates, vec![48_000]);
+        }
+        // PCM8 and float match their one resolution exactly.
+        let float = model(vec![alt(AltFormat::PcmFloat32, 4, 32)]);
+        assert!(!model_excludes(
+            &float,
+            format(PcmEncoding::Float32, 32, 48_000)
+        ));
+        assert!(model_excludes(
+            &float,
+            format(PcmEncoding::Float32, 24, 48_000)
+        ));
+        assert!(rates_for_format(&float, format(PcmEncoding::Float32, 24, 48_000)).is_empty());
+        let mut u8_alt = alt(AltFormat::PcmU8, 1, 8);
+        let u8_request = format(PcmEncoding::Unsigned8, 8, 48_000);
+        assert!(!model_excludes(&model(vec![u8_alt.clone()]), u8_request));
+        u8_alt.valid_bits = 7;
+        assert!(model_excludes(&model(vec![u8_alt]), u8_request));
     }
 
     #[test]

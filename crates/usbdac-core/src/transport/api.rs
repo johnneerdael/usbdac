@@ -357,6 +357,30 @@ fn negotiate_candidate_batch(
     )
 }
 
+/// The playback candidate batch on a retained owner, with the real read-only
+/// model check ([`model_refusal`] over the model cached in `SESSION_STATE`)
+/// and `attempt` standing in for the USB attempt. Test only.
+#[cfg(test)]
+pub(crate) fn negotiate_playback_candidates_with<T>(
+    requests: &[StreamRequest],
+    mut attempt: impl FnMut(&StreamRequest) -> Result<T, Error>,
+) -> Result<(T, usize, Option<Error>, Vec<Error>), Error> {
+    const OWNER: usize = 1;
+    negotiate_batch_ranked(
+        requests,
+        OWNER,
+        true,
+        || Some(OWNER),
+        model_refusal,
+        |request| {
+            attempt(request).map_err(|error| AttemptFailure {
+                error,
+                clean: Some(CleanIdle { owner: OWNER }),
+            })
+        },
+    )
+}
+
 fn candidates_exhausted(
     allow_mono_stereo: bool,
     attempted: usize,

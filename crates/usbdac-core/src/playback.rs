@@ -2702,6 +2702,63 @@ mod tests {
         let (decision, _) = resolve_model(&caps, &StreamRequest::pcm(48_000, 2, 24), &strict);
         assert!(decision.is_err());
     }
+    /// Resolves `source` against a capability model cached for a registered
+    /// DAC: the capabilities, the planner, the candidate batch and its read-only
+    /// model check (`transport::api::model_refusal`) are the real ones; only
+    /// the USB attempt is `model_admit`.
+    fn resolve_cached(
+        alts: Vec<crate::AltSetting>,
+        source: &StreamRequest,
+        policy: &PlaybackPolicy,
+    ) -> (Result<PlaybackDecision>, Vec<StreamRequest>) {
+        let dac = crate::transport::fake_dac::Registered::new(false, false);
+        dac.cache_capability_model(alts);
+        let caps = crate::transport::api::capabilities().unwrap();
+        let attempts = std::cell::RefCell::new(Vec::new());
+        let frame = validate_source(source, policy).unwrap();
+        let decision = resolve_with(&caps, source, policy, frame, |requests| {
+            crate::transport::api::negotiate_playback_candidates_with(requests, |request| {
+                attempts.borrow_mut().push(*request);
+                model_admit(&caps, request).ok_or_else(|| Error::Unsupported {
+                    reason: format!("model refused {request:?}"),
+                    offered: vec![],
+                })
+            })
+        });
+        (decision, attempts.into_inner())
+    }
+    #[test]
+    fn a_20_bit_only_dac_passes_the_cached_model_check() {
+        // DESC2-1: the cached-model pre-check matches the alternate by the
+        // depth it carries (capabilities::pcm_request_depth, the rule
+        // negotiate.rs alternate_carries_depth applies; format.c:104-130 sizes
+        // the format from bSubslotSize alone, Frmts20 §2.3.1.3).
+        let mut alt = fixed_alt(AltFormat::Pcm, 2, 3, 20, &[48_000]);
+        alt.uac_version = crate::UacVersion::V2;
+        let policy = PlaybackPolicy::default();
+        for source in [
+            StreamRequest::pcm(48_000, 2, 16),
+            StreamRequest::pcm(48_000, 2, 24),
+        ] {
+            let (decision, attempts) = resolve_cached(vec![alt.clone()], &source, &policy);
+            let decision = decision.unwrap_or_else(|error| panic!("{source:?}: {error}"));
+            assert_eq!(attempts, vec![StreamRequest::pcm(48_000, 2, 24)]);
+            assert_eq!(decision.format.request.bit_depth, 24);
+            assert_eq!(decision.format.valid_bits, 20);
+        }
+        // A 4/20 alternate carries 24 bits as well.
+        let mut wide = fixed_alt(AltFormat::Pcm, 2, 4, 20, &[96_000]);
+        wide.uac_version = crate::UacVersion::V2;
+        let (decision, attempts) =
+            resolve_cached(vec![wide], &StreamRequest::pcm(96_000, 2, 24), &policy);
+        assert_eq!(decision.unwrap().format.valid_bits, 20);
+        assert_eq!(attempts, vec![StreamRequest::pcm(96_000, 2, 24)]);
+        // A rate the table lacks is still never attempted.
+        let (decision, attempts) =
+            resolve_cached(vec![alt], &StreamRequest::pcm(44_100, 2, 24), &policy);
+        assert_eq!(decision.unwrap().format.sample_rate, 48_000);
+        assert_eq!(attempts, vec![StreamRequest::pcm(48_000, 2, 24)]);
+    }
     #[test]
     fn dop_fallback_onto_a_dop_carrier_repacks_and_never_decimates() {
         // H1: 24-bit DoP64 on a DAC with one 32-bit 176.4 kHz alternate.

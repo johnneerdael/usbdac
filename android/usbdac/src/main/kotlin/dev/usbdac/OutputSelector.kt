@@ -204,10 +204,15 @@ public class OutputSelector internal constructor(
                     continue
                 }
                 if (target.alts.isEmpty()) return PcmSupport.UNKNOWN
-                if (target.alts.any { pcmAlternateSupports(it, request) }) return PcmSupport.DIRECT
+                // DIRECT needs the request's own resolution: a 3/20 alternate carries a 24-bit
+                // request but drops its low bits (DESC2-1).
+                if (target.alts.any { it.validBits == request.bitDepth && pcmAlternateSupports(it, request) }) return PcmSupport.DIRECT
+                // Widening targets the standard depth the alternate's container carries
+                // (pcmRequestDepth), never a non-standard request depth such as 20.
                 if (allowWidening && request.encoding == StreamEncoding.PCM && target.alts.any { alt ->
-                    alt.validBits > request.bitDepth && (limit == null || alt.validBits in limit.allowedValidBits) &&
-                        pcmAlternateSupports(alt, request.copy(bitDepth = alt.validBits))
+                    val carried = pcmRequestDepth(alt.subslotBytes, alt.validBits)
+                    carried != null && alt.validBits > request.bitDepth && (limit == null || alt.validBits in limit.allowedValidBits) &&
+                        pcmAlternateSupports(alt, request.copy(bitDepth = carried))
                 }) return PcmSupport.WITH_PROCESSING
                 if (allowConversion) return PcmSupport.UNKNOWN
             }
@@ -824,14 +829,19 @@ public class OutputSelector internal constructor(
                 }
             }
         }
-        for (alt in alts) {
-            if (alt.validBits !in listOf(16, 24, 32)) continue
-            alt.sampleRates.forEach { if (it > 0) pairs += it to alt.validBits }
-            alt.rateRanges.forEach { addRange(alt.validBits, it) }
+        // Each alternate offers the request depth its container carries (pcmRequestDepth), so a 3/20
+        // alternate is a 24-bit candidate as in the core (DESC2-1). Downstream limits apply to the
+        // wire's own valid bits.
+        val limits = if (bypassLimits) null else policy.downstreamLimits
+        val usable = alts.filter { alt -> limits == null || alt.validBits in limits.allowedValidBits }
+        for (alt in usable) {
+            val depth = pcmRequestDepth(alt.subslotBytes, alt.validBits) ?: continue
+            alt.sampleRates.forEach { if (it > 0) pairs += it to depth }
+            alt.rateRanges.forEach { addRange(depth, it) }
         }
         val eligible = pairs.filter { (rate, depth) ->
             rate > 0 && depth in listOf(16, 24, 32) &&
-                (bypassLimits || (policy.downstreamLimits?.let { rate <= it.maxSampleRateHz && depth in it.allowedValidBits } ?: true)) &&
+                (limits == null || rate <= limits.maxSampleRateHz) &&
                 ((rate == request.sampleRate && depth == request.bitDepth) || policy.allowConversion ||
                     (policy.allowWidening && rate == request.sampleRate && depth > request.bitDepth))
         }
@@ -845,10 +855,13 @@ public class OutputSelector internal constructor(
             pcmAlternateSupports(alt, exact.copy(sampleRate = rate, bitDepth = depth, encoding = StreamEncoding.PCM))
         val candidates = mutableListOf<StreamRequest>()
         for ((rate, depth) in ordered) {
-            val alt = alts.firstOrNull { supports(it, rate, depth) } ?: continue
+            // The core ranks an alternate that keeps every requested bit first
+            // (negotiate.rs TRUNCATING_ALTERNATE_PENALTY); plan against the wire it would pick.
+            val alt = usable.filter { supports(it, rate, depth) }.minByOrNull { if (it.validBits == depth) 0 else 1 } ?: continue
             val target = exact.copy(sampleRate = rate, bitDepth = depth, encoding = StreamEncoding.PCM)
-            if (request.encoding != StreamEncoding.PCM || rate != request.sampleRate || depth != request.bitDepth) {
-                val layout = StreamFormat(0, StreamEncoding.PCM, null, rate, alt.channels, depth,
+            // A wire with fewer valid bits than the request depth is never the request as it is.
+            if (request.encoding != StreamEncoding.PCM || rate != request.sampleRate || depth != request.bitDepth || alt.validBits != depth) {
+                val layout = StreamFormat(0, StreamEncoding.PCM, null, rate, alt.channels, alt.validBits,
                     alt.subslotBytes, alt.subslotBytes * alt.channels, rate, alt.interfaceNumber,
                     alt.altSetting, alt.endpointAddress, alt.syncType, alt.feedbackEndpoint != null,
                     link.capabilities.linkSpeed, alt.serviceIntervalUs, false, alt.pacing ?: Pacing.Unknown)
@@ -863,12 +876,15 @@ public class OutputSelector internal constructor(
         }
         if (candidates.isEmpty()) throw DacException(DacErrorCode.UNSUPPORTED, "no descriptor-proven permitted PCM candidate")
         val format = link.negotiateCandidates(candidates)
-        val selected = candidates.firstOrNull { it.sampleRate == format.sampleRate && it.bitDepth == format.validBits }
+        // The negotiated format reports the alternate's own valid bits; match the request depth they carry.
+        val carried = pcmRequestDepth(format.subslotBytes, format.validBits)
+        val selected = candidates.firstOrNull { it.sampleRate == format.sampleRate && it.bitDepth == carried }
             ?: throw DacException(DacErrorCode.UNSUPPORTED, "negotiation returned an unplanned PCM format")
         if (!permitsWire(format, bypassLimits) || format.encoding != StreamEncoding.PCM || format.channels != request.channels) {
             throw DacException(DacErrorCode.UNSUPPORTED, "negotiation returned an incompatible PCM layout")
         }
-        if (request.encoding == StreamEncoding.PCM && selected.sampleRate == request.sampleRate && selected.bitDepth == request.bitDepth) return Negotiated(format, null)
+        if (request.encoding == StreamEncoding.PCM && selected.sampleRate == request.sampleRate && selected.bitDepth == request.bitDepth &&
+            format.validBits == request.bitDepth) return Negotiated(format, null)
         val options = if (selected.sampleRate == request.sampleRate) policy.conversionOptions.copy(headroomDb = 0.0) else policy.conversionOptions
         val plan = platform.plan(request, format, options)
         if ((plan.preservesBitPerfect && !policy.allowWidening) || (!plan.preservesBitPerfect && !policy.allowConversion) || plan.kind == ConversionKind.NONE) {

@@ -198,6 +198,10 @@ class RealCoreRankingTest {
             base to request.copy(sampleRate = 72_000),
             base.copy(rateRanges = listOf(RateRange(48_000, 96_000, 0))) to request,
             base.copy(format = AltFormat.PCM_FLOAT32) to request,
+            // DESC2-1: a 3/20 alternate carries the 24-bit request, never a 16- or 20-bit one.
+            base.copy(validBits = 20) to request,
+            base.copy(validBits = 20) to request.copy(bitDepth = 16),
+            base.copy(validBits = 20, subslotBytes = 4, maxPacketBytes = 96) to request,
         )
         for ((alt, source) in cases) {
             val range = alt.rateRanges.single()
