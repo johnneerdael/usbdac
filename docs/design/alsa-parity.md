@@ -772,8 +772,12 @@ instead of entering the adaptive / fixed-clock fallback. Linux
 validates the clock only while programming the rate, before it selects
 the alternate (`clock.c:690-694`,
 `references/linux/sound/usb/endpoint.c:1525-1531`), so the read after
-SET_INTERFACE (`active_clock_validity` in `stream_open`) does not refuse:
-a FALSE reading there leaves the stream rate-unverified, never
+SET_INTERFACE (`active_clock_validity` in `stream_open`) is not a
+refusal of its own: a FALSE reading there withdraws verification and the
+stream then goes through the same admission gate as any unverified
+clock (`clock_admission`). With `require_verified_rate` on (the default),
+the `RequireVerifiedRate` quirk, DSD or DoP, or a multiplied clock it is
+refused with `ClockUnverified`; otherwise it plays rate-unverified, never
 bit-perfect, and raises `CompatibilityFallback` `unverified_clock` with
 its own reason. ALSA's generic UAC2
 exception is ported with it (`clock.c:197-207`): a FALSE reading is

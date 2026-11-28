@@ -243,7 +243,7 @@ pub(super) fn apply_wire_frequency(
         Ok(rate) => (true, Some(rate), None),
         Err(e) => (false, None, Some(e)),
     };
-    ClockApplyOutcome {
+    withhold_swap_rates_verification(ClockApplyOutcome {
         clock_ok,
         rate_verified: clock_ok,
         reported_sample_rate,
@@ -253,6 +253,28 @@ pub(super) fn apply_wire_frequency(
         uncertain_write_seen: false,
         clock_invalid: false,
         message,
+    })
+}
+
+/// On a SWAP_RATES device no read-back is rate proof (Linux only logs a
+/// mismatch, references/linux/sound/usb/clock.c:672-677), so a path that
+/// would verify without the swapped SET (read-only clock, FIXED_RATE proof,
+/// multiplier) reports an unproven clock instead; without a successful SET
+/// that is a refusal (`programmed_clock_refusal`).
+pub(super) fn withhold_swap_rates_verification(outcome: ClockApplyOutcome) -> ClockApplyOutcome {
+    if !outcome.rate_verified || !swap_base_rates() {
+        return outcome;
+    }
+    ClockApplyOutcome {
+        clock_ok: false,
+        rate_verified: false,
+        reported_sample_rate: None,
+        known_mismatch: false,
+        message: Some(format!(
+            "SWAP_RATES device: read-back {:?} is not rate proof; clock unverified",
+            outcome.reported_sample_rate
+        )),
+        ..outcome
     }
 }
 
@@ -1571,6 +1593,26 @@ fn read_only_sampling_frequency(
 }
 
 pub(super) fn apply_sampling_frequency_with(
+    io: &mut impl SamplingFrequencyIo,
+    interface_number: u8,
+    clock_id: u8,
+    sample_rate: u32,
+    settle_delay_ms: u64,
+    direct_source: bool,
+    learning: Option<&Mutex<std::collections::HashMap<(u8, u8), u8>>>,
+) -> ClockApplyOutcome {
+    withhold_swap_rates_verification(program_sampling_frequency(
+        io,
+        interface_number,
+        clock_id,
+        sample_rate,
+        settle_delay_ms,
+        direct_source,
+        learning,
+    ))
+}
+
+fn program_sampling_frequency(
     io: &mut impl SamplingFrequencyIo,
     interface_number: u8,
     clock_id: u8,
@@ -4036,6 +4078,56 @@ mod sampling_frequency_tests {
         source.valid = false;
         let outcome = apply(&mut source, 44_100);
         assert!(outcome.clock_invalid && programmed_clock_refusal(&outcome, 44_100).is_some());
+    }
+
+    fn install_swap_rates() {
+        crate::settings::install(crate::settings::Settings::for_device(
+            crate::DacConfig {
+                quirk_policy: crate::QuirkPolicy::SourceBacked,
+                ..crate::DacConfig::default()
+            },
+            &crate::DeviceInfo::new(0x3703, 0x2000, "NAI-24"),
+        ));
+        crate::settings::install_descriptor_identity(0x3703, 0x2000, 0x0100);
+    }
+
+    // "Never rate-verified" is absolute on a SWAP_RATES device: no path that
+    // skips the SET (read-only, FIXED_RATE, multiplier) and no session report.
+    #[test]
+    fn swap_rates_device_is_never_reported_rate_verified() {
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        install_swap_rates();
+        let mut read_only = FakeSource::new(0x05, &[44_100, 48_000], 44_100);
+        let outcome = apply(&mut read_only, 44_100);
+        assert!(read_only.writes.is_empty());
+        assert!(!outcome.rate_verified && !outcome.clock_ok, "{outcome:?}");
+        assert!(programmed_clock_refusal(&outcome, 44_100).is_some());
+        // The multiplier branch's verified outcome is withheld the same way.
+        let verified = ClockApplyOutcome {
+            clock_ok: true,
+            rate_verified: true,
+            reported_sample_rate: Some(44_100),
+            known_mismatch: false,
+            set_cur_succeeded: false,
+            write_attempted: false,
+            uncertain_write_seen: false,
+            clock_invalid: false,
+            message: None,
+        };
+        let withheld = withhold_swap_rates_verification(verified);
+        assert!(!withheld.rate_verified && !withheld.clock_ok);
+        assert!(programmed_clock_refusal(&withheld, 44_100).is_some());
+        // The session never records a verified clock for the device.
+        *SESSION_STATE.lock() = Some(test_state(None));
+        super::super::session::set_clock_verification(true, true, true, Some(44_100));
+        assert!(
+            !SESSION_STATE
+                .lock()
+                .as_ref()
+                .unwrap()
+                .clock_verification_passed
+        );
     }
 
     // Linux clock.c:551-571 (swap_base_rate), applied at 612-613.

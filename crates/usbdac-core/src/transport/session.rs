@@ -477,7 +477,9 @@ pub(super) fn set_clock_verification(
     if let Some(state) = SESSION_STATE.lock().as_mut() {
         state.clock_control_attempted = attempted;
         state.clock_control_succeeded = succeeded;
-        state.clock_verification_passed = passed;
+        // A SWAP_RATES device is never rate-verified, whichever path reports
+        // (references/linux/sound/usb/clock.c:672-677).
+        state.clock_verification_passed = passed && !super::clock::swap_base_rates();
         if let Some(clock_status) = state.clock_status.as_mut() {
             clock_status.reported_sample_rate = reported_sample_rate;
         }

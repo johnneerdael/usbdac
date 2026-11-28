@@ -53,6 +53,88 @@ fn active_validity_evidence(
     }
 }
 
+/// A stream's clock evidence after its alternate is active.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ClockEvidence {
+    pub(super) is_uac1: bool,
+    pub(super) clock_present: bool,
+    pub(super) attempted: bool,
+    pub(super) succeeded: bool,
+    pub(super) verified: bool,
+    pub(super) reported: Option<u32>,
+    pub(super) requested: u32,
+    pub(super) post_alt_mismatch: bool,
+    pub(super) multiplied: bool,
+    pub(super) dsd: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClockGate {
+    Verified,
+    /// Admitted in the unverified-clock tier: plays, never bit-perfect.
+    Unverified,
+    Refused,
+}
+
+/// The open's clock admission gate. Missing PCM evidence may use the explicit
+/// unverified-rate tier; a positive mismatch, a failed SET, a multiplied clock
+/// and DSD (native or DoP) still require exact live evidence.
+fn rate_gate(evidence: &ClockEvidence, validity_downgraded: bool) -> ClockGate {
+    let e = evidence;
+    if e.verified && !(e.clock_present && e.attempted && !e.succeeded) {
+        return ClockGate::Verified;
+    }
+    // A clock withdrawn for Clock Validity FALSE read back its rate, so the
+    // unusable-readback admissions do not describe it: only the host's
+    // `require_verified_rate = false` (and no RequireVerifiedRate quirk)
+    // admits it; DSD and multiplied clocks are refused below either way.
+    let unverified_tier = if validity_downgraded {
+        !settings().require_verified_rate()
+    } else {
+        settings().allow_unusable_clock_readback(
+            e.is_uac1,
+            e.attempted,
+            e.succeeded,
+            e.reported,
+            e.multiplied,
+            e.dsd,
+        )
+    };
+    let known_mismatch = e
+        .reported
+        .is_some_and(|rate| rate > 0 && rate != e.requested);
+    if known_mismatch
+        || e.post_alt_mismatch
+        || (e.attempted && !e.succeeded)
+        || (!unverified_tier && (e.clock_present || settings().require_verified_rate()))
+        || e.multiplied
+        || e.dsd
+    {
+        ClockGate::Refused
+    } else {
+        ClockGate::Unverified
+    }
+}
+
+/// Admission of the evidence together with the Clock Validity read after the
+/// alternate switch; a FALSE reading withdraws verification and names why.
+pub(super) fn clock_admission(
+    evidence: ClockEvidence,
+    post_switch_validity: Option<&ProgrammedClockValidity>,
+) -> (ClockGate, Option<&'static str>) {
+    let (verified, reason) = post_switch_validity.map_or((evidence.verified, None), |validity| {
+        active_validity_evidence(validity, evidence.verified)
+    });
+    let gate = rate_gate(
+        &ClockEvidence {
+            verified,
+            ..evidence
+        },
+        reason.is_some(),
+    );
+    (gate, reason)
+}
+
 /// Keep alternate ownership with the handle, including spawn failure and
 /// unwinding. Declared before the transfer pools so their Drops retire USB
 /// callbacks before this owner resets interfaces or releases the handle.
@@ -1330,43 +1412,78 @@ fn start_stream_inner_with_capture(
         speed,
     );
 
+    // A rate-set clock that reports Clock Valid = false cannot lock its PLL to
+    // the requested carrier. The alt-setting switch above already happened, so
+    // this is the post-switch state. DoP data is then clocked against this DAC's
+    // free-running oscillator instead of the host's nominal packet timing; the
+    // resulting beat shows up as slow, periodic chop (first after tens of
+    // seconds, then every few seconds) that looks like a transport bug but is
+    // really a clock-lock refusal. Linux validates the clock only while it
+    // programs the rate, before SET_INTERFACE (clock.c:690-694,
+    // endpoint.c:1525-1531); an invalid clock there already refused above
+    // (CLK-2). Here a FALSE reading withdraws verification and goes through
+    // the same admission gate as any other unverified clock (`clock_admission`).
+    let post_switch_validity = clock.map(|clock| {
+        let validity = active_clock_validity(&claimed_handle.handle, clock, uac2_choice);
+        log_info!(
+            "[clock-diag] Clock Validity after switch: clock={} iface={} validity={:?} rate={}Hz",
+            clock.clock_id,
+            clock.interface_number,
+            validity,
+            playback_format.sample_rate,
+        );
+        validity
+    });
+    // A SWAP_RATES read-back is never rate proof, on any clock path
+    // (references/linux/sound/usb/clock.c:672-677).
+    if clock.is_some() && swap_base_rates() {
+        clock_verification_passed = false;
+    }
+    let (gate, downgrade_reason) = clock_admission(
+        ClockEvidence {
+            is_uac1: candidate.is_uac1,
+            clock_present: clock.is_some(),
+            attempted: clock_control_attempted,
+            succeeded: clock_control_succeeded,
+            verified: clock_verification_passed,
+            reported: reported_sample_rate,
+            requested: playback_format.sample_rate,
+            post_alt_mismatch,
+            multiplied: multiplied_clock,
+            dsd: playback_format.dsd_transport != DsdTransportMode::None,
+        },
+        post_switch_validity.as_ref(),
+    );
+    if let Some(reason) = downgrade_reason {
+        post_alt_readback_hz = None;
+        clock_verification_passed = false;
+        unverified_clock_reason = Some(reason);
+        log_warn!(
+            "[clock-diag] Clock reports Clock Validity FALSE at {}Hz after the alternate switch; the stream is rate-unverified",
+            playback_format.sample_rate,
+        );
+    }
+
     // Missing PCM clock evidence may use the explicit unverified-rate opt-in.
     // UAC1 positive mismatches and DSD still require exact live evidence.
-    if (!clock_verification_passed
-        || (clock.is_some() && clock_control_attempted && !clock_control_succeeded))
-        && !programmed_vendor_rate
-    {
-        // Check if this device has the SkipClockValidation quirk.
-        // Some DACs (e.g. Fosi DS2 / Savitech bridge) have broken UAC2 clock
-        // control — GET_RANGE and GET_CUR always return 0. SET_CUR is accepted
-        // silently. Skip verification and trust the SET_CUR.
-        let unverified_tier = settings().allow_unusable_clock_readback(
-            candidate.is_uac1,
-            clock_control_attempted,
-            clock_control_succeeded,
-            reported_sample_rate,
-            multiplied_clock,
-            playback_format.dsd_transport != DsdTransportMode::None,
-        );
+    if gate != ClockGate::Verified && !programmed_vendor_rate {
         set_clock_verification(
             clock_control_attempted,
             clock_control_succeeded,
             false,
             reported_sample_rate,
         );
-        let known_mismatch = reported_sample_rate
-            .is_some_and(|rate| rate > 0 && rate != playback_format.sample_rate);
-        if known_mismatch
-            || post_alt_mismatch
-            || (clock_control_attempted && !clock_control_succeeded)
-            || ((!unverified_tier && (clock.is_some() || settings().require_verified_rate()))
-                || multiplied_clock)
-            || playback_format.dsd_transport != DsdTransportMode::None
-        {
-            let refusal = format!(
-                "USB direct refused: clock not verified at {}Hz (reported={:?}, SET succeeded={})",
-                playback_format.sample_rate, reported_sample_rate, clock_control_succeeded
-            );
+        if gate == ClockGate::Refused {
+            let refusal = match downgrade_reason {
+                Some(_) => format!(
+                    "USB direct refused: clock reports Clock Validity FALSE at {}Hz after the alternate switch and an unverified clock is not admitted",
+                    playback_format.sample_rate
+                ),
+                None => format!(
+                    "USB direct refused: clock not verified at {}Hz (reported={:?}, SET succeeded={})",
+                    playback_format.sample_rate, reported_sample_rate, clock_control_succeeded
+                ),
+            };
             set_last_error(Some(refusal.clone()));
             set_direct_mode_refusal_reason(Some(refusal.clone()));
             set_engine_state(EngineState::Error, Some(refusal));
@@ -1381,7 +1498,7 @@ fn start_stream_inner_with_capture(
                 reported_hz: reported_sample_rate.filter(|rate| *rate > 0),
             });
         }
-        log_warn!("[USB] Clock unverified: unusable GET_CUR after successful SET; consider a device-specific readback quirk after hardware validation");
+        log_warn!("[USB] Clock unverified: admitted in the unverified tier; consider a device-specific readback quirk after hardware validation");
     }
 
     // Zero is an unusable reply, never a verified/requested frequency.
@@ -1470,45 +1587,6 @@ fn start_stream_inner_with_capture(
     );
     dev_eprintln!("[USB] ============================");
 
-    // A rate-set clock that reports Clock Valid = false cannot lock its PLL to
-    // the requested carrier. The alt-setting switch above already happened, so
-    // this is the post-switch state. DoP data is then clocked against this DAC's
-    // free-running oscillator instead of the host's nominal packet timing; the
-    // resulting beat shows up as slow, periodic chop (first after tens of
-    // seconds, then every few seconds) that looks like a transport bug but is
-    // really a clock-lock refusal. Linux validates the clock only while it
-    // programs the rate, before SET_INTERFACE (clock.c:690-694,
-    // endpoint.c:1525-1531); an invalid clock there already refused above
-    // (CLK-2). A FALSE reading here does not refuse: it leaves the stream
-    // rate-unverified (never bit-perfect) and raises the unverified-clock
-    // compatibility event.
-    if let Some(clock) = clock {
-        let validity = active_clock_validity(&claimed_handle.handle, clock, uac2_choice);
-        log_info!(
-            "[clock-diag] Clock Validity after switch: clock={} iface={} validity={:?} rate={}Hz",
-            clock.clock_id,
-            clock.interface_number,
-            validity,
-            playback_format.sample_rate,
-        );
-        let (verified, reason) = active_validity_evidence(&validity, clock_verification_passed);
-        if let Some(reason) = reason {
-            post_alt_readback_hz = None;
-            clock_verification_passed = verified;
-            unverified_clock_reason = Some(reason);
-            set_clock_verification(
-                clock_control_attempted,
-                clock_control_succeeded,
-                false,
-                reported_sample_rate,
-            );
-            log_warn!(
-                "[clock-diag] Clock {} reports Clock Validity FALSE at {}Hz after the alternate switch; stream continues rate-unverified",
-                clock.clock_id,
-                playback_format.sample_rate,
-            );
-        }
-    }
     log_info!(
         "[USB] FINAL_STREAM_FORMAT: sample_rate_hz={} dac_reported_hz={:?} clock_verified={} \
          app_bit_depth={} transport_bit_resolution={} subslot_bytes={} channels={} \
@@ -1960,6 +2038,87 @@ mod post_alt_tests {
 #[cfg(test)]
 mod active_validity_tests {
     use super::*;
+    use crate::{DacConfig, DeviceInfo, QuirkOverride};
+
+    fn with_config<T>(config: DacConfig, body: impl FnOnce() -> T) -> T {
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        crate::settings::install(crate::settings::Settings::for_device(
+            config,
+            &DeviceInfo::new(1, 2, "test DAC"),
+        ));
+        body()
+    }
+
+    /// A FullControl PCM stream whose rate was set and read back exactly.
+    fn verified_pcm() -> ClockEvidence {
+        ClockEvidence {
+            is_uac1: false,
+            clock_present: true,
+            attempted: true,
+            succeeded: true,
+            verified: true,
+            reported: Some(48_000),
+            requested: 48_000,
+            post_alt_mismatch: false,
+            multiplied: false,
+            dsd: false,
+        }
+    }
+
+    // A post-switch FALSE goes through the same gate as any unverified clock:
+    // refused when a verified rate is required (the default), for DSD/DoP, a
+    // multiplied clock or Quirk::RequireVerifiedRate; admitted otherwise.
+    #[test]
+    fn invalid_after_switch_is_gated_like_any_unverified_clock() {
+        let invalid = Some(&ProgrammedClockValidity::Invalid);
+        let reason = Some(INVALID_AFTER_SWITCH_REASON);
+        with_config(DacConfig::default(), || {
+            assert_eq!(
+                clock_admission(verified_pcm(), invalid),
+                (ClockGate::Refused, reason)
+            );
+            assert_eq!(
+                clock_admission(verified_pcm(), Some(&ProgrammedClockValidity::Valid)),
+                (ClockGate::Verified, None)
+            );
+        });
+        let lenient = DacConfig {
+            require_verified_rate: false,
+            ..DacConfig::default()
+        };
+        with_config(lenient.clone(), || {
+            assert_eq!(
+                clock_admission(verified_pcm(), invalid),
+                (ClockGate::Unverified, reason)
+            );
+            let dop = ClockEvidence {
+                dsd: true,
+                ..verified_pcm()
+            };
+            assert_eq!(clock_admission(dop, invalid).0, ClockGate::Refused);
+            let multiplied = ClockEvidence {
+                multiplied: true,
+                ..verified_pcm()
+            };
+            assert_eq!(clock_admission(multiplied, invalid).0, ClockGate::Refused);
+        });
+        let quirk = DacConfig {
+            quirks: vec![QuirkOverride {
+                vendor_id: 1,
+                product_id: 2,
+                name_contains: None,
+                quirks: vec![crate::Quirk::RequireVerifiedRate],
+            }],
+            ..lenient
+        };
+        with_config(quirk, || {
+            assert_eq!(
+                clock_admission(verified_pcm(), invalid).0,
+                ClockGate::Refused
+            );
+        });
+    }
 
     // Linux validates only while programming, before SET_INTERFACE
     // (clock.c:690-694, endpoint.c:1525-1531): after the switch a FALSE
