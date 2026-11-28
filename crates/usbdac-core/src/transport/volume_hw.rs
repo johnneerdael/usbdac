@@ -163,33 +163,64 @@ pub(super) fn read_feature_unit_volume_range(
         }
         return parse_uac2_volume_ranges(&data[..transferred]);
     }
+    let read = |request| {
+        read_feature_unit_i16_control(
+            device,
+            interface_number,
+            feature_unit_id,
+            channel,
+            request,
+            UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+        )
+    };
+    let min = read(UAC1_REQUEST_GET_MIN)?;
+    let max = read(UAC1_REQUEST_GET_MAX)?;
+    // VOL-7: a UAC1 unit that fails GET_RES is taken at a resolution of 1, as
+    // ALSA does (references/linux/sound/usb/mixer.c:462-465, get_ctl_range_v1:
+    // "cval->res = 1; return 0;"). A finer lattice than the real one only
+    // makes the DAC round, which the read-back tolerance of VOL-5 accepts in
+    // the quieter direction. A DAC that is gone still fails.
+    let resolution = match read(UAC1_REQUEST_GET_RES) {
+        Ok(resolution) => resolution,
+        Err(error) if !crate::error::is_device_gone(&error) => {
+            log_warn!("[USB] {error}; resolution 1 is used (mixer.c get_ctl_range_v1)");
+            1
+        }
+        Err(error) => return Err(error),
+    };
     Ok(vec![RawRange {
-        min: read_feature_unit_i16_control(
-            device,
-            interface_number,
-            feature_unit_id,
-            channel,
-            UAC1_REQUEST_GET_MIN,
-            UAC2_FEATURE_UNIT_VOLUME_CONTROL,
-        )?,
-        max: read_feature_unit_i16_control(
-            device,
-            interface_number,
-            feature_unit_id,
-            channel,
-            UAC1_REQUEST_GET_MAX,
-            UAC2_FEATURE_UNIT_VOLUME_CONTROL,
-        )?,
-        resolution: read_feature_unit_i16_control(
-            device,
-            interface_number,
-            feature_unit_id,
-            channel,
-            UAC1_REQUEST_GET_RES,
-            UAC2_FEATURE_UNIT_VOLUME_CONTROL,
-        )?,
+        min,
+        max,
+        resolution,
     }
     .validate()?])
+}
+
+/// The range every channel can be set within, when two channels report
+/// different ones: one subrange each, the same resolution, lattices that line
+/// up, and an overlap with some span. Every step of the result is a step of
+/// both. `None` when there is no such range (the unit is then not used; there
+/// is no master volume to fall back to, because a unit with a writable master
+/// volume is driven through it and its channel ranges are never read).
+pub(super) fn intersect_channel_ranges(a: &[RawRange], b: &[RawRange]) -> Option<Vec<RawRange>> {
+    let ([a], [b]) = (a, b) else {
+        return None;
+    };
+    let step = i32::from(a.resolution.max(1));
+    if a.resolution.max(1) != b.resolution.max(1)
+        || (i32::from(a.min) - i32::from(b.min)) % step != 0
+    {
+        return None;
+    }
+    let min = a.min.max(b.min);
+    let max = a.max.min(b.max);
+    (min < max).then(|| {
+        vec![RawRange {
+            min,
+            max,
+            resolution: a.resolution,
+        }]
+    })
 }
 
 pub(super) fn build_hardware_volume_control_from_feature_unit(
@@ -223,8 +254,20 @@ pub(super) fn build_hardware_volume_control_from_feature_unit(
         if ranges.is_empty() {
             ranges = channel_ranges;
         } else if ranges != channel_ranges {
-            return Err(
-                "per-channel USB volume ranges differ; unified control refused".to_string(),
+            // VOL-7: one level drives every channel, so it must be one every
+            // channel can take. ALSA reads the range of the first channel in
+            // the mask only (references/linux/sound/usb/mixer.c:1416-1425,
+            // get_min_max_with_quirks); the intersection is never wider than
+            // any channel's range (controller ruling, 2026-11-28 review).
+            ranges = intersect_channel_ranges(&ranges, &channel_ranges).ok_or_else(|| {
+                format!(
+                    "per-channel USB volume ranges {ranges:?} and {channel_ranges:?} of unit {} have no common lattice",
+                    feature_unit.b_unit_id
+                )
+            })?;
+            log_info!(
+                "[USB] Feature unit {}: per-channel volume ranges differ; the range all channels share is used: {ranges:?}",
+                feature_unit.b_unit_id
             );
         }
     }
@@ -281,24 +324,37 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
         ) {
             Ok(Some(control)) => {
                 units.push(control);
-                Ok(true)
+                Ok(UnitTake::Take)
             }
-            // No usable volume here: the next unit on the path is offered.
-            Ok(None) => Ok(false),
-            Err(error)
-                if settings().has(crate::Quirk::IgnoreOptionalControlErrors)
-                    && !crate::error::is_device_gone(&error) =>
-            {
-                log_warn!("[USB] Optional mixer unit {} unavailable: {}; startup attenuation and mandatory control failures remain strict",
-                    feature_unit.b_unit_id,error);
-                Ok(false)
-            }
-            Err(message) => Err(VolumeDiscoveryError {
+            // No volume to set here: the next unit on the path is offered.
+            Ok(None) => Ok(UnitTake::PassOver),
+            // A DAC that is gone fails the discovery: no other unit answers.
+            Err(message) if crate::error::is_device_gone(&message) => Err(VolumeDiscoveryError {
                 message,
                 unit_set: Some(unit_set.clone()),
             }),
+            // VOL-7: ALSA builds the other Feature Units when one fails
+            // (references/linux/sound/usb/mixer.c:2020-2029 skips only that
+            // control). The next unit on the path is offered; the walk refuses
+            // the route if the path has none (`uncovered`), with or without
+            // IGNORE_CTL_ERROR.
+            Err(error) => {
+                log_warn!(
+                    "[USB] Feature unit {} has no usable volume: {error}; the next unit on its path is tried",
+                    feature_unit.b_unit_id
+                );
+                Ok(UnitTake::Failed(error))
+            }
         }
     })?;
+    if let Some((unit, error)) = walk.uncovered {
+        return Err(VolumeDiscoveryError {
+            message: format!(
+                "feature unit {unit} could not be used ({error}) and no other unit lowers its path"
+            ),
+            unit_set: Some(unit_set),
+        });
+    }
     if let Some(message) = walk.conflict {
         return Err(VolumeDiscoveryError {
             message,

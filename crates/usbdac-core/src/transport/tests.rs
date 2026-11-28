@@ -5153,3 +5153,247 @@ mod volume_pass_through_tests {
         );
     }
 }
+
+/// VOL-7: a Feature Unit whose range cannot be read or used no longer ends the
+/// search; the next unit on its path is tried, and a path left with no unit
+/// that was lowered and verified leaves the route uncontrolled.
+#[cfg(test)]
+mod volume_degraded_discovery_tests {
+    use super::fake_dac::{self, Registered, UNIT};
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    const DB: i16 = 256;
+    /// A unit no fake answers: every request to it fails, as a STALL would.
+    const BROKEN: u8 = 7;
+
+    fn discover(
+        dac: &Registered,
+        topology: &AudioControlTopology,
+        config: crate::config::DacConfig,
+    ) -> Result<Option<HardwareVolumeRoute>, VolumeDiscoveryError> {
+        dac.configure(config);
+        let _hold = HARDWARE_VOLUME_MUTEX.lock();
+        let discovered =
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), topology, USB_IT, 2);
+        settle_discovered_volume_route(&fake_dac::device(), discovered.clone());
+        discovered
+    }
+
+    fn sets_to(dac: &Registered, unit: u8) -> usize {
+        dac.dac
+            .lock()
+            .unwrap()
+            .requests_to(unit)
+            .iter()
+            .filter(|request| request.is_set())
+            .count()
+    }
+
+    #[test]
+    fn a_uac1_get_res_failure_falls_back_to_resolution_1() {
+        let unit = topology(
+            AudioControlProtocol::Uac1,
+            &[(UNIT + 1, USB_IT, &[UAC1_MUTE_VOLUME])],
+            &[(2, UNIT + 1, 0x0301)],
+        );
+        let dac = registered(&[UNIT + 1], 0);
+        dac.dac
+            .lock()
+            .unwrap()
+            .units
+            .get_mut(&(UNIT + 1))
+            .unwrap()
+            .fail_get_res = true;
+        discover_and_adopt(&dac, &fake_dac::device(), &unit, 2);
+        assert!(has_hardware_volume(), "mixer.c:462-465: res = 1");
+        let route = crate::transport::api::volume_route_signature().unwrap();
+        assert_eq!(route.primary().ranges[0].resolution, 1);
+        assert_eq!(route.primary().ranges[0].min, -80 * DB);
+        assert_eq!(
+            dac.dac.lock().unwrap().units[&(UNIT + 1)].volume_writes,
+            vec![(0, -40 * DB)]
+        );
+    }
+
+    #[test]
+    fn a_broken_unit_hands_its_path_to_the_unit_behind_it() {
+        // IT -> FU 7 (every request fails) -> FU 5 -> OT.
+        let series = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (BROKEN, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (UNIT, BROKEN, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(2, UNIT, 0x0301)],
+        );
+        let dac = registered(&[], 0);
+        let route = discover(&dac, &series, Default::default())
+            .expect("a broken unit does not abort the search")
+            .expect("FU 5 is the route");
+        assert_eq!(route.primary().feature_unit_id, UNIT);
+        adopt_volume_control(&fake_dac::device(), Some(route));
+        assert!(has_hardware_volume());
+        assert_eq!(dac.dac.lock().unwrap().volume[0], -40 * DB);
+        assert_eq!(sets_to(&dac, BROKEN), 0);
+    }
+
+    #[test]
+    fn a_branch_whose_only_unit_failed_leaves_the_route_uncontrolled() {
+        // Task 3 concern 2. IT -> FU 5 -> OT hp, IT -> FU 7 (fails) -> OT spk:
+        // the speaker branch would play at its own level while FU 5 was
+        // reported lowered. That holds under IGNORE_CTL_ERROR too.
+        let fan_out = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (UNIT, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (BROKEN, USB_IT, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(10, UNIT, 0x0302), (11, BROKEN, 0x0301)],
+        );
+        let ignore_errors = crate::config::DacConfig {
+            quirks: vec![crate::config::QuirkOverride {
+                vendor_id: 0x1234,
+                product_id: 0x5678,
+                name_contains: None,
+                quirks: vec![crate::Quirk::IgnoreOptionalControlErrors],
+            }],
+            ..Default::default()
+        };
+        for config in [ignore_errors, crate::config::DacConfig::default()] {
+            let dac = registered(&[], 0);
+            let error = discover(&dac, &fan_out, config).expect_err("not controlled");
+            assert!(
+                error.message.contains("feature unit 7"),
+                "{}",
+                error.message
+            );
+            assert!(error.unit_set.is_some(), "the units are named (VOL-3)");
+            assert!(!has_hardware_volume());
+            assert_eq!(
+                ensure_volume_if_required(true),
+                Err(crate::Error::VolumeUnavailable)
+            );
+            assert_eq!(sets_to(&dac, UNIT), 0, "nothing is written");
+        }
+    }
+
+    #[test]
+    fn a_unit_whose_range_is_reversed_is_not_used() {
+        let series = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (6, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (UNIT, 6, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(2, UNIT, 0x0301)],
+        );
+        let dac = registered(&[6], 0);
+        dac.dac.lock().unwrap().units.get_mut(&6).unwrap().range = RawRange {
+            min: 0,
+            max: -80 * DB,
+            resolution: DB,
+        };
+        let route = discover(&dac, &series, Default::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(route.primary().feature_unit_id, UNIT);
+        assert_eq!(sets_to(&dac, 6), 0);
+    }
+
+    fn per_channel() -> AudioControlTopology {
+        // No master volume: left and right are set one by one.
+        topology(
+            AudioControlProtocol::Uac2,
+            &[(6, USB_IT, &[0b0011, 0b1100, 0b1100])],
+            &[(2, 6, 0x0301)],
+        )
+    }
+
+    fn with_channel_range(right: RawRange) -> Registered {
+        let dac = registered(&[6], 0);
+        dac.dac
+            .lock()
+            .unwrap()
+            .units
+            .get_mut(&6)
+            .unwrap()
+            .channel_ranges = vec![(2, right)];
+        dac
+    }
+
+    #[test]
+    fn differing_channel_ranges_use_the_range_both_share() {
+        let dac = with_channel_range(RawRange {
+            min: -60 * DB,
+            max: 6 * DB,
+            resolution: DB,
+        });
+        let route = discover(&dac, &per_channel(), Default::default())
+            .expect("not refused")
+            .unwrap();
+        assert_eq!(
+            route.primary().ranges,
+            vec![RawRange {
+                min: -60 * DB,
+                max: 0,
+                resolution: DB
+            }]
+        );
+        adopt_volume_control(&fake_dac::device(), Some(route));
+        assert!(has_hardware_volume());
+        let unit = dac.dac.lock().unwrap().units[&6].clone();
+        assert_eq!(unit.volume_writes, vec![(1, -40 * DB), (2, -40 * DB)]);
+        // The slider never leaves what both channels take.
+        assert_eq!(
+            crate::transport::api::volume_route_signature()
+                .unwrap()
+                .primary()
+                .min_volume_raw,
+            -60 * DB
+        );
+        write_volume_fraction(0.0).unwrap();
+        assert_eq!(dac.dac.lock().unwrap().units[&6].volume[1..], [-60 * DB; 2]);
+    }
+
+    #[test]
+    fn channel_ranges_with_no_common_lattice_make_the_unit_unusable() {
+        // Steps of 1 dB on the left, 0.5 dB on the right.
+        let dac = with_channel_range(RawRange {
+            min: -80 * DB,
+            max: 0,
+            resolution: DB / 2,
+        });
+        let error = discover(&dac, &per_channel(), Default::default()).expect_err("refused");
+        assert!(
+            error.message.contains("no common lattice"),
+            "{}",
+            error.message
+        );
+        assert!(!has_hardware_volume());
+        assert_eq!(sets_to(&dac, 6), 0);
+        drop(dac);
+
+        // The next unit on the path is used instead.
+        let mut series = per_channel();
+        series.feature_units.push(FeatureUnit {
+            b_unit_id: UNIT,
+            b_source_id: 6,
+            b_control_size: 4,
+            bma_controls: vec![UAC2_MUTE_VOLUME],
+        });
+        series.sources.push((UNIT, vec![6]));
+        series.output_terminals[0].b_source_id = UNIT;
+        series.sources.retain(|(id, _)| *id != 2);
+        series.sources.push((2, vec![UNIT]));
+        let dac = with_channel_range(RawRange {
+            min: -80 * DB,
+            max: 0,
+            resolution: DB / 2,
+        });
+        let route = discover(&dac, &series, Default::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(route.primary().feature_unit_id, UNIT);
+    }
+}

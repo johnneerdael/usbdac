@@ -64,6 +64,8 @@ pub enum Quirk {
     /// Read current clock selector pins but never rewrite them.
     SkipClockSelectorWrites,
     /// Skip unusable optional mixer controls; never waive rate, attenuation or SET proof.
+    /// Volume discovery now passes over an unusable Feature Unit on every device
+    /// (and refuses a path left with no lowered unit), so this changes nothing there.
     IgnoreOptionalControlErrors,
     /// Exact Zoom standard PCM OUT profile: four-byte LE audio-length prefix.
     TxLengthPrefix,

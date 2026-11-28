@@ -59,6 +59,10 @@ pub(crate) struct FakeUnit {
     pub fail_writes: bool,
     /// Takes this many more SET_CURs, then fails every one after them.
     pub writes_before_failing: Option<usize>,
+    /// STALLs UAC1 GET_RES.
+    pub fail_get_res: bool,
+    /// The RANGE of one channel, where it is not `range`.
+    pub channel_ranges: Vec<(usize, RawRange)>,
 }
 
 impl FakeUnit {
@@ -71,6 +75,8 @@ impl FakeUnit {
             ignore_volume_writes: false,
             fail_writes: false,
             writes_before_failing: None,
+            fail_get_res: false,
+            channel_ranges: Vec::new(),
         }
     }
 }
@@ -281,7 +287,15 @@ fn answer_unit(
             VOLUME_SELECTOR,
             true,
         ) => {
-            return answer_range(state.range, request, data);
+            if request == UAC1_REQUEST_GET_RES && state.fail_get_res {
+                return Err(std::io::Error::other("GET_RES stalled"));
+            }
+            let range = state
+                .channel_ranges
+                .iter()
+                .find(|(at, _)| *at == channel)
+                .map_or(state.range, |(_, range)| *range);
+            return answer_range(range, request, data);
         }
         (UAC2_REQUEST_GET_CUR | UAC1_REQUEST_GET_CUR, VOLUME_SELECTOR, true) => {
             data.copy_from_slice(&state.volume[channel].to_le_bytes());

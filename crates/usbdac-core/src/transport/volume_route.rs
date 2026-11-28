@@ -290,12 +290,30 @@ fn push_pass_through_unit(topology: &mut AudioControlTopology, subtype: u8, desc
     }
 }
 
+/// What the volume walk's `take` made of one Feature Unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum UnitTake {
+    /// The unit is the volume of every path through it.
+    Take,
+    /// The unit has no volume to set (no volume control, or a RANGE whose MIN
+    /// equals MAX): the next unit on its paths is offered, as at a unit
+    /// without a Feature Unit's volume.
+    PassOver,
+    /// The unit has a volume control that could not be made usable (a range
+    /// that failed or is invalid): the next unit on its paths is offered, and
+    /// a path with no usable unit behind it leaves the route uncontrolled.
+    Failed(String),
+}
+
 /// The Feature Units [`walk_volume_paths`] chose, in walk order.
 #[derive(Debug)]
 pub(super) struct VolumePathWalk<'a> {
     pub(super) units: Vec<&'a FeatureUnit>,
     /// Why no unit set has exactly one unit on every path, if none has.
     pub(super) conflict: Option<String>,
+    /// A unit that failed and has a path to an output with no chosen unit
+    /// behind it, and why it failed.
+    pub(super) uncovered: Option<(u8, String)>,
 }
 
 /// The entities of `topology` the volume walk works on: ancestors of the Output
@@ -418,12 +436,14 @@ pub(super) fn walk_volume_paths<'a, E>(
     device: &UsbDevice,
     topology: &'a AudioControlTopology,
     terminal_link: u8,
-    mut take: impl FnMut(&'a FeatureUnit) -> Result<bool, E>,
+    mut take: impl FnMut(&'a FeatureUnit) -> Result<UnitTake, E>,
 ) -> Result<VolumePathWalk<'a>, E> {
     let mut walk = VolumePathWalk {
         units: Vec::new(),
         conflict: None,
+        uncovered: None,
     };
+    let mut failed: Vec<(u8, String)> = Vec::new();
     // An OUT streaming terminal must be a USB input terminal, not capture.
     if !topology.input_terminals.iter().any(|terminal| {
         terminal.b_terminal_id == terminal_link && terminal.w_terminal_type == 0x0101
@@ -453,12 +473,15 @@ pub(super) fn walk_volume_paths<'a, E>(
                     device.vendor_id,
                     device.product_id
                 ),
-                // The first usable unit on these paths: nothing behind it.
-                None if take(feature_unit)? => {
-                    walk.units.push(feature_unit);
-                    continue;
-                }
-                None => {}
+                None => match take(feature_unit)? {
+                    // The first usable unit on these paths: nothing behind it.
+                    UnitTake::Take => {
+                        walk.units.push(feature_unit);
+                        continue;
+                    }
+                    UnitTake::PassOver => {}
+                    UnitTake::Failed(error) => failed.push((feature_unit.b_unit_id, error)),
+                },
             }
         }
 
@@ -478,6 +501,14 @@ pub(super) fn walk_volume_paths<'a, E>(
         );
     }
     walk.units.retain(|unit| chosen.contains(&unit.b_unit_id));
+    // VOL-7: a unit that failed is passed through, so a usable unit behind it
+    // on the same path covers that path. A failed unit with a path to an
+    // output that no chosen unit covers leaves that branch at a level nothing
+    // lowered or verified, and the route is not controlled (hearing-safety
+    // rule of the 2026-11-28 grounding review; Task 3 concern 2).
+    walk.uncovered = failed
+        .into_iter()
+        .find(|(unit, _)| graph.reaches_output_avoiding(*unit, &chosen));
     walk.conflict = chosen.iter().find_map(|&unit| {
         graph.reaches_any(unit, &chosen).map(|behind| {
             format!(
@@ -502,12 +533,15 @@ pub(super) fn volume_unit_candidates<'a>(
     channels: u16,
 ) -> Vec<&'a FeatureUnit> {
     let walk = walk_volume_paths(device, topology, terminal_link, |unit| {
-        Ok::<_, std::convert::Infallible>(
-            topology
-                .protocol
-                .volume_channels(&unit_controls(device, unit), channels)
-                .is_some(),
-        )
+        let usable = topology
+            .protocol
+            .volume_channels(&unit_controls(device, unit), channels)
+            .is_some();
+        Ok::<_, std::convert::Infallible>(if usable {
+            UnitTake::Take
+        } else {
+            UnitTake::PassOver
+        })
     });
     match walk {
         Ok(walk) => walk.units,
