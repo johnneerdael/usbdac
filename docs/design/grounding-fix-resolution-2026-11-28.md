@@ -1,18 +1,18 @@
 # Grounding fixes: resolution handover
 
-**Date:** 2026-11-28 · **Branch:** `fix/grounding-findings` (local, not pushed) · **Range:** `3025f25..325dc07` (61 commits)
+**Date:** 2026-11-28 · **Branch:** `fix/grounding-findings` (local, not pushed) · **Range:** `3025f25..0b82938` (64 commits)
 **Report this resolves:** [`grounding-validation-2026-11-28.md`](grounding-validation-2026-11-28.md) · **Plan:** [`grounding-fix-plan-2026-11-28.md`](grounding-fix-plan-2026-11-28.md)
 
-All 30 Critical, High and Medium findings are fixed: 1 Critical, 8 High and 21 Medium rows. Each fix follows the pinned ALSA source (`references/linux/`, mainline `7cd8495c0f16`) or the USB-IF spec text (`references/usb-if/`). Each was test-first, then reviewed for spec compliance and code quality, and taken through fix rounds until approved. A final whole-branch review and one fix wave followed. **Nothing has been tested on hardware.**
+All 30 Critical, High and Medium findings are fixed: 1 Critical, 8 High and 21 Medium rows. Each fix follows the pinned ALSA source (`references/linux/`, mainline `7cd8495c0f16`) or the USB-IF spec text (`references/usb-if/`). Each was test-first, then reviewed for spec compliance and code quality, and taken through fix rounds until approved. A final whole-branch review and one fix wave followed, then the two follow-ups F1 and F2 that the last re-review found. **Nothing has been tested on hardware.**
 
-## Verification at head `325dc07`
+## Verification at head `0b82938`
 
 | Check | Result |
 |---|---|
 | `cargo fmt --all -- --check` | clean |
 | `cargo +1.91.1 clippy --workspace --all-targets --locked -- -D warnings` (the toolchain CI pins) | clean |
-| `cargo test --workspace --locked` | 1379 passed, 0 failed (baseline 1161) |
-| `./gradlew --offline :usbdac:testDebugUnitTest` | 382 passed, 0 failed, 2 skipped (run at `7501e66`; the fix wave changed no Kotlin or JNI code) |
+| `cargo test --workspace --locked` | 1383 passed, 0 failed (baseline 1161) |
+| `./gradlew --offline :usbdac:testDebugUnitTest` | 382 passed, 0 failed, 2 skipped (run at `7501e66`; the fix wave and the F1/F2 follow-ups changed no Kotlin or JNI code) |
 | Trial merge with `origin/main` (PR #25, Topping D10) | textually clean; usbdac-core tests pass on the merge (final review, `7501e66`) |
 
 Two failures exist outside this change and were already present: clippy on the local stable toolchain (1.100) at `playback.rs:300`, and Android-target-only clippy at `crates/usbdac-jni/src/aaudio/ffi.rs:143`. CI runs neither.
@@ -24,7 +24,7 @@ Two failures exist outside this change and were already present: clippy on the l
 | ISO-1 | Critical | A feedback request is `min(wMaxPacketSize, 4)` (8 only for SuperSpeed Q32.32). 3-byte 10.14 full-speed feedback now works. | `b0787e9` | Interrupt feedback keeps `max(4)`. |
 | CLK-1 | High | A read-only clock is never written to. Its current rate is read back: a match is verified, a mismatch is refused with the rate reported. | `a35a93c` | Bit pair `0b10` counts as not writable (UAC2 §4.7.2.1). Linux tests only bit 1. |
 | VOL-1 | High | PCM2702 `08bb:2702` uses per-channel volume. TP6911 `1130:f211` has no usable channels. Both apply under the default policy. | `07a54c1` | |
-| VOL-2 | High | One Feature Unit per USB IT→OT path: the first usable unit from the IT. Start-up attenuation, originals and hand-back cover every unit chosen. The reported level is the loudest unit's. Rollback only for raises. Nothing is ever raised without a request. | `7b4228c` `088a58c` `ca39f7e` `093c3e2` `ac3cc83` `e0a7ab1` `7c16328` `6b6ee9a` | A route is refused when a unit-free path reaches a speaker or headphone OT (0x03xx). See F1 and F2 under follow-ups. |
+| VOL-2 | High | One Feature Unit per USB IT→OT path: the first usable unit from the IT. Start-up attenuation, originals and hand-back cover every unit chosen. The reported level is the loudest unit's. Rollback only for raises. Nothing is ever raised without a request. | `7b4228c` `088a58c` `ca39f7e` `093c3e2` `ac3cc83` `e0a7ab1` `7c16328` `6b6ee9a` `4772bdc` `0b82938` | A route is refused when a unit-free path reaches a listener OT: speaker or headphones (0x03xx), headset, handset or speakerphone (0x04xx), or telephone (0x0500, 0x0502, 0x0503) (F2). A failed single-unit unmute forgets the cached mute (F1). |
 | VOL-4 | High | ALSA `mixer_maps.c` "do not touch" units: SCMS FU 10 on KEF X300A and Arcam rPAC, the Dell ALC4020 units, and Audient FU 12 (not a master). These units get no transfer at all. Applies under the default policy. | `07a54c1` | Audient iD14/iD24 may end up with no hardware volume. |
 | FMT-2 | High | Big-endian PCM for `0763:2003` (all alternates), `0763:2012` (alternates 2/3/5/6) and capture on `0763:2001`. Applies under the default policy. DSD is refused on those alternates. | `430e966` | `device_setup` is treated as 0. The Quattro may be vendor class. |
 | ISO-2 | High | A report that decodes but cannot be used (over capacity, or a pending format/timebase) keeps the feedback lease alive. A report the unverified window rejects does not. | `851ffe4` `893d971` | The documented 1 s deadline is narrower now. A stale stream plays unlocked at the nominal rate (Linux behaviour). |
@@ -59,7 +59,7 @@ Two failures exist outside this change and were already present: clippy on the l
 Release notes should call these out:
 
 1. **88 exact ALSA rows now apply by default:** 58 add control-message or interface delays (TEAC/Esoteric, Denon/Marantz, Luxman and others), and 32 skip the rate read-back (`GET_SAMPLE_RATE`). Those devices now open, capture and duplex rate-unverified instead of being refused.
-2. **Volume:** every playback path gets its own unit. Routes are refused when a unit-free bypass merges into a controlled output, or when a unit-free path reaches a speaker or headphone output. Dead or harmful units (PCM2702 master, KEF/Arcam FU 10, Dell, Audient FU 12) are never touched. Some devices that had a volume route now report `VOLUME_UNAVAILABLE` by default. That is the safe direction.
+2. **Volume:** every playback path gets its own unit. Routes are refused when a unit-free bypass merges into a controlled output, or when a unit-free path reaches a listener output (speaker, headphones, headset, handset, speakerphone or telephone). Dead or harmful units (PCM2702 master, KEF/Arcam FU 10, Dell, Audient FU 12) are never touched. Some devices that had a volume route now report `VOLUME_UNAVAILABLE` by default. That is the safe direction.
 3. **Clock:** fixed-rate UAC2 DACs now open. A clock that reports invalid after programming is refused.
 4. **Feedback:** full-speed UAC1 asynchronous DACs now start. Streams no longer die after 1 s on feedback that is slightly over capacity.
 5. **Formats:** M-Audio big-endian alternates play correctly. Format-0 alternates play as PCM.
@@ -78,10 +78,12 @@ Release notes should call these out:
 
 ## Follow-ups (not on this branch)
 
-Recommended before release (small, hearing-safety adjacent; found by the last re-review after the single fix wave):
+Follow-ups resolved on this branch (found by the last re-review after the single fix wave; both hearing safety):
 
-- **F1.** A single-unit unmute whose SET fails still leaves `muted = Some(true)` cached (`transport/volume_hw.rs` ~1199-1212). Call `publish_or_forget(gen, None)` on that path, and test it.
-- **F2.** `is_listener_output` (`transport/volume_route.rs` ~375) counts only 0x03xx terminals. Headset 0x0402, handset 0x0401 and speakerphones 0x0403-0x0405 (`uac2_termt20.txt` Table 2-4) also play to the listener and should refuse a unit-free path the same way. That is a one-line predicate change. Fix the "non-listener" wording in `decisions-volume.md` at the same time.
+| ID | Resolution | Commit | Residual |
+|---|---|---|---|
+| F1 | A single-unit unmute whose SET fails (a STALL, or a timeout the DAC may have acted on) forgets the cached state, so it never keeps saying `muted = Some(true)`. A failed mute keeps the cache, which says muted only when an earlier read-back confirmed it. Tests cover both directions with a STALL and with a write that applies and then times out. | `4772bdc` | A failed mute leaves `muted = Some(false)` cached although the DAC may be muted: the quiet direction. |
+| F2 | `is_listener_output` also counts bi-directional terminals 0x0400-0x04FF (handset, headset, speakerphones; `uac2_termt20.txt` 360-394, Table 2-4) and the telephone sets 0x0502 and 0x0503 (411-418, Table 2-5), with the undefined 0x0400 and 0x0500. Phone line 0x0501 (407-409), external 0x06xx and embedded 0x07xx stay accepted. Docs say which types refuse. | `0b82938` | Undefined 0x0500 is counted as a listener on hearing-safety grounds; the spec does not say what it is. |
 
 Later:
 
@@ -123,7 +125,7 @@ Decisions the implementation needed and the plan did not settle, in the order th
 14. **VOL-6 tiers.** A correction is in the default tier only when it is reporting-only and never louder than before; everything else is SourceBacked. A SourceBacked correction may write a louder raw value, because the ceiling is in corrected dB. Cost: an opted-in device whose ALSA correction is itself wrong starts above -40 dB true.
 15. **VOL-5 tolerance.** Only in the attenuating direction.
 16. **VOL-8 selectors.** A Selector passes all its inputs. Merge topologies keep the unit behind the merge, and a route with no exactly-one-unit set is refused.
-17. **Unit-free outputs.** Accepted, except listener outputs 0x03xx, which refuse the route. That exception was narrowed after the final review. Cost: a DAC with an uncontrolled headphone or speaker branch gets `VOLUME_UNAVAILABLE`; a line or digital branch plays at its fixed level.
+17. **Unit-free outputs.** Accepted, except listener outputs, which refuse the route: 0x03xx, and after F2 also 0x04xx, 0x0500, 0x0502 and 0x0503. That exception was narrowed after the final review. Cost: a DAC with an uncontrolled headphone or speaker branch gets `VOLUME_UNAVAILABLE`; a line or digital branch plays at its fixed level.
 18. **FMT-2 tier.** Applies under the default policy (otherwise the result is noise); where it does not apply, those alternates are refused.
 19. **DESC-1 and RAW_DATA.** RAW_DATA alternates never become PCM (consistent with main's D10 change).
 20. **FMT-1 residuals.** Accepted: a repeated marker after a partly sent transfer and a short refill gap. The implicit DoP seek xrun was not accepted and was fixed.
@@ -138,4 +140,4 @@ Decisions the implementation needed and the plan did not settle, in the order th
 29. **LIFE-2.** Detach only when `USBDEVFS_GETDRIVER` reports `snd-usb-audio`; skip on any other answer or an error. Cost: on builds that refuse the query, the microphone and MIDI return only after a replug.
 30. **SWAP_RATES capture.** UAC2 and UAC3 capture and duplex are refused, and originals are restored raw. Cost: NAI-24 capture is unavailable.
 31. **No version bump on this branch.** The next release must be 0.2.0.
-32. **F1 and F2 surfaced, not fixed.** They were found after the single fix wave, so they are listed as follow-ups.
+32. **F1 and F2.** Found after the single fix wave and fixed afterwards (`4772bdc`, `0b82938`). F2 counts the undefined bi-directional and telephony types (0x0400, 0x0500) as listener outputs. Cost: a DAC with such an unlowered branch gets `VOLUME_UNAVAILABLE`.
