@@ -2376,7 +2376,7 @@ fn checked_standard_feedback(
         return Ok(find_feedback_endpoint(descriptor, address, sync, speed));
     }
     // ALSA forces the IN bit on a playback bSynchAddress at every speed
-    // (references/linux/sound/usb/pcm.c:389-391).
+    // (references/linux/sound/usb/pcm.c:391-394).
     let address = crate::endpoint::playback_synch_address(address);
     if !valid_standard_endpoint_address(data_address)
         || data_address & 0x80 != 0

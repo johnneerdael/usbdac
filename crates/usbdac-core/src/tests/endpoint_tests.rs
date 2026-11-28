@@ -124,7 +124,7 @@ fn feedback_usage_fallback_requires_an_asynchronous_sink() {
 }
 
 /// ISO-5: ALSA's generic rule compares a playback endpoint's bSynchAddress
-/// with the IN direction bit forced (`references/linux/sound/usb/pcm.c:391`,
+/// with the IN direction bit forced (`references/linux/sound/usb/pcm.c:394`,
 /// `bSynchAddress | USB_DIR_IN`), so 0x01 names feedback endpoint 0x81.
 #[test]
 fn synch_address_without_the_in_bit_names_the_in_endpoint_with_that_number() {
@@ -145,7 +145,7 @@ fn synch_address_without_the_in_bit_names_the_in_endpoint_with_that_number() {
 }
 
 /// ISO-5: ALSA takes the endpoint bSynchAddress names whatever its usage bits
-/// (`pcm.c:378-399`; only usage 10 makes it implicit). A feedback endpoint
+/// (`pcm.c:391-410`; only usage 10 makes it implicit). A feedback endpoint
 /// declared with usage 00 is accepted when bSynchAddress names it.
 #[test]
 fn a_usage_zero_feedback_endpoint_is_accepted_only_when_bsynchaddress_names_it() {
