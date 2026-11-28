@@ -40,6 +40,83 @@ pub(super) const SWAP_RATES_UNVERIFIED_REASON: &str =
 pub(super) const INVALID_AFTER_SWITCH_REASON: &str =
     "clock reports Clock Validity FALSE after the alternate switch; clock remains unverified";
 
+/// The UAC1 endpoint SAM_FREQ requests a playback open sends after the
+/// alternate (UAC1 §5.2.3.2.3.1): a seam so the open's rate step runs against
+/// a fake endpoint in tests.
+pub(super) trait Uac1EndpointRateIo {
+    fn set_rate(&mut self, rate: u32) -> Result<(), String>;
+    fn get_rate(&mut self) -> Result<u32, String>;
+}
+
+struct UsbUac1EndpointRateIo<'a> {
+    handle: &'a DeviceHandle<Context>,
+    interface: u8,
+    endpoint: u8,
+}
+
+impl Uac1EndpointRateIo for UsbUac1EndpointRateIo<'_> {
+    fn set_rate(&mut self, rate: u32) -> Result<(), String> {
+        set_uac1_sampling_frequency(self.handle, self.interface, self.endpoint, rate)
+    }
+    fn get_rate(&mut self) -> Result<u32, String> {
+        get_uac1_sampling_frequency(self.handle, self.interface, self.endpoint)
+    }
+}
+
+/// What the open's UAC1 rate step left: whether the SET was sent and
+/// acknowledged, and the positive rate the endpoint read back, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Uac1RateEvidence {
+    pub(super) attempted: bool,
+    pub(super) succeeded: bool,
+    pub(super) reported: Option<u32>,
+}
+
+/// The open's UAC1 rate step for an endpoint with a rate control: one SET_CUR
+/// after the alternate, then a GET_CUR even when the SET stalls (an exact
+/// positive read-back also proves a read-only endpoint). A `GET_SAMPLE_RATE`
+/// row sends no GET_CUR, as Linux never reads such a rate
+/// (references/linux/sound/usb/clock.c:495-498). A lost device records the
+/// clock evidence so far and returns `Error::DeviceLost`.
+pub(super) fn program_uac1_playback_rate(
+    io: &mut impl Uac1EndpointRateIo,
+    rate: u32,
+) -> Result<Uac1RateEvidence, Error> {
+    let set_result = io.set_rate(rate);
+    let succeeded = set_result.is_ok();
+    if let Err(error) = set_result {
+        if crate::error::is_device_gone(&error) {
+            set_clock_verification(true, false, false, None);
+            return Err(Error::DeviceLost);
+        }
+        dev_eprintln!("[clock-diag] UAC1 post-alt SET_CUR failed: {}", error);
+    }
+    if settings().has(crate::Quirk::SkipSampleRateReadback) {
+        dev_eprintln!("[clock-diag] UAC1 post-alt GET_CUR omitted (GET_SAMPLE_RATE row)");
+        return Ok(Uac1RateEvidence {
+            attempted: true,
+            succeeded,
+            reported: None,
+        });
+    }
+    let reported = match io.get_rate() {
+        Ok(rate) => (rate > 0).then_some(rate),
+        Err(error) => {
+            if crate::error::is_device_gone(&error) {
+                set_clock_verification(true, succeeded, false, None);
+                return Err(Error::DeviceLost);
+            }
+            dev_eprintln!("[clock-diag] UAC1 post-alt GET_CUR unavailable: {}", error);
+            None
+        }
+    };
+    Ok(Uac1RateEvidence {
+        attempted: true,
+        succeeded,
+        reported,
+    })
+}
+
 /// Rate evidence after the post-switch Clock Validity read: a FALSE reading
 /// withdraws verification and names why; anything else keeps it.
 fn active_validity_evidence(
@@ -1189,53 +1266,28 @@ fn start_stream_inner_with_capture(
             clock_control_succeeded = false;
             reported_sample_rate = Some(rate);
         } else if profile.sampling_control != Some(false) {
-            clock_control_attempted = true;
-            let set_result = set_uac1_sampling_frequency(
-                &claimed_handle.handle,
-                candidate.interface_number,
-                candidate.endpoint_address,
+            let evidence = match program_uac1_playback_rate(
+                &mut UsbUac1EndpointRateIo {
+                    handle: &claimed_handle.handle,
+                    interface: candidate.interface_number,
+                    endpoint: candidate.endpoint_address,
+                },
                 playback_format.sample_rate,
-            );
-            clock_control_succeeded = set_result.is_ok();
-            if let Err(error) = set_result {
-                if crate::error::is_device_gone(&error) {
-                    set_clock_verification(true, false, false, None);
+            ) {
+                Ok(evidence) => evidence,
+                Err(error) => {
                     duplex::cleanup_claimed(
                         claimed_handle,
                         attachment.as_ref(),
                         Some(candidate.interface_number),
                         lock_requested,
                     );
-                    return Err(Error::DeviceLost);
+                    return Err(error);
                 }
-                dev_eprintln!("[clock-diag] UAC1 post-alt SET_CUR failed: {}", error);
-            }
-            match get_uac1_sampling_frequency(
-                &claimed_handle.handle,
-                candidate.interface_number,
-                candidate.endpoint_address,
-            ) {
-                Ok(rate) => reported_sample_rate = (rate > 0).then_some(rate),
-                Err(error) => {
-                    if crate::error::is_device_gone(&error) {
-                        set_clock_verification(
-                            clock_control_attempted,
-                            clock_control_succeeded,
-                            false,
-                            None,
-                        );
-                        duplex::cleanup_claimed(
-                            claimed_handle,
-                            attachment.as_ref(),
-                            Some(candidate.interface_number),
-                            lock_requested,
-                        );
-                        return Err(Error::DeviceLost);
-                    }
-                    dev_eprintln!("[clock-diag] UAC1 post-alt GET_CUR unavailable: {}", error);
-                    reported_sample_rate = None;
-                }
-            }
+            };
+            clock_control_attempted = evidence.attempted;
+            clock_control_succeeded = evidence.succeeded;
+            reported_sample_rate = evidence.reported;
             uac1_rate_replay = Some(Uac1RateReplay {
                 endpoint: candidate.endpoint_address,
                 rate: playback_format.sample_rate,
@@ -2270,5 +2322,122 @@ mod get_sample_rate_default_tests {
         ] {
             assert_eq!(rate_gate(&refused, false), ClockGate::Refused);
         }
+    }
+
+    /// The endpoint the fake device answers for: SET_CUR is acknowledged,
+    /// every GET_CUR is recorded (and would report the request).
+    struct FakeUac1Endpoint {
+        sets: Vec<u32>,
+        gets: usize,
+    }
+
+    impl Uac1EndpointRateIo for FakeUac1Endpoint {
+        fn set_rate(&mut self, rate: u32) -> Result<(), String> {
+            self.sets.push(rate);
+            Ok(())
+        }
+        fn get_rate(&mut self) -> Result<u32, String> {
+            self.gets += 1;
+            Ok(*self.sets.last().unwrap_or(&0))
+        }
+    }
+
+    // Final review, item 7 (LIFE-1): the open's UAC1 rate step against a fake
+    // endpoint, under the default config, for a GET_SAMPLE_RATE row (DragonFly
+    // 21b4:0081, quirks.c:2799-2800). Linux never reads such a rate
+    // (clock.c:495-498): no GET_CUR is sent, the stream is admitted, and the
+    // session reports the clock unverified, so it is never bit-perfect.
+    #[test]
+    fn a_get_sample_rate_uac1_open_sends_no_get_cur_and_reports_the_clock_unverified() {
+        let _serial = super::super::session::PAYLOAD_LATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        crate::settings::install(crate::settings::Settings::for_device(
+            DacConfig::default(),
+            &DeviceInfo::new(0x21b4, 0x0081, "DragonFly"),
+        ));
+        crate::settings::install_descriptor_identity(0x21b4, 0x0081, 0x0100);
+        let _session = super::super::session::TestSession::install();
+        let rate = 44_100;
+        let profile = Uac1PlaybackRateProfile {
+            sampling_control: Some(true),
+            fixed_at_request: false,
+            host_paced_at_request: false,
+        };
+
+        let mut endpoint = FakeUac1Endpoint {
+            sets: Vec::new(),
+            gets: 0,
+        };
+        let evidence = program_uac1_playback_rate(&mut endpoint, rate).unwrap();
+        assert_eq!(endpoint.sets, vec![rate], "the rate is set");
+        assert_eq!(endpoint.gets, 0, "no GET_CUR sampling-frequency request");
+        assert_eq!(
+            evidence,
+            Uac1RateEvidence {
+                attempted: true,
+                succeeded: true,
+                reported: None,
+            }
+        );
+
+        // The rest of the open's UAC1 clock path, as start_stream runs it.
+        let verified = uac1_playback_rate_verified(rate, evidence.reported, profile, true);
+        assert!(!verified);
+        set_clock_verification(
+            evidence.attempted,
+            evidence.succeeded,
+            verified,
+            evidence.reported,
+        );
+        let (gate, reason) = clock_admission(
+            ClockEvidence {
+                is_uac1: true,
+                clock_present: false,
+                attempted: evidence.attempted,
+                succeeded: evidence.succeeded,
+                verified,
+                reported: evidence.reported,
+                requested: rate,
+                post_alt_mismatch: false,
+                multiplied: false,
+                dsd: false,
+            },
+            None,
+        );
+        assert_eq!((gate, reason), (ClockGate::Unverified, None), "it opens");
+        set_clock_verification(
+            evidence.attempted,
+            evidence.succeeded,
+            false,
+            evidence.reported,
+        );
+        assert_eq!(
+            super::super::session::current_bit_perfect_blocker(),
+            Some(crate::stream::BitPerfectBlocker::ClockUnverified)
+        );
+
+        // A device without the row is still read back, and an exact read-back
+        // still verifies (the step itself skips nothing else).
+        crate::settings::install(crate::settings::Settings::for_device(
+            DacConfig::default(),
+            &DeviceInfo::new(0x1209, 0x0001, "plain"),
+        ));
+        crate::settings::install_descriptor_identity(0x1209, 0x0001, 0x0100);
+        let mut plain = FakeUac1Endpoint {
+            sets: Vec::new(),
+            gets: 0,
+        };
+        let evidence = program_uac1_playback_rate(&mut plain, rate).unwrap();
+        assert_eq!((plain.sets.len(), plain.gets), (1, 1));
+        assert_eq!(evidence.reported, Some(rate));
+        assert!(uac1_playback_rate_verified(
+            rate,
+            evidence.reported,
+            profile,
+            true
+        ));
     }
 }
