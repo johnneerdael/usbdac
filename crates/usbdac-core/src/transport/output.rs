@@ -1144,6 +1144,8 @@ pub(super) fn run_usb_output_loop(
     let mut loss_log_gate = LossLogGate::new(USB_LOSS_LOG_BURST, USB_LOSS_LOG_MIN_INTERVAL_MS);
     let mut repacketised_log_gate =
         LossLogGate::new(USB_LOSS_LOG_BURST, USB_LOSS_LOG_MIN_INTERVAL_MS);
+    let mut discarded_music_log_gate =
+        LossLogGate::new(USB_LOSS_LOG_BURST, USB_LOSS_LOG_MIN_INTERVAL_MS);
     let transfer_buffer_capacity = scheduler.packets_per_transfer().saturating_mul(
         candidate
             .max_packet_bytes
@@ -1774,18 +1776,20 @@ pub(super) fn run_usb_output_loop(
                     );
                     match result {
                         Ok(outcome) => {
-                            let admitted = if let ResetOutcome::RateUnverified(reason) = &outcome {
+                            let admitted = if let ResetOutcome::RateUnverified(proof) = &outcome {
                                 // Honest reporting: the rate the open proved
                                 // is no longer proven.
                                 invalidate_clock_verification();
                                 shared.note_bit_perfect();
                                 admit_unverified_after_reset(
-                                    settings().require_verified_rate(),
-                                    reason,
+                                    proof,
+                                    playback_format.sample_rate,
+                                    playback_format.dsd_transport != DsdTransportMode::None,
                                 )
                                 .inspect(|()| {
                                     log_warn!(
-                                        "[USB] flush: {reason}; the stream continues rate-unverified"
+                                        "[USB] flush: {}; the stream continues rate-unverified",
+                                        proof.reason
                                     )
                                 })
                             } else {
@@ -2111,6 +2115,29 @@ pub(super) fn run_usb_output_loop(
                 runtime_stats
                     .flush_cancelled_transfers
                     .fetch_add(1, Ordering::Relaxed);
+                // Only an interface reset cancels music of the new position.
+                let discarded = note_discarded_new_position_music(
+                    &runtime_stats,
+                    runtime_stats.flush_epoch.load(Ordering::Acquire),
+                    slot.queued_epoch,
+                    slot.queued_music_frames,
+                );
+                if discarded > 0
+                    && discarded_music_log_gate.admit(
+                        stream_started_at
+                            .elapsed()
+                            .as_millis()
+                            .min(u128::from(u64::MAX)) as u64,
+                    )
+                {
+                    log_warn!(
+                        "[USB] flush: FORCE_IFACE_RESET cancelled {} music frame(s) of the new position before they played (total {}); not counted as lost",
+                        discarded,
+                        runtime_stats
+                            .flush_discarded_new_music_frames
+                            .load(Ordering::Relaxed),
+                    );
+                }
                 slot.mark_completed();
                 active_slots = active_slots.saturating_sub(1);
                 if fatal_error.is_none()

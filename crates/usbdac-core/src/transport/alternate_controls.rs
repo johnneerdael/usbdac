@@ -206,6 +206,26 @@ pub(super) fn select_alternate(
     Ok(true)
 }
 
+/// [`select_alternate`] for a caller that has no other alternate to try:
+/// a refusal is an error. Every `ClaimedHandle::set_alternate_setting` is
+/// this, including the `FORCE_IFACE_RESET` reset's alt 0 and alt N
+/// (`iface_reset`), so a device that advertises Valid Alternate Settings is
+/// asked for it before alt N there too.
+pub(super) fn set_alternate(
+    bus: &mut impl AlternateBus,
+    interface: u8,
+    alternate: u8,
+    advertisement: Option<&AlternateAdvertisement>,
+) -> Result<(), String> {
+    if select_alternate(bus, interface, alternate, advertisement)? {
+        Ok(())
+    } else {
+        Err(format!(
+            "requested alternate {alternate} is not currently valid"
+        ))
+    }
+}
+
 /// [`advertised_controls`] for a check that only uses the answer as a hint:
 /// a reserved bit pair, Active without Valid, or a duplicate AS_GENERAL is
 /// logged and read as no control advertised.

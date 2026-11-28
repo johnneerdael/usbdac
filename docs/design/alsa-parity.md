@@ -1870,18 +1870,27 @@ applies) such a flush (`transport/iface_reset.rs`,
    device), and the explicit feedback polls;
 2. waits until libusb has handed all of them back (`FLUSH_CANCEL_TIMEOUT`);
 3. sets alternate 0, then the stream's alternate, through the common helper
-   (the `-EPROTO` retry, `InterfaceDelayMs`);
+   (the `-EPROTO` retry, `InterfaceDelayMs`); as at open, a device that
+   advertises Valid Alternate Settings is asked for it before the stream's
+   alternate (Linux does not ask), and a well-formed reply that clears it
+   fails the stream;
 4. on UAC 1.0, sets the endpoint rate again as the open did after the
    alternate, and reads it back when the open proved the rate that way: a
-   different positive rate fails the stream; a failed or zero read-back makes
-   it rate-unverified, or fails it when a verified rate is required;
+   different positive rate fails the stream; a failed or zero read-back goes
+   through the open's clock gate (`rate_gate`): PCM after an acknowledged SET
+   with no verified rate required continues rate-unverified, anything else
+   (DSD, DoP, a failed SET, a required verified rate) fails;
 5. restarts the feedback polls with a fresh lease (the deadline measured from
    the restart, lock withheld until a new report), and lets the output loop
    retire the cancelled transfers and refill them.
 
 The DoP rewind (`dop_phase.rs`) begins with every cancelled transfer and
 resolves them as they retire, so the marker phase continues from the last
-frame that reached the bus. Implicit-feedback, duplex, playback-first and
+frame that reached the bus. Because the reset also cancels transfers filled
+after the flush, a few milliseconds of new-position music already on the bus
+can be discarded; their frames are counted in
+`flush_discarded_new_music_frames` and logged (rate-limited), never as lost
+audio. Implicit-feedback, duplex, playback-first and
 vendor PCM streams have their own activation sequences and IN pipes the
 reset would end; on a flagged device they are not stopped at a flush (the
 queue plays out, logged once). A flush that cuts nothing stops nothing and

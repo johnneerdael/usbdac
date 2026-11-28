@@ -250,7 +250,14 @@ until the ring holds the start threshold again.
 - A transfer that had already finished when the cancel reached the controller
   is accounted as played normally (and, being from before the flush, not as
   music of the new position).
-- Transfers filled after the flush are never cancelled.
+- Transfers filled after the flush are never cancelled, except on a
+  `FORCE_IFACE_RESET` device (below), whose reset takes everything off the
+  bus. Music of the new position cancelled that way never played; it is not
+  counted as lost or as an underrun and does not clear bit-perfect, but its
+  frames are counted in the output thread's runtime diagnostics
+  (`flush_discarded_new_music_frames`, next to the flush cancellation count;
+  not a public field) and logged, rate-limited, as `FORCE_IFACE_RESET
+  cancelled n music frame(s) of the new position`.
 - Nothing is cancelled unless the bus carries music of the old position. A
   flush while paused, or while the stream is still priming, or with only held
   silence queued, leaves the bus alone, and `pause()` itself never cancels: the
@@ -264,12 +271,15 @@ until the ring holds the start threshold again.
   new position's too, along with the explicit feedback polls; once libusb has
   handed all of them back the interface is set to alternate 0 and back to the
   stream's alternate (with `InterfaceDelayMs` where the row has
-  `IFACE_DELAY`), a UAC 1.0 endpoint rate is set again as at open, and only
-  then is anything resubmitted. The clock is not reprogrammed. The feedback
+  `IFACE_DELAY`; where the device advertises Valid Alternate Settings, that
+  control is read before the stream's alternate, as at open, and a
+  well-formed refusal fails the stream), a UAC 1.0 endpoint rate is set again
+  as at open, and only then is anything resubmitted. The clock is not reprogrammed. The feedback
   deadline restarts as at stream start. A UAC 1.0 rate that the open proved and
   that reads back differently afterwards fails the stream; one that can no
-  longer be read fails it when a verified rate is required and otherwise
-  leaves it rate-unverified. A stream with implicit feedback, a duplex capture,
+  longer be read continues rate-unverified only where the open's clock gate
+  would admit it (PCM, an acknowledged SET, no verified rate required) and
+  fails it otherwise (DSD and DoP always). A stream with implicit feedback, a duplex capture,
   a playback-first bootstrap or a vendor PCM profile is not stopped on such a
   device: its queue plays out, as with `cancel_in_flight_on_flush = false`.
 - A DAC may notice the short gap in the isochronous stream a cancel makes. DoP

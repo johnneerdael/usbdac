@@ -47,6 +47,11 @@ pub(crate) struct RuntimeStats {
     /// Transfers cancelled on the bus by `flush()` (`cancel_in_flight_on_flush`).
     /// Not completions: they are neither lost nor played.
     pub(crate) flush_cancelled_transfers: AtomicU64,
+    /// Music frames of the position after a flush that a cancel took off the
+    /// bus before they played. Only a `FORCE_IFACE_RESET` flush cancels such
+    /// transfers (`iface_reset`). A diagnostic only: not lost audio, so it
+    /// never touches the loss latch or stability.
+    pub(crate) flush_discarded_new_music_frames: AtomicU64,
     pub(crate) last_transfer_turnaround_us: AtomicU64,
     pub(crate) max_transfer_turnaround_us: AtomicU64,
     pub(crate) last_submit_gap_us: AtomicU64,
@@ -189,6 +194,7 @@ impl RuntimeStats {
             inflight_music_frames: AtomicU64::new(0),
             completed_transfers: AtomicU64::new(0),
             flush_cancelled_transfers: AtomicU64::new(0),
+            flush_discarded_new_music_frames: AtomicU64::new(0),
             last_transfer_turnaround_us: AtomicU64::new(0),
             max_transfer_turnaround_us: AtomicU64::new(0),
             last_submit_gap_us: AtomicU64::new(0),

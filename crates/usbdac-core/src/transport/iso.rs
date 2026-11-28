@@ -1493,8 +1493,6 @@ impl FeedbackCounters {
         }
     }
 
-    /// The newer of the last adopted report and the last live-but-unadopted
-    /// one: the epoch of the terminal feedback deadline.
     /// The feedback endpoint was stopped and restarted (an interface reset,
     /// `iface_reset`): its lease starts again as at stream start, measured
     /// from the restart, so the reset's own gap cannot expire the terminal
@@ -1506,6 +1504,8 @@ impl FeedbackCounters {
         self.alive_report = false;
     }
 
+    /// The newer of the last adopted report and the last live-but-unadopted
+    /// one: the epoch of the terminal feedback deadline.
     fn lease_renewed_at(&self) -> Option<Instant> {
         match (self.last_report_at, self.last_alive_at) {
             (Some(valid), Some(alive)) => Some(valid.max(alive)),

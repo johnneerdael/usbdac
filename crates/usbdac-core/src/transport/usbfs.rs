@@ -593,13 +593,13 @@ impl ClaimedHandle {
         interface_number: u8,
         alternate_setting: u8,
     ) -> Result<(), String> {
-        if self.try_set_alternate_setting(interface_number, alternate_setting)? {
-            Ok(())
-        } else {
-            Err(format!(
-                "requested alternate {alternate_setting} is not currently valid"
-            ))
-        }
+        let advertisement = self.alternate_advertisement(interface_number, alternate_setting)?;
+        alternate_controls::set_alternate(
+            &mut ClaimedAlternateBus(self),
+            interface_number,
+            alternate_setting,
+            advertisement.as_ref(),
+        )
     }
 
     /// Return false only for a well-formed Valid Alternate Settings reply that

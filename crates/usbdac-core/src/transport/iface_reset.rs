@@ -18,8 +18,11 @@
 //! every OUT transfer (the SET_INTERFACE would end them anyway) and the
 //! explicit feedback IN transfers, waits until libusb has handed all of them
 //! back, sends alternate 0 then the stream's alternate (each through the
-//! common helper, so with the -EPROTO retry and `InterfaceDelayMs`), and only
-//! then resubmits.
+//! common helper, so with the -EPROTO retry and `InterfaceDelayMs`, and, as at
+//! open, a Valid Alternate Settings read before the stream's alternate where
+//! the device advertises it, which Linux does not send), and only then
+//! resubmits. Music of the new position already on the bus is cancelled too
+//! and counted apart from loss ([`note_discarded_new_position_music`]).
 //!
 //! The clock is kept. Linux re-programs a UAC2/UAC3 clock only when its rate
 //! changes (`init_sample_rate`, `endpoint.c:1439-1463`: `clock->need_setup` is
@@ -37,6 +40,8 @@
 //! activation sequences. Then nothing stops, so there is nothing to reset;
 //! the old position plays out, as with `cancel_in_flight_on_flush = false`.
 
+use super::stream_open::{rate_gate, ClockEvidence, ClockGate};
+use super::RuntimeStats;
 use log::warn as log_warn;
 
 /// What the output thread does with the transfers on the bus at a flush.
@@ -88,6 +93,30 @@ pub(super) fn reset_targets(
         .collect()
 }
 
+/// Records a transfer the flush cancelled (`CancelledByFlush`): when it was
+/// filled after the flush (`queued_epoch` is the current flush epoch), its
+/// music belonged to the new position and never played. Only the interface
+/// reset cancels such a transfer ([`reset_targets`]); the ordinary flush
+/// leaves the new epoch alone. Its music frames go to the diagnostic
+/// `flush_discarded_new_music_frames`, never to the lost-frame or underrun
+/// counters (it is not transport loss and must not latch stability or
+/// bit-perfect). Returns the frames added.
+pub(super) fn note_discarded_new_position_music(
+    stats: &RuntimeStats,
+    current_epoch: u64,
+    queued_epoch: u64,
+    music_frames: usize,
+) -> u64 {
+    if queued_epoch != current_epoch || music_frames == 0 {
+        return 0;
+    }
+    let frames = music_frames as u64;
+    stats
+        .flush_discarded_new_music_frames
+        .fetch_add(frames, std::sync::atomic::Ordering::Relaxed);
+    frames
+}
+
 /// A UAC1 endpoint rate the stream open set after the alternate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Uac1RateReplay {
@@ -122,9 +151,19 @@ pub(super) enum ResetOutcome {
     /// The interface is back on the stream's alternate, any rate as before.
     Restored,
     /// Back on the alternate, but the UAC1 rate the open proved could not be
-    /// read again: the stream continues and must no longer be reported
-    /// rate-verified.
-    RateUnverified(String),
+    /// read again ([`admit_unverified_after_reset`] decides whether the
+    /// stream may continue unverified).
+    RateUnverified(LostRateProof),
+}
+
+/// The UAC1 rate evidence a reset left: what the open's clock gate sees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LostRateProof {
+    pub(super) reason: String,
+    /// The replayed SET_CUR was acknowledged.
+    pub(super) set_succeeded: bool,
+    /// The read-back: `None` when it failed, `Some(0)` for a zero rate.
+    pub(super) reported: Option<u32>,
 }
 
 /// Alternate 0, the stream's alternate, then a UAC1 rate replay. A failed
@@ -152,8 +191,9 @@ pub(super) fn reset_interface(
     };
     // As at open, a stalled SET is not fatal by itself: the read-back says
     // whether the endpoint runs the rate.
-    if let Err(error) = bus.set_uac1_rate(plan.interface, replay.endpoint, replay.rate) {
-        if crate::error::is_device_gone(&error) {
+    let set_result = bus.set_uac1_rate(plan.interface, replay.endpoint, replay.rate);
+    if let Err(error) = &set_result {
+        if crate::error::is_device_gone(error) {
             return Err(format!("interface reset: UAC1 rate: {error}"));
         }
         log_warn!(
@@ -162,6 +202,7 @@ pub(super) fn reset_interface(
             replay.rate
         );
     }
+    let set_succeeded = set_result.is_ok();
     if !replay.read_back {
         return Ok(ResetOutcome::Restored);
     }
@@ -171,37 +212,58 @@ pub(super) fn reset_interface(
             "interface reset: UAC1 endpoint 0x{:02x} reads back {rate} Hz, not {} Hz",
             replay.endpoint, replay.rate
         )),
-        Ok(_) => Ok(ResetOutcome::RateUnverified(
-            "UAC1 rate read back as 0 Hz after the interface reset".into(),
-        )),
+        Ok(rate) => Ok(ResetOutcome::RateUnverified(LostRateProof {
+            reason: "UAC1 rate read back as 0 Hz after the interface reset".into(),
+            set_succeeded,
+            reported: Some(rate),
+        })),
         Err(error) if crate::error::is_device_gone(&error) => {
             Err(format!("interface reset: UAC1 rate: {error}"))
         }
-        Err(error) => Ok(ResetOutcome::RateUnverified(format!(
-            "UAC1 rate read-back failed after the interface reset: {error}"
-        ))),
+        Err(error) => Ok(ResetOutcome::RateUnverified(LostRateProof {
+            reason: format!("UAC1 rate read-back failed after the interface reset: {error}"),
+            set_succeeded,
+            reported: None,
+        })),
     }
 }
 
-/// A reset whose UAC1 rate can no longer be read back: with a verified rate
-/// required (`DacConfig::require_verified_rate`, the default, or
-/// `Quirk::RequireVerifiedRate`) the stream ends, as an open without the
-/// proof would be refused; otherwise it continues and is reported
-/// rate-unverified from now on.
+/// A reset whose UAC1 rate can no longer be read back may continue only in
+/// the unverified-rate tier the open would admit it to: the same gate
+/// (`stream_open::rate_gate`) decides, on the evidence the replay left. It
+/// refuses DSD and DoP, a failed SET with no proof, and any stream when a
+/// verified rate is required (`DacConfig::require_verified_rate`, the
+/// default, or `Quirk::RequireVerifiedRate`).
 pub(super) fn admit_unverified_after_reset(
-    require_verified_rate: bool,
-    reason: &str,
+    proof: &LostRateProof,
+    requested: u32,
+    dsd: bool,
 ) -> Result<(), String> {
-    if require_verified_rate {
-        Err(format!("{reason}; a verified rate is required"))
-    } else {
-        Ok(())
+    let evidence = ClockEvidence {
+        is_uac1: true,
+        clock_present: false,
+        attempted: true,
+        succeeded: proof.set_succeeded,
+        verified: false,
+        reported: proof.reported,
+        requested,
+        post_alt_mismatch: false,
+        multiplied: false,
+        dsd,
+    };
+    match rate_gate(&evidence, false) {
+        ClockGate::Refused => Err(format!(
+            "{}; the open's clock gate refuses this stream without rate proof",
+            proof.reason
+        )),
+        ClockGate::Unverified | ClockGate::Verified => Ok(()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Request {
@@ -418,12 +480,159 @@ mod tests {
         assert!(reset_interface(&uac1_plan(true), &mut device).is_err());
     }
 
+    fn with_config<T>(config: crate::DacConfig, body: impl FnOnce() -> T) -> T {
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        crate::settings::install(crate::settings::Settings::for_device(
+            config,
+            &crate::DeviceInfo::new(1, 2, "test DAC"),
+        ));
+        body()
+    }
+
+    fn lost(set_succeeded: bool, reported: Option<u32>) -> LostRateProof {
+        LostRateProof {
+            reason: "read-back failed".into(),
+            set_succeeded,
+            reported,
+        }
+    }
+
+    // The open's clock gate (stream_open::rate_gate): the unverified tier needs
+    // an acknowledged SET, no positive mismatch, PCM, and no verified-rate
+    // requirement; DSD and DoP always need exact live evidence.
     #[test]
-    fn a_lost_rate_proof_ends_the_stream_only_when_a_verified_rate_is_required() {
-        assert!(admit_unverified_after_reset(true, "read-back failed").is_err());
+    fn a_lost_rate_proof_is_admitted_after_a_reset_only_where_the_open_would_admit_it() {
+        let relaxed = crate::DacConfig {
+            require_verified_rate: false,
+            ..crate::DacConfig::default()
+        };
+        with_config(relaxed, || {
+            assert_eq!(
+                admit_unverified_after_reset(&lost(true, None), 48_000, false),
+                Ok(())
+            );
+            assert_eq!(
+                admit_unverified_after_reset(&lost(true, Some(0)), 48_000, false),
+                Ok(())
+            );
+            assert!(
+                admit_unverified_after_reset(&lost(true, None), 176_400, true).is_err(),
+                "DoP never plays rate-unverified"
+            );
+            assert!(
+                admit_unverified_after_reset(&lost(false, None), 48_000, false).is_err(),
+                "a failed SET with no proof"
+            );
+        });
+        with_config(crate::DacConfig::default(), || {
+            assert!(admit_unverified_after_reset(&lost(true, None), 48_000, false).is_err());
+        });
+    }
+
+    #[test]
+    fn new_position_music_a_reset_cancels_is_counted_apart_from_loss() {
+        let stats = RuntimeStats::new(48_000, 2, 100, 50, 0, 10);
+        // Old position (epoch 3 at flush epoch 4): the flush's purpose.
+        assert_eq!(note_discarded_new_position_music(&stats, 4, 3, 96), 0);
+        // New-position held silence: nothing audible discarded.
+        assert_eq!(note_discarded_new_position_music(&stats, 4, 4, 0), 0);
+        // New-position music on the bus when the reset cancelled it.
+        assert_eq!(note_discarded_new_position_music(&stats, 4, 4, 96), 96);
+        assert_eq!(note_discarded_new_position_music(&stats, 4, 4, 48), 48);
         assert_eq!(
-            admit_unverified_after_reset(false, "read-back failed"),
+            stats
+                .flush_discarded_new_music_frames
+                .load(Ordering::Relaxed),
+            144
+        );
+        assert_eq!(stats.lost_frames.load(Ordering::Relaxed), 0);
+        assert!(!stats.transport_loss_latched());
+    }
+
+    /// The production reset bus sends each SET_INTERFACE through
+    /// `ClaimedHandle::set_alternate_setting`, i.e. `alternate_controls::set_alternate`
+    /// over the device's controls. This fake does the same over a recorded
+    /// AudioStreaming interface that advertises Valid Alternate Settings.
+    struct AdvertisingDevice {
+        requests: Vec<&'static str>,
+        valid_reply: Vec<u8>,
+    }
+
+    impl super::super::alternate_controls::AlternateBus for AdvertisingDevice {
+        fn get_alternate_control(
+            &mut self,
+            _interface: u8,
+            _value: u16,
+            response: &mut [u8],
+        ) -> Result<usize, String> {
+            self.requests.push("GET_CUR Valid Alternate Settings");
+            response[..self.valid_reply.len()].copy_from_slice(&self.valid_reply);
+            Ok(self.valid_reply.len())
+        }
+
+        fn set_interface(&mut self, _interface: u8, alternate: u8) -> Result<(), String> {
+            self.requests.push(if alternate == 0 {
+                "SET_INTERFACE 0"
+            } else {
+                "SET_INTERFACE 2"
+            });
             Ok(())
+        }
+    }
+
+    impl InterfaceResetBus for AdvertisingDevice {
+        fn set_interface(&mut self, interface: u8, alternate: u8) -> Result<(), String> {
+            use super::super::alternate_controls::{
+                set_alternate, AlternateAdvertisement, AlternateControls,
+            };
+            let advertisement = (alternate != 0).then(|| AlternateAdvertisement {
+                own: Ok(AlternateControls {
+                    active: false,
+                    valid: true,
+                }),
+                sibling_valid: false,
+                declared: vec![0, 1, 2],
+            });
+            set_alternate(self, interface, alternate, advertisement.as_ref())
+        }
+
+        fn set_uac1_rate(&mut self, _: u8, _: u8, _: u32) -> Result<(), String> {
+            unreachable!("UAC2 plan")
+        }
+
+        fn get_uac1_rate(&mut self, _: u8, _: u8) -> Result<u32, String> {
+            unreachable!("UAC2 plan")
+        }
+    }
+
+    #[test]
+    fn the_reset_asks_valid_alternate_settings_before_alt_n_where_advertised() {
+        let mut device = AdvertisingDevice {
+            requests: Vec::new(),
+            valid_reply: vec![1, 0b101],
+        };
+        assert_eq!(
+            reset_interface(&uac2_plan(), &mut device),
+            Ok(ResetOutcome::Restored)
+        );
+        assert_eq!(
+            device.requests,
+            [
+                "SET_INTERFACE 0",
+                "GET_CUR Valid Alternate Settings",
+                "SET_INTERFACE 2"
+            ]
+        );
+        // A well-formed reply that clears alt N refuses it: the stream ends.
+        let mut device = AdvertisingDevice {
+            requests: Vec::new(),
+            valid_reply: vec![1, 0b001],
+        };
+        assert!(reset_interface(&uac2_plan(), &mut device).is_err());
+        assert_eq!(
+            device.requests,
+            ["SET_INTERFACE 0", "GET_CUR Valid Alternate Settings"]
         );
     }
 }

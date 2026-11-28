@@ -79,7 +79,7 @@ pub(super) enum ClockGate {
 /// The open's clock admission gate. Missing PCM evidence may use the explicit
 /// unverified-rate tier; a positive mismatch, a failed SET, a multiplied clock
 /// and DSD (native or DoP) still require exact live evidence.
-fn rate_gate(evidence: &ClockEvidence, validity_downgraded: bool) -> ClockGate {
+pub(super) fn rate_gate(evidence: &ClockEvidence, validity_downgraded: bool) -> ClockGate {
     let e = evidence;
     if e.verified && !(e.clock_present && e.attempted && !e.succeeded) {
         return ClockGate::Verified;
