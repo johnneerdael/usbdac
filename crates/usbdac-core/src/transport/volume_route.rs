@@ -386,6 +386,24 @@ impl<'a> PathGraph<'a> {
         false
     }
 
+    /// The non-USB Output Terminals some path from `start` reaches without
+    /// passing through one of `blocked`.
+    fn outputs_reached_avoiding(&self, start: u8, blocked: &[u8]) -> HashSet<u8> {
+        let mut outputs = HashSet::new();
+        let mut pending: Vec<u8> = self.successors(start).collect();
+        let mut visited = HashSet::new();
+        while let Some(entity) = pending.pop() {
+            if blocked.contains(&entity) || !visited.insert(entity) {
+                continue;
+            }
+            if self.is_output(entity) {
+                outputs.insert(entity);
+            }
+            pending.extend(self.successors(entity));
+        }
+        outputs
+    }
+
     /// Whether one of `targets` lies behind `start`.
     fn reaches_any(&self, start: u8, targets: &[u8]) -> Option<u8> {
         let mut pending: Vec<u8> = self.successors(start).collect();
@@ -516,6 +534,26 @@ pub(super) fn walk_volume_paths<'a, E>(
             )
         })
     });
+    // Review fix round 1 (Task 4): a path from the IT that passes no chosen
+    // unit (through a Mixer, a Selector input or a multi-input Processing or
+    // Extension Unit fed straight from the IT) and merges into an output a
+    // chosen unit also feeds would play there unlowered while the route
+    // reports the cut. Such a route is not controlled. An output that only
+    // bare paths reach (a digital output with no unit) stays as before.
+    if walk.conflict.is_none() && !chosen.is_empty() {
+        let bare = graph.outputs_reached_avoiding(terminal_link, &chosen);
+        walk.conflict = chosen.iter().find_map(|&unit| {
+            graph
+                .outputs_reached_avoiding(unit, &[])
+                .intersection(&bare)
+                .min()
+                .map(|&output| {
+                    format!(
+                        "output terminal {output} is fed through feature unit {unit} and also by a path from the USB input with no volume unit; the cut would not cover it"
+                    )
+                })
+        });
+    }
     Ok(walk)
 }
 

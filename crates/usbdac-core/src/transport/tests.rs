@@ -5797,6 +5797,54 @@ mod volume_correction_tests {
     }
 
     #[test]
+    fn capabilities_report_the_range_on_the_units_own_scale() {
+        // Task 4 review, fix round 1: capabilities() and range() agree.
+        let check = |what: &str, expected: (f64, f64, f64)| {
+            SESSION_STATE.lock().as_mut().unwrap().capability_model =
+                Some(CapabilityModel::default());
+            let capabilities = crate::transport::api::capabilities().unwrap();
+            let volume = capabilities.volume.unwrap();
+            let range = hardware_volume_range().unwrap();
+            assert_eq!(
+                (volume.min_db, volume.max_db, volume.res_db),
+                (range.min_db, range.max_db, range.res_db),
+                "{what}"
+            );
+            assert_eq!(
+                (volume.min_db, volume.max_db, volume.res_db),
+                expected,
+                "{what}"
+            );
+        };
+        // Sennheiser PC 8 under the default policy: -95..-6 dB raw is the
+        // -95..0 dB map.
+        let dac = open(
+            (0x1395, 0x0025),
+            9,
+            range(-95 * DB, -6 * DB, DB),
+            -6 * DB,
+            VerifiedOnly,
+            None,
+        );
+        check("Sennheiser PC 8", (-95.0, 0.0, 0.0));
+        drop(dac);
+        // DragonFly FU 7 under SourceBacked: the table, -53..0 dB.
+        let dac = open((0x21b4, 0x0081), 7, range(0, 50, 1), 50, SourceBacked, None);
+        check("DragonFly", (-53.0, 0.0, 0.0));
+        drop(dac);
+        // An uncorrected unit: raw / 256, as before.
+        let _dac = open(
+            (0x1234, 0x5678),
+            3,
+            range(-80 * DB, 0, DB),
+            0,
+            VerifiedOnly,
+            None,
+        );
+        check("plain", (-80.0, 0.0, 1.0));
+    }
+
+    #[test]
     fn the_other_db_maps_and_their_tiers() {
         use crate::quirk::{volume_correction, CorrectionTier};
         // Razer Barracuda X 2.4 FU 2 (mixer_maps.c:347-355): on its -16800..0
@@ -5822,5 +5870,178 @@ mod volume_correction_tests {
         let bose =
             volume_correction(0x05a7, 0x1020, 3, None, &[range(-801, -1, 1)], false).unwrap();
         assert_eq!(bose.tier, CorrectionTier::SourceBacked);
+    }
+}
+
+/// Task 4 review, fix round 1: a path from the USB input that passes no chosen
+/// unit and merges into an output a chosen unit feeds leaves that output
+/// unlowered, so the route is not controlled.
+#[cfg(test)]
+mod volume_bypass_tests {
+    use super::fake_dac::{self, UNIT};
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    const FU: u8 = 9;
+    const VIA: u8 = 3;
+    const OT: u8 = 2;
+
+    fn cs(body: &[u8]) -> Vec<u8> {
+        let mut descriptor = vec![(body.len() + 2) as u8, 0x24];
+        descriptor.extend_from_slice(body);
+        descriptor
+    }
+
+    /// IT -> FU 9 -> unit 3 (input 1), IT -> unit 3 (input 2), unit 3 -> OT.
+    fn bypass(protocol_code: u8, via: Vec<u8>) -> Vec<u8> {
+        match protocol_code {
+            0x00 => [
+                cs(&[0x01, 0x00, 0x01, 0, 0, 1, 1]),
+                cs(&[0x02, USB_IT, 0x01, 0x01, 0, 2, 0x03, 0x00, 0, 0]),
+                cs(&[0x06, FU, USB_IT, 1, 0x03, 0, 0, 0]),
+                via,
+                cs(&[0x03, OT, 0x01, 0x03, 0, VIA, 0]),
+            ]
+            .concat(),
+            0x20 => {
+                let mut fu = vec![0x06, FU, USB_IT, 0x0f, 0, 0, 0];
+                fu.extend_from_slice(&[0; 9]);
+                [
+                    cs(&[0x02, USB_IT, 0x01, 0x01, 0, 0x29, 2, 0, 0, 0, 0, 0, 0, 0, 0]),
+                    cs(&fu),
+                    via,
+                    cs(&[0x03, OT, 0x01, 0x03, 0, VIA, 0x29, 0, 0, 0]),
+                ]
+                .concat()
+            }
+            _ => {
+                let mut fu = vec![0x07, FU, USB_IT, 0x0f, 0, 0, 0];
+                fu.extend_from_slice(&[0; 10]);
+                [
+                    cs(&[
+                        0x02, USB_IT, 0x01, 0x01, 0, 0x29, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+                    ]),
+                    cs(&fu),
+                    via,
+                    cs(&[
+                        0x03, OT, 0x01, 0x03, 0, VIA, 0x29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    ]),
+                ]
+                .concat()
+            }
+        }
+    }
+
+    fn pins_at_4(subtype: u8) -> Vec<u8> {
+        cs(&[subtype, VIA, 2, FU, USB_IT, 0, 0, 0, 0])
+    }
+
+    fn pins_at_6(subtype: u8) -> Vec<u8> {
+        cs(&[subtype, VIA, 0x01, 0x00, 2, FU, USB_IT, 0, 0, 0, 0, 0])
+    }
+
+    fn assert_refused(protocol_code: u8, via: Vec<u8>, what: &str) {
+        let topology = parse_audio_control_topology(
+            fake_dac::INTERFACE,
+            protocol_code,
+            &bypass(protocol_code, via),
+        )
+        .unwrap()
+        .unwrap();
+        let dac = registered(&[FU], 0);
+        dac.configure(crate::config::DacConfig::default());
+        let _hold = HARDWARE_VOLUME_MUTEX.lock();
+        let discovered = discover_hardware_volume_control_for_terminal(
+            &fake_dac::device(),
+            &topology,
+            USB_IT,
+            2,
+        );
+        let error = discovered.clone().expect_err(what);
+        assert!(
+            error.message.contains("no volume unit"),
+            "{what}: {}",
+            error.message
+        );
+        assert!(error.unit_set.is_some(), "{what}");
+        settle_discovered_volume_route(&fake_dac::device(), discovered);
+        drop(_hold);
+        assert!(!has_hardware_volume(), "{what}");
+        assert_eq!(
+            ensure_volume_if_required(true),
+            Err(crate::Error::VolumeUnavailable),
+            "{what}"
+        );
+        assert!(
+            dac.dac.lock().unwrap().units[&FU].volume_writes.is_empty(),
+            "{what}: no cut is reported or written"
+        );
+    }
+
+    #[test]
+    fn a_selector_with_a_bare_usb_input_is_not_controlled() {
+        // The reviewer's probe: route {5} was reported attenuated -40 dB.
+        let mut probe = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(OT, VIA, 0x0301)],
+        );
+        probe.sources.push((VIA, vec![UNIT, USB_IT]));
+        let dac = registered(&[], 0);
+        dac.configure(crate::config::DacConfig::default());
+        let _hold = HARDWARE_VOLUME_MUTEX.lock();
+        let discovered =
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), &probe, USB_IT, 2);
+        settle_discovered_volume_route(&fake_dac::device(), discovered);
+        drop(_hold);
+        assert!(!has_hardware_volume());
+        assert!(startup_report().is_none());
+        assert!(dac.dac.lock().unwrap().volume_writes.is_empty());
+        drop(dac);
+        assert_refused(0x00, pins_at_4(0x05), "UAC1 selector");
+        assert_refused(0x20, pins_at_4(0x05), "UAC2 selector");
+        assert_refused(0x30, pins_at_4(0x06), "UAC3 selector");
+    }
+
+    #[test]
+    fn a_mixer_with_a_bare_usb_input_is_not_controlled() {
+        assert_refused(0x00, pins_at_4(0x04), "UAC1 mixer");
+        assert_refused(0x20, pins_at_4(0x04), "UAC2 mixer");
+        assert_refused(0x30, pins_at_4(0x05), "UAC3 mixer");
+    }
+
+    #[test]
+    fn a_multi_input_processing_or_extension_unit_with_a_bare_input_is_not_controlled() {
+        assert_refused(0x00, pins_at_6(0x07), "UAC1 processing");
+        assert_refused(0x00, pins_at_6(0x08), "UAC1 extension");
+        assert_refused(0x20, pins_at_6(0x08), "UAC2 processing");
+        assert_refused(0x20, pins_at_6(0x09), "UAC2 extension");
+        assert_refused(0x30, pins_at_6(0x09), "UAC3 processing");
+        assert_refused(0x30, pins_at_6(0x0a), "UAC3 extension");
+    }
+
+    #[test]
+    fn a_separate_output_with_no_unit_is_still_accepted() {
+        // IT -> FU 5 -> headphones; IT -> S/PDIF out (0x0605) with no unit.
+        let separate = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(10, UNIT, 0x0302), (11, USB_IT, 0x0605)],
+        );
+        let dac = registered(&[], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &separate, 2);
+        assert!(has_hardware_volume());
+        assert_eq!(dac.dac.lock().unwrap().volume[0], -40 * 256);
+        // A mixer below a unit, fed from the unit only, is still covered.
+        let mut covered = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(OT, VIA, 0x0301)],
+        );
+        covered.sources.push((VIA, vec![UNIT, 7]));
+        drop(dac);
+        let dac = registered(&[], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &covered, 2);
+        assert!(has_hardware_volume());
     }
 }

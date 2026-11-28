@@ -385,11 +385,17 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
                 message,
                 unit_set: Some(unit_set.clone()),
             }),
-            // VOL-7: ALSA builds the other Feature Units when one fails
-            // (references/linux/sound/usb/mixer.c:2020-2029 skips only that
-            // control). The next unit on the path is offered; the walk refuses
-            // the route if the path has none (`uncovered`), with or without
-            // IGNORE_CTL_ERROR.
+            // VOL-7: one unit's failure does not stop ALSA building the other
+            // Feature Units. ALSA skips a control whose range is invalid
+            // (references/linux/sound/usb/mixer.c:2020-2029), but keeps one
+            // whose GET_MIN/MAX failed: get_ctl_range_v1 returns -EAGAIN
+            // (mixer.c:459, "handled by the caller later again"), the control
+            // stays with the failsafe range MIN 0, MAX 1 (mixer.c:1406-1410)
+            // and the check at mixer.c:2021 lets -EAGAIN through. Here such a
+            // unit is not used at all, which is the safer choice: a unit whose
+            // range is unknown cannot be lowered and verified. The next unit on
+            // the path is offered; the walk refuses the route if the path has
+            // none (`uncovered`), with or without IGNORE_CTL_ERROR.
             Err(error) => {
                 log_warn!(
                     "[USB] Feature unit {} has no usable volume: {error}; the next unit on its path is tried",
@@ -943,10 +949,17 @@ pub(crate) fn has_hardware_volume() -> bool {
 pub(crate) fn hardware_volume_range() -> Option<PublicVolumeRange> {
     let guard = SESSION_STATE.lock();
     let route = guard.as_ref()?.hardware_volume_control.as_ref()?;
+    Some(volume_range_of(route))
+}
+
+/// The range a route's control reports, on its primary unit's own scale (a
+/// VOL-6 correction included). `hardware_volume_range` and `capabilities`
+/// both report this one (Task 4 review, fix round 1).
+pub(super) fn volume_range_of(route: &HardwareVolumeRoute) -> PublicVolumeRange {
     let control = route.primary();
     let min_raw = route.primary_floor_raw();
     let curve = control.curve();
-    Some(PublicVolumeRange {
+    PublicVolumeRange {
         min_db: curve.range_db(min_raw, &control.ranges),
         max_db: curve.range_db(control.max_volume_raw, &control.ranges),
         // Steps of a mapped, table or linear scale are not one size in dB.
@@ -955,7 +968,7 @@ pub(crate) fn hardware_volume_range() -> Option<PublicVolumeRange> {
         } else {
             raw_to_db(control.resolution_raw.max(1))
         },
-    })
+    }
 }
 
 /// The last level this library read or wrote.

@@ -895,6 +895,10 @@ of every path through it; units in series behind the chosen one are not touched
 Selector (every input; the active one is not read), Processing, Extension and
 Effect Units; where paths merge, the unit behind the merge is the unit of both
 paths, and a topology with no set of exactly one unit per path has no route. A
+route is also refused when a path from the input with no volume unit (a
+selector or mixer input fed straight from the input) merges into an output that
+a chosen unit feeds; an output reached only by such paths (a digital output with
+no unit) does not refuse it. A
 unit whose range cannot be read or used is passed over for the next unit on its
 path; a path left with none makes discovery fail, so the route is not
 controlled. A
