@@ -497,16 +497,75 @@ pub(super) fn swap_base_rates() -> bool {
     settings().source_has(crate::Quirk::SwapBaseRate)
 }
 
+/// What a SAM_FREQ SET_CUR carries: a rate the host asks the clock to run at
+/// (`Requested`, swapped on a SWAP_RATES device, clock.c:612-613), or a value
+/// GET_CUR read back raw (`Raw`, clock.c get_sample_rate_v2v3), such as an
+/// original being restored, which goes back exactly as it was read so the
+/// device returns to the state it was in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SamFreqValue {
+    Requested(u32),
+    Raw(u32),
+}
+
+impl SamFreqValue {
+    pub(super) fn wire(self, swap: bool) -> u32 {
+        match self {
+            Self::Requested(rate) => sam_freq_control_rate(rate, swap),
+            Self::Raw(value) => value,
+        }
+    }
+}
+
+/// A route transaction (clock selection for playback or capture) programs a
+/// source frequency only to prove it by an exact raw read-back. On a
+/// SWAP_RATES device that read-back is never rate proof (Linux only logs a
+/// mismatch, references/linux/sound/usb/clock.c:672-677), so such a
+/// transaction never programs the frequency there (final review, item 1).
+pub(super) fn route_frequency_program_refusal(swap: bool, program: bool) -> Result<(), String> {
+    if swap && program {
+        return Err("SWAP_RATES device: a clock route transaction cannot prove a programmed frequency by read-back; not programmed".into());
+    }
+    Ok(())
+}
+
 pub(super) fn set_sampling_frequency(
     handle: &DeviceHandle<Context>,
     interface_number: u8,
     clock_id: u8,
     sample_rate: u32,
 ) -> Result<(), String> {
+    write_sampling_frequency(
+        handle,
+        interface_number,
+        clock_id,
+        SamFreqValue::Requested(sample_rate),
+    )
+}
+
+/// Writes a value GET_CUR read back raw (an original), never swapped.
+pub(super) fn set_sampling_frequency_raw(
+    handle: &DeviceHandle<Context>,
+    interface_number: u8,
+    clock_id: u8,
+    raw: u32,
+) -> Result<(), String> {
+    write_sampling_frequency(handle, interface_number, clock_id, SamFreqValue::Raw(raw))
+}
+
+fn write_sampling_frequency(
+    handle: &DeviceHandle<Context>,
+    interface_number: u8,
+    clock_id: u8,
+    value: SamFreqValue,
+) -> Result<(), String> {
     let request_type = USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE;
-    let value = UAC2_CLOCK_SOURCE_SAM_FREQ_CONTROL;
+    let sample_rate = match value {
+        SamFreqValue::Requested(rate) | SamFreqValue::Raw(rate) => rate,
+    };
     let index = (interface_number as u16) | ((clock_id as u16) << 8);
-    let control_rate = sam_freq_control_rate(sample_rate, swap_base_rates());
+    let control_rate = value.wire(swap_base_rates());
+    let value = UAC2_CLOCK_SOURCE_SAM_FREQ_CONTROL;
     if control_rate != sample_rate {
         log_info!(
             "[USB] SWAP_RATES: clock {} sends {} Hz for a requested {} Hz",
@@ -2261,6 +2320,7 @@ impl crate::clock_resolution::ClockPlanIo for UsbClockPlanIo<'_> {
                 if !self.allow_program || controls & 3 != 3 {
                     return Err(format!("clock {source} has unreported validity and its rate is not verified at {} Hz", self.rate));
                 }
+                route_frequency_program_refusal(swap_base_rates(), true)?;
                 // This is reached only after the complete selector path and
                 // session ownership have been checked. Never infer validity
                 // from an unsupported CLOCK_VALID request.
@@ -2639,11 +2699,16 @@ impl CaptureFrequencyIo for CaptureClockIo<'_> {
         }
         get_sampling_frequency(self.usb.handle, self.usb.control, source)
     }
+    /// `rate` is a raw register value: an original GET_CUR read, or a target
+    /// the transaction proves by an exact raw GET_CUR. It is written as is, so
+    /// a restore puts back exactly what was read (final review, item 1; on a
+    /// SWAP_RATES device the transaction never programs a target, see
+    /// `route_frequency_program_refusal`).
     fn write_frequency(&mut self, source: u8, rate: u32) -> Result<(), String> {
         if let Some(choice) = self.factors {
             verify_uac2_clock_factors(self.usb.handle, choice)?;
         }
-        set_sampling_frequency(self.usb.handle, self.usb.control, source, rate)?;
+        set_sampling_frequency_raw(self.usb.handle, self.usb.control, source, rate)?;
         thread::sleep(Duration::from_millis(settings().settle_delay_ms()));
         Ok(())
     }
@@ -2688,6 +2753,7 @@ impl crate::clock_resolution::ClockPlanIo for CaptureClockIo<'_> {
             if !self.usb.allow_program || controls & 3 != 3 {
                 return Err("capture clock frequency is not writable at the requested rate".into());
             }
+            route_frequency_program_refusal(swap_base_rates(), true)?;
             self.program_attempted = true;
             self.write_frequency(source, self.usb.rate)?;
         }
@@ -4130,6 +4196,29 @@ mod sampling_frequency_tests {
                 .unwrap()
                 .clock_verification_passed
         );
+    }
+
+    // Final review, item 1: a requested rate is swapped on the wire
+    // (clock.c:612-613); a value read back raw by GET_CUR (an original being
+    // restored) is written back raw, or the device would land in the other
+    // base-rate family on close.
+    #[test]
+    fn a_raw_original_is_restored_unswapped_and_a_request_is_swapped() {
+        assert_eq!(SamFreqValue::Requested(44_100).wire(true), 48_000);
+        assert_eq!(SamFreqValue::Requested(44_100).wire(false), 44_100);
+        assert_eq!(SamFreqValue::Raw(44_100).wire(true), 44_100);
+        assert_eq!(SamFreqValue::Raw(96_000).wire(false), 96_000);
+    }
+
+    // Final review, item 1: route transactions prove a programmed source by
+    // an exact raw read-back. On a SWAP_RATES device that is no proof, so they
+    // never program the frequency there (the generic playback programming
+    // still sets the swapped rate and opens unverified).
+    #[test]
+    fn route_transactions_never_program_a_swap_rates_clock() {
+        assert!(route_frequency_program_refusal(true, true).is_err());
+        assert!(route_frequency_program_refusal(true, false).is_ok());
+        assert!(route_frequency_program_refusal(false, true).is_ok());
     }
 
     // Linux clock.c:551-571 (swap_base_rate), applied at 612-613.

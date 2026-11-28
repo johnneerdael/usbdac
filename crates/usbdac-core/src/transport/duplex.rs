@@ -473,6 +473,8 @@ fn prepare_endpoint(
     endpoint: CaptureEndpoint,
     capacity: usize,
 ) -> Result<Attachment, Error> {
+    // Before any clock or alternate write (final review, item 1).
+    capture_stream::swap_rates_capture_refusal(endpoint.protocol, endpoint.vendor_pcm.is_some())?;
     let shared = validate_alternates(playback, &endpoint)?;
     if !shared {
         let geometry = IsoQueueGeometry::for_config(endpoint.service_us, &settings().config);
@@ -1411,7 +1413,9 @@ impl Attachment {
                 if current != target {
                     return Err("capture source drifted; preserving external frequency".into());
                 }
-                set_sampling_frequency(
+                // `rate` is the raw GET_CUR original: written back as read,
+                // never swapped (final review, item 1).
+                set_sampling_frequency_raw(
                     &claimed.handle,
                     clock.control_interface,
                     clock.source_id,

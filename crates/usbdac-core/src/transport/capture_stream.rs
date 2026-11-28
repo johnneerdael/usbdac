@@ -1626,6 +1626,9 @@ pub(super) fn configure_capture_endpoint_guarded(
     candidate: &CaptureEndpoint,
     expected_source: Option<(&ClockChoice, u32)>,
 ) -> Result<CaptureActivation, Error> {
+    // Every caller refuses earlier; kept here so no path reaches the raw
+    // read-back comparisons below on a SWAP_RATES device (final review, item 1).
+    swap_rates_capture_refusal(candidate.protocol, candidate.vendor_pcm.is_some())?;
     verify_standard_capture(claimed, candidate)?;
     if let Some(profile) = candidate.vendor_pcm.as_ref() {
         verify_vendor_capture(claimed, candidate)?;
@@ -1848,6 +1851,8 @@ pub(super) fn configure_capture_endpoint_guarded(
             ));
         }
         let reported = get_wire_frequency(&claimed.handle, clock, Some(&choice)).ok();
+        // Raw equality decides whether to SET. Never reached on a SWAP_RATES
+        // device, where it is no proof (`swap_rates_capture_refusal` above).
         if reported != Some(rate) {
             // A caller that already proved the target source rate expects a
             // read-only verification during activation.
@@ -1974,6 +1979,27 @@ pub(super) fn configure_capture_endpoint_guarded(
     }
     verify_standard_capture(claimed, candidate)?;
     Ok(CaptureActivation::Active { rate_verified })
+}
+
+/// Refuses a clock-entity capture (UAC2 or UAC3, not vendor PCM) on a
+/// SWAP_RATES device (final review, item 1). Linux sends the partner rate in
+/// the SAM_FREQ SET_CUR (references/linux/sound/usb/clock.c:612-613) and only
+/// logs a raw GET_CUR mismatch (clock.c:672-677), so no read-back proves the
+/// rate. The capture and duplex clock paths are built on exact raw read-back
+/// proof: they skip the SET when GET_CUR already matches, require GET_CUR to
+/// equal the request, and compare and restore originals by value. None of that
+/// is honest on such a device, so rather than report a rate that may be the
+/// partner, capture and duplex refuse before any clock write. UAC1 endpoints
+/// (no clock entity, no swap in clock.c set_sample_rate_v1) are unaffected.
+/// The row (NUX NAI-24, 3703:2000) applies only under `QuirkPolicy::SourceBacked`.
+pub(super) fn swap_rates_capture_refusal(protocol: u8, vendor_pcm: bool) -> Result<(), Error> {
+    if protocol == 0 || vendor_pcm || !clock::swap_base_rates() {
+        return Ok(());
+    }
+    Err(Error::Unsupported {
+        reason: "SWAP_RATES device: the sampling frequency read-back is never rate proof, so UAC2/UAC3 capture and duplex input are refused".into(),
+        offered: vec![],
+    })
 }
 
 /// A UAC1 endpoint's rate evidence through the playback open's admission
@@ -2456,6 +2482,8 @@ pub(crate) fn open_capture(
     // Live UAC2 alternate validity may reject the preferred descriptor match.
     // Keep retries inside that same capture route; never switch function,
     // terminal, interface or protocol because its first alternate is invalid.
+    // Before any clock or alternate write (final review, item 1).
+    swap_rates_capture_refusal(endpoint.protocol, endpoint.vendor_pcm.is_some())?;
     let standard_uac2 =
         endpoint.protocol == 0x20 && endpoint.vendor_pcm.is_none() && endpoint.adc3_route.is_none();
     let input = (
@@ -5747,6 +5775,40 @@ mod uac1_capture_rate_tests {
             }) => Some(reported_hz),
             _ => None,
         }
+    }
+
+    // Final review, item 1: on a SWAP_RATES device (NUX NAI-24, 3703:2000,
+    // source-backed) the UAC2 SAM_FREQ read-back is raw and never rate proof
+    // (references/linux/sound/usb/clock.c:612-613, 672-677), and the capture
+    // clock path is built on exact read-back proof (skip the SET on a matching
+    // GET_CUR, require GET_CUR == request, restore the original by value). So a
+    // clock-entity capture or duplex input on such a device is refused before
+    // any clock write; UAC1 endpoints (no clock entity, no swap) and vendor
+    // PCM are unaffected, as is every device without the row.
+    #[test]
+    fn a_swap_rates_device_refuses_clock_entity_capture() {
+        let swap = DacConfig {
+            quirk_policy: crate::QuirkPolicy::SourceBacked,
+            ..DacConfig::default()
+        };
+        with_device(swap.clone(), 0x3703, 0x2000, || {
+            for protocol in [0x20, 0x30] {
+                assert!(matches!(
+                    swap_rates_capture_refusal(protocol, false),
+                    Err(Error::Unsupported { .. })
+                ));
+            }
+            assert_eq!(swap_rates_capture_refusal(0, false), Ok(()));
+            assert_eq!(swap_rates_capture_refusal(0x20, true), Ok(()));
+        });
+        // The row is source-backed: the default policy does not swap, so the
+        // strict read-back path is honest and stays.
+        with_device(DacConfig::default(), 0x3703, 0x2000, || {
+            assert_eq!(swap_rates_capture_refusal(0x20, false), Ok(()));
+        });
+        with_device(swap, 0x1209, 0x0001, || {
+            assert_eq!(swap_rates_capture_refusal(0x20, false), Ok(()));
+        });
     }
 
     // CAP-1: the Logitech HD Pro Webcam C920 (046d:08e5) carries
