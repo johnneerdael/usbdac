@@ -118,6 +118,14 @@ Two failures exist outside this change and were already present: clippy on the l
 | CAP-2 | Medium | An adaptive capture endpoint that is its alternate's only endpoint is offered. A multi-rate adaptive endpoint with no rate control must pass the live rate proof. | `b7c4cc3` | |
 | CAP-3 | Medium | Host-paced UAC1 capture drops only a bad packet's frames, which are counted as lost. Rate tracking ignores that packet. | `2342681` | |
 
+## Pass-2 fixes
+
+Findings of the [second grounding pass](grounding-pass2-2026-11-28.md) fixed on this branch:
+
+| ID | Sev | Resolution | Commit | Residual |
+|---|---|---|---|---|
+| ISO2-1 | High | The implicit-feedback empty-OUT-queue check is deferred on every implicit stream, PCM as well as DoP, while a cancelling flush's transfers are outstanding at the start of an event batch or still after it, so the batch that brings them back runs the implicit refill first (`flush_cancel::FlushBatch`; `endpoint.c` 575-584 never counts an empty OUT queue as an xrun on an implicit sink). `FLUSH_CANCEL_TIMEOUT` still bounds it, the newest-first cancel order (`a9ed290`) is unchanged, and an empty queue outside that window still fails. | ISO2-1 commit | If that refill finds no IN pattern waiting, the next batch still fails as an empty bus (as before, and as in steady state). Not exercised on implicit-feedback hardware. |
+
 ## Behaviour that changes under the default configuration
 
 Release notes should call these out:

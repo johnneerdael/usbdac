@@ -7039,3 +7039,102 @@ mod dop_flush_phase_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod implicit_pcm_flush_queue_tests {
+    use super::*;
+
+    /// ISO2-1: the PCM twin of
+    /// `an_implicit_dop_seek_that_cancels_every_out_transfer_is_not_an_xrun`.
+    /// An implicit-feedback PCM stream, a seek whose flush cancels every OUT
+    /// transfer on the bus (`flush_cancel_targets` takes them all in steady
+    /// state), and every cancelled transfer back in one event batch, as xHCI
+    /// hands them back for one stop-endpoint command. That batch sees an empty
+    /// OUT queue before the implicit refill runs. ALSA never treats an empty
+    /// OUT queue as an xrun on an implicit-feedback sink
+    /// (`references/linux/sound/usb/endpoint.c:575-584`).
+    #[test]
+    fn an_implicit_pcm_seek_that_cancels_every_out_transfer_is_not_an_xrun() {
+        let geometry = IsoQueueGeometry::default_for(125);
+        // PCM: no DoP rewind is ever begun.
+        let rewind = DopFlushRewind::default();
+        // (in_flight, epoch, music frames): four transfers of the old position.
+        let before = [(true, 1, 6); 4];
+        let targets = flush_cancel_targets(2, before);
+        assert_eq!(targets, vec![0, 1, 2, 3], "the seek cuts the whole queue");
+        // (in_flight, cancelled_for_flush) once the cancellations are requested.
+        let requested = [(true, true); 4];
+        let returned = [(false, false); 4];
+
+        // The batch that brings every cancelled transfer back.
+        let rewind_batch = rewind.batch_window();
+        let flush_batch = FlushBatch::taken(flush_cancellations_outstanding(requested));
+        let deferred = implicit_queue_check_deferred(
+            rewind_batch,
+            &rewind,
+            flush_batch,
+            flush_cancellations_outstanding(returned),
+        );
+        let active_slots = 0;
+        let now = Instant::now();
+        assert_eq!(
+            implicit_out_queue_failure_this_batch(
+                deferred,
+                now,
+                now,
+                active_slots,
+                std::iter::empty(),
+                &geometry,
+            ),
+            None,
+            "the flush's own empty queue is refilled, not failed"
+        );
+
+        // A batch while some cancellations are still outstanding defers too.
+        let partly = [(true, true), (false, false), (false, false), (false, false)];
+        assert!(implicit_queue_check_deferred(
+            rewind.batch_window(),
+            &rewind,
+            FlushBatch::taken(flush_cancellations_outstanding(partly)),
+            flush_cancellations_outstanding(partly),
+        ));
+
+        // The next batch is outside the flush window: an empty bus fails as
+        // before.
+        let next = implicit_queue_check_deferred(
+            rewind.batch_window(),
+            &rewind,
+            FlushBatch::taken(flush_cancellations_outstanding(returned)),
+            flush_cancellations_outstanding(returned),
+        );
+        assert!(!next);
+        assert_eq!(
+            implicit_out_queue_failure_this_batch(
+                next,
+                now,
+                now,
+                active_slots,
+                std::iter::empty(),
+                &geometry,
+            ),
+            Some("implicit_xrun: empty OUT bus queue")
+        );
+    }
+
+    /// Without a flush, a transfer that completed normally is no reason to
+    /// defer: an implicit stream whose queue drained is an xrun as before.
+    #[test]
+    fn an_implicit_queue_that_drains_without_a_flush_still_fails() {
+        let rewind = DopFlushRewind::default();
+        let played = [(false, false); 4];
+        assert!(!implicit_queue_check_deferred(
+            rewind.batch_window(),
+            &rewind,
+            FlushBatch::taken(flush_cancellations_outstanding(played)),
+            flush_cancellations_outstanding(played),
+        ));
+        // A transfer still on the bus but not cancelled is no flush either.
+        let on_bus = [(true, false); 4];
+        assert!(!flush_cancellations_outstanding(on_bus));
+    }
+}

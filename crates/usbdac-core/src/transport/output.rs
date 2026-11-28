@@ -120,9 +120,23 @@ fn implicit_out_queue_failure(
     None
 }
 
-/// `implicit_out_queue_failure` for one event batch: deferred while a DoP flush
-/// rewind empties the queue by design (`dop_phase::RewindBatch`), so the
-/// implicit refill runs first.
+/// Whether this batch's implicit-feedback OUT queue check waits for the
+/// implicit refill: a DoP flush rewind (`dop_phase::RewindBatch`), or, on any
+/// implicit stream, a cancelling flush whose transfers are outstanding at the
+/// start of the batch or still now (`flush_cancel::FlushBatch`).
+pub(super) fn implicit_queue_check_deferred(
+    rewind_batch: RewindBatch,
+    rewind: &DopFlushRewind,
+    flush_batch: FlushBatch,
+    cancellations_outstanding: bool,
+) -> bool {
+    rewind_batch.defers_queue_check(rewind)
+        || flush_batch.defers_queue_check(cancellations_outstanding)
+}
+
+/// `implicit_out_queue_failure` for one event batch: deferred while a
+/// cancelling flush empties the queue by design
+/// ([`implicit_queue_check_deferred`]), so the implicit refill runs first.
 pub(super) fn implicit_out_queue_failure_this_batch(
     rewind_window: bool,
     now: Instant,
@@ -2045,9 +2059,15 @@ pub(super) fn run_usb_output_loop(
         } else {
             slots.len()
         };
-        // Taken after the flush handling: a rewind outstanding now, or settled
-        // by this batch's completions, defers the implicit empty-queue check.
+        // Taken after the flush handling: a rewind or flush cancellation
+        // outstanding now, or settled by this batch's completions, defers the
+        // implicit empty-queue check.
         let rewind_batch = dop_rewind.batch_window();
+        let flush_batch = FlushBatch::taken(flush_cancellations_outstanding(
+            slots
+                .iter()
+                .map(|slot| (slot.in_flight, slot.cancelled_for_flush)),
+        ));
         for position in 0..retirement_count {
             let index = if batch_lock_pending {
                 lock_retirement_order
@@ -2645,8 +2665,18 @@ pub(super) fn run_usb_output_loop(
         if fatal_error.is_none() && !usb_stop_requested(&stop) {
             if let Some(engine) = implicit.as_mut() {
                 let now = Instant::now();
+                let deferred = implicit_queue_check_deferred(
+                    rewind_batch,
+                    &dop_rewind,
+                    flush_batch,
+                    flush_cancellations_outstanding(
+                        slots
+                            .iter()
+                            .map(|slot| (slot.in_flight, slot.cancelled_for_flush)),
+                    ),
+                );
                 if let Some(error) = implicit_out_queue_failure_this_batch(
-                    rewind_batch.defers_queue_check(&dop_rewind),
+                    deferred,
                     now,
                     engine.last_valid,
                     active_slots,

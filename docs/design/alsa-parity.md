@@ -1960,7 +1960,9 @@ cancellation it also cancels the held silence filled after the flush, holds
 every refill until all cancelled transfers are back (on an implicit-feedback
 stream the empty-OUT-queue check is deferred for that window and the batch
 that ends it, so the implicit refill runs first; `FLUSH_CANCEL_TIMEOUT` still
-bounds it), and then sets the ring's
+bounds it; the same deferral covers implicit PCM, `flush_cancel::FlushBatch`,
+because ALSA never counts an empty OUT queue as an xrun on an implicit sink,
+`endpoint.c:575-584`), and then sets the ring's
 phase to follow the last frame that reached the bus: a transfer that completed
 before its cancellation counts as played, a cancelled one as not played at
 all, even if the controller had sent part of it. A transfer of the new epoch

@@ -19,8 +19,8 @@ use crate::endpoint::{select_explicit_feedback_endpoint, FeedbackEndpointCandida
 use crate::error::Error;
 use crate::events::{CompatibilityAdmissions, EventSink};
 use crate::flush_cancel::{
-    classify_completion, flush_cancel_targets, wait_for_acknowledgements, Completion,
-    FLUSH_CANCEL_TIMEOUT,
+    classify_completion, flush_cancel_targets, flush_cancellations_outstanding,
+    wait_for_acknowledgements, Completion, FlushBatch, FLUSH_CANCEL_TIMEOUT,
 };
 use crate::iso_packet_scheduler::{IsoPacketScheduler, IsoQueueGeometry};
 use crate::iso_packet_validation::{

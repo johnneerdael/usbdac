@@ -272,6 +272,14 @@ until the ring holds the start threshold again.
   DAC stays locked on silence.
 - Explicit feedback polls and implicit IN timing transfers stay active across
   a playback flush, except on a `FORCE_IFACE_RESET` device (below).
+- On an implicit-feedback stream (PCM or DoP) the cancel can take the whole
+  OUT queue off the bus at once. That empty queue is not an `implicit_xrun`:
+  the empty-queue check waits while cancellations are outstanding and through
+  the batch that brings the last one back, so the implicit refill runs first,
+  as Linux never counts an empty OUT queue as an xrun on an implicit-feedback
+  sink (`endpoint.c` 575-584). The one-second cancellation bound still
+  applies, and a queue that is empty outside that window still ends the
+  stream.
 - On a device whose source-backed row carries `FORCE_IFACE_RESET`
   (`Quirk::ForceInterfaceReset`), a flush that cancels anything stops the OUT
   endpoint, so it is handled as Linux handles that flag

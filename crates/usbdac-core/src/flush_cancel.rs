@@ -76,6 +76,53 @@ pub(crate) fn newest_first(
     targets
 }
 
+/// Whether any transfer cancelled by a flush is still waiting to come back.
+/// Each item is `(in_flight, cancelled_for_flush)` for one slot.
+pub(crate) fn flush_cancellations_outstanding(
+    slots: impl IntoIterator<Item = (bool, bool)>,
+) -> bool {
+    slots
+        .into_iter()
+        .any(|(in_flight, cancelled)| in_flight && cancelled)
+}
+
+/// One event batch's view of a cancelling flush, for the implicit-feedback
+/// OUT queue check (ISO2-1).
+///
+/// An implicit-feedback stream is refilled only after a batch's completions
+/// have all retired, and its flush cancels every transfer of the old position
+/// asynchronously. In steady state that is the whole queue, and xHCI hands
+/// every cancelled transfer back for one stop-endpoint command, so the batch
+/// that brings them back sees an empty OUT queue by design, before the refill
+/// that follows it has run. That is no xrun: Linux never treats an empty OUT
+/// queue as one on an implicit-feedback sink
+/// (`references/linux/sound/usb/endpoint.c:575-584`, `snd_complete_urb`:
+/// `notify_xrun` only when `!snd_usb_endpoint_implicit_feedback_sink(ep)`).
+/// The check is deferred while cancellations are outstanding at the start of
+/// the batch or still now, so the refill runs first. A cancellation that never
+/// comes back still ends the stream through `FLUSH_CANCEL_TIMEOUT` (the output
+/// loop's OUT flush deadline), and the first batch outside the window checks
+/// as before, so a queue that is empty for any other reason still fails.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FlushBatch {
+    outstanding_at_start: bool,
+}
+
+impl FlushBatch {
+    /// Taken once per event batch, after the flush handling and before the
+    /// batch's completions are retired.
+    pub(crate) fn taken(cancellations_outstanding: bool) -> Self {
+        Self {
+            outstanding_at_start: cancellations_outstanding,
+        }
+    }
+
+    /// `cancellations_outstanding` is the state after the batch retired.
+    pub(crate) fn defers_queue_check(self, cancellations_outstanding: bool) -> bool {
+        self.outstanding_at_start || cancellations_outstanding
+    }
+}
+
 /// What a transfer that libusb handed back stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Completion {
