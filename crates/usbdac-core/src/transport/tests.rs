@@ -5963,7 +5963,10 @@ mod volume_bypass_tests {
             "{what}: {}",
             error.message
         );
-        assert!(error.unit_set.is_some(), "{what}");
+        assert!(
+            error.unit_set.is_none(),
+            "{what}: a structural refusal never keeps an earlier route"
+        );
         settle_discovered_volume_route(&fake_dac::device(), discovered);
         drop(_hold);
         assert!(!has_hardware_volume(), "{what}");
@@ -6042,6 +6045,121 @@ mod volume_bypass_tests {
         drop(dac);
         let dac = registered(&[], 0);
         discover_and_adopt(&dac, &fake_dac::device(), &covered, 2);
+        assert!(has_hardware_volume());
+    }
+}
+
+/// Task 4 review, fix round 2: a refusal that the descriptors themselves cause
+/// (a unit-free path merging into a controlled output, or no set with exactly
+/// one unit per path) is not a transient failure, so it never keeps the route
+/// an earlier stream installed on the same units.
+#[cfg(test)]
+mod volume_structural_refusal_tests {
+    use super::fake_dac::{self, UNIT};
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    const IT_B: u8 = 12;
+
+    fn discover(topology: &AudioControlTopology, terminal: u8) {
+        let _hold = HARDWARE_VOLUME_MUTEX.lock();
+        let discovered = discover_hardware_volume_control_for_terminal(
+            &fake_dac::device(),
+            topology,
+            terminal,
+            2,
+        );
+        settle_discovered_volume_route(&fake_dac::device(), discovered);
+    }
+
+    fn assert_dropped(what: &str) {
+        assert!(!has_hardware_volume(), "{what}: the earlier route is kept");
+        assert_eq!(
+            ensure_volume_if_required(true),
+            Err(crate::Error::VolumeUnavailable),
+            "{what}"
+        );
+    }
+
+    #[test]
+    fn a_bypass_on_another_terminal_drops_the_route_on_the_same_units() {
+        // Mixer 4 <- [IT A, IT B] -> FU 9 -> Selector 3 <- [FU 9, IT B] -> OT 2.
+        let mut topology = topology(
+            AudioControlProtocol::Uac2,
+            &[(9, 4, &[UAC2_MUTE_VOLUME])],
+            &[(2, 3, 0x0301)],
+        );
+        topology.input_terminals.push(InputTerminal {
+            b_terminal_id: IT_B,
+            ..topology.input_terminals[0].clone()
+        });
+        topology.sources.push((4, vec![USB_IT, IT_B]));
+        topology.sources.push((3, vec![9, IT_B]));
+        let dac = registered(&[9], 0);
+        dac.configure(crate::config::DacConfig::default());
+        discover(&topology, USB_IT);
+        assert!(has_hardware_volume(), "terminal A plays only through FU 9");
+        assert_eq!(dac.dac.lock().unwrap().units[&9].volume[0], -40 * 256);
+        // Terminal B also reaches Selector 3 directly: OT 2 can play unlowered.
+        discover(&topology, IT_B);
+        assert_dropped("bypass");
+    }
+
+    #[test]
+    fn a_two_units_on_one_path_refusal_drops_the_route_on_the_same_units() {
+        // Open found FU 5 and FU 6 as a fan-out; the stream's terminal resolves
+        // to the same units in a shape with no one-unit-per-path set.
+        let fan_out = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (UNIT, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (6, USB_IT, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(10, UNIT, 0x0302), (11, 6, 0x0301)],
+        );
+        let mut conflict = topology(
+            AudioControlProtocol::Uac2,
+            &[
+                (UNIT, USB_IT, &[UAC2_MUTE_VOLUME]),
+                (6, 3, &[UAC2_MUTE_VOLUME]),
+            ],
+            &[(2, 6, 0x0301), (8, UNIT, 0x0302)],
+        );
+        conflict.sources.push((3, vec![UNIT, USB_IT]));
+        let dac = registered(&[6], 0);
+        dac.configure(crate::config::DacConfig::default());
+        discover(&fan_out, USB_IT);
+        assert!(has_hardware_volume());
+        {
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            let error = discover_hardware_volume_control_for_terminal(
+                &fake_dac::device(),
+                &conflict,
+                USB_IT,
+                2,
+            )
+            .expect_err("no one-unit-per-path set");
+            assert!(error.message.contains("exactly one"), "{}", error.message);
+            assert_eq!(error.unit_set, None);
+        }
+        discover(&conflict, USB_IT);
+        assert_dropped("two units on one path");
+    }
+
+    #[test]
+    fn a_transient_failure_on_the_same_units_still_keeps_the_route() {
+        // VOL-3 is unchanged for a failure that is not structural.
+        let only = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(2, UNIT, 0x0301)],
+        );
+        let dac = registered(&[], 0);
+        dac.configure(crate::config::DacConfig::default());
+        discover(&only, USB_IT);
+        dac.dac.lock().unwrap().unreachable = true;
+        discover(&only, USB_IT);
+        dac.dac.lock().unwrap().unreachable = false;
         assert!(has_hardware_volume());
     }
 }

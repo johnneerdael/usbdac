@@ -881,11 +881,13 @@ place, and a write that is in flight is not failed by the stream stopping. The
 route changes only when a later stream plays through another Feature Unit (the
 cached level is then read again) or when the `Dac` closes. The control is found through
 the first PCM playback terminal at open and looked up again if a stream plays
-through another terminal. If that lookup fails (a RANGE read STALLs, the
-topology is ambiguous), the route found before stays only when the stream's
-terminal resolves, from the descriptors, to the same units and channel count;
-otherwise the route is dropped, so with `require_hardware_volume` the stream is
-refused rather than played through a unit that was never lowered.
+through another terminal. If that lookup fails on a transfer (a RANGE read
+STALLs), the route found before stays only when the stream's terminal resolves,
+from the descriptors, to the same units and channel count. A refusal the
+descriptors cause (an ambiguous topology, a path with no unit merging into a
+controlled output, no set with one unit per path) never keeps it. Otherwise the
+route is dropped, so with `require_hardware_volume` the stream is refused rather
+than played through a unit that was never lowered.
 
 The route is one Feature Unit per path from the stream's USB Input Terminal to
 an output that is not a USB streaming terminal: the first unit on that path

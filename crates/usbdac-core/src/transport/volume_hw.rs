@@ -413,10 +413,16 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
             unit_set: Some(unit_set),
         });
     }
+    // Task 4 review, fix round 2: a refusal the descriptors cause (a
+    // unit-free path merging into a controlled output, or no set with
+    // exactly one unit per path) is not a transient failure. It names no unit
+    // set, so settle_discovered_volume_route never keeps an earlier stream's
+    // route on the same units for it: that route would report a cut on an
+    // output this stream can reach unlowered.
     if let Some(message) = walk.conflict {
         return Err(VolumeDiscoveryError {
             message,
-            unit_set: Some(unit_set),
+            unit_set: None,
         });
     }
     // Units a merge left out of the route (walk_volume_paths) were probed but

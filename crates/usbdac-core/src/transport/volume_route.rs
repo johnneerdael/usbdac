@@ -600,7 +600,9 @@ pub(super) fn unit_controls(device: &UsbDevice, unit: &FeatureUnit) -> Vec<u32> 
 }
 
 /// A volume discovery that failed, with the unit set the stream's terminal
-/// resolved to if the descriptors got that far.
+/// resolved to if the descriptors got that far and the failure was a transfer
+/// that may pass. A refusal the descriptors cause names no unit set, so it
+/// never keeps an earlier route (Task 4 review, fix round 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct VolumeDiscoveryError {
     pub(super) message: String,
