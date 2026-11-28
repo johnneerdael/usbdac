@@ -535,7 +535,7 @@ fn start_stream_inner_with_capture(
     } else {
         clock_choice.as_ref().map(|(_, choice)| choice)
     };
-    let multiplied_clock = uac2_choice_has_multiplier(uac2_choice);
+    let multiplied_clock = has_multiplier(uac2_choice);
     if let Err(error) = uac2_clock_ratio(uac2_choice) {
         duplex::cleanup_claimed(claimed_handle, attachment.as_ref(), None, lock_requested);
         return Err(Error::Transfer(error));

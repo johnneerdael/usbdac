@@ -48,10 +48,7 @@ pub(super) fn prove_uac2_clock_choice(
     }
     let mut proven = choice.clone();
     for hop in &mut proven.path {
-        if matches!(
-            hop.kind,
-            ClockHopKind::Multiplier | ClockHopKind::RateMultiplier { .. }
-        ) {
+        if is_multiplier_hop(hop.kind) {
             if !graph.multiplier_readable(hop.id) {
                 return Err(format!(
                     "multiplier {} has no exact read-only controls",
@@ -141,15 +138,16 @@ fn verify_active_uac2_choice(
     }
     Ok(())
 }
+/// A Clock Multiplier hop, whether or not its ratio was read back.
+fn is_multiplier_hop(kind: ClockHopKind) -> bool {
+    matches!(
+        kind,
+        ClockHopKind::Multiplier | ClockHopKind::RateMultiplier { .. }
+    )
+}
+/// The choice's path passes through at least one Clock Multiplier.
 pub(super) fn has_multiplier(choice: Option<&ClockChoice>) -> bool {
-    choice.is_some_and(|c| {
-        c.path.iter().any(|h| {
-            matches!(
-                h.kind,
-                ClockHopKind::Multiplier | ClockHopKind::RateMultiplier { .. }
-            )
-        })
-    })
+    choice.is_some_and(|c| c.path.iter().any(|h| is_multiplier_hop(h.kind)))
 }
 fn project_wire_ranges(
     ratio: RateRatio,

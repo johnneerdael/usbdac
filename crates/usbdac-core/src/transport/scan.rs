@@ -664,18 +664,6 @@ fn standard_implicit_routes(
     super::implicit_ranges::implicit_rate_routes(&ranges, &matching, out.setting_number())
 }
 
-pub(super) fn uac2_choice_has_multiplier(choice: Option<&ClockChoice>) -> bool {
-    use crate::clock_resolution::ClockHopKind;
-    choice.is_some_and(|choice| {
-        choice.path.iter().any(|hop| {
-            matches!(
-                hop.kind,
-                ClockHopKind::Multiplier | ClockHopKind::RateMultiplier { .. }
-            )
-        })
-    })
-}
-
 /// Implicit feedback shares a wire cadence, not just a source entity ID.
 pub(super) fn implicit_clocks_compatible(output: &ClockChoice, input: &ClockChoice) -> bool {
     use crate::clock_resolution::ClockResolution;
@@ -3508,7 +3496,7 @@ mod implicit_discovery_tests {
         // Equal effective ratios cannot conceal disagreement on shared controls.
         assert!(!implicit_clocks_compatible(&output, &choice(&[(3, 6, 4)])));
         let identity = choice(&[(4, 2, 2)]);
-        assert!(uac2_choice_has_multiplier(Some(&identity)));
+        assert!(has_multiplier(Some(&identity)));
         assert!(implicit_clocks_compatible(&identity, &choice(&[])));
         let mut unread = identity;
         unread.path[0].kind = ClockHopKind::Multiplier;

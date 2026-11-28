@@ -765,7 +765,7 @@ pub(super) fn negotiate_playback_format(
                 .ok()
                 .flatten()
                 .and_then(|(clock, choice)| {
-                    if uac2_choice_has_multiplier(Some(&choice))
+                    if has_multiplier(Some(&choice))
                         || choice.path.iter().any(|hop| {
                             matches!(
                                 hop.kind,
@@ -924,7 +924,7 @@ pub(super) fn negotiate_playback_format(
                     true,
                     clock_outcome.set_cur_succeeded,
                     clock_outcome.reported_sample_rate,
-                    uac2_choice_has_multiplier(clock_choice.as_ref()),
+                    has_multiplier(clock_choice.as_ref()),
                     requested_format.dsd_transport != DsdTransportMode::None,
                 );
                 if unusable_after_set && !allow_unverified {
@@ -968,7 +968,7 @@ pub(super) fn negotiate_playback_format(
                                     // Multiplied routes already own a complete source
                                     // snapshot in the clock planner's outer rollback.
                                     let restore = if clock_outcome.set_cur_succeeded
-                                        && !uac2_choice_has_multiplier(Some(choice))
+                                        && !has_multiplier(Some(choice))
                                     {
                                         restore_uac2_rate_after_alternate_failure(
                                             &claimed_handle,
@@ -1036,7 +1036,7 @@ pub(super) fn negotiate_playback_format(
                 });
             }
 
-            if uac2_choice_has_multiplier(clock_choice.as_ref()) && current_rate.is_none() {
+            if has_multiplier(clock_choice.as_ref()) && current_rate.is_none() {
                 return Err(Error::ClockUnverified {
                     requested_hz: requested_format.sample_rate,
                     reported_hz: reported_rate,
@@ -1048,7 +1048,7 @@ pub(super) fn negotiate_playback_format(
                     offered: offered_alt_settings(),
                 });
             }
-            let adaptive_rate = if uac2_choice_has_multiplier(clock_choice.as_ref()) {
+            let adaptive_rate = if has_multiplier(clock_choice.as_ref()) {
                 // A multiplied route can fall back only to its proven current
                 // wire cadence; RANGE alone does not establish a running rate.
                 current_rate.filter(|rate| {
@@ -1094,7 +1094,7 @@ pub(super) fn negotiate_playback_format(
                 reported_rate =
                     negotiation_reported_rate(clock_attempted, current_rate, reported_rate);
             } else {
-                if uac2_choice_has_multiplier(clock_choice.as_ref()) {
+                if has_multiplier(clock_choice.as_ref()) {
                     return Err(Error::ClockUnverified {
                         requested_hz: requested_format.sample_rate,
                         reported_hz: reported_rate,
