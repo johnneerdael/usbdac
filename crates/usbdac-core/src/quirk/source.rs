@@ -21,7 +21,9 @@ pub enum QuirkPolicy {
 }
 
 /// Linux `QUIRK_FLAG_*` names. `#[non_exhaustive]` since SWAP_RATES: newer
-/// upstream snapshots add flags, so a match needs a wildcard arm.
+/// upstream snapshots add flags, so a match needs a wildcard arm. That is a
+/// breaking change for Rust callers: the next release carrying it must be
+/// 0.2.0, not 0.1.x (docs/sdk/migration.md, Unreleased).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(non_camel_case_types)]
 #[non_exhaustive]
