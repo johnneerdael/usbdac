@@ -84,12 +84,15 @@ fn rate_gate(evidence: &ClockEvidence, validity_downgraded: bool) -> ClockGate {
     if e.verified && !(e.clock_present && e.attempted && !e.succeeded) {
         return ClockGate::Verified;
     }
-    // A clock withdrawn for Clock Validity FALSE read back its rate, so the
-    // unusable-readback admissions do not describe it: only the host's
-    // `require_verified_rate = false` (and no RequireVerifiedRate quirk)
-    // admits it; DSD and multiplied clocks are refused below either way.
+    // A clock withdrawn for Clock Validity FALSE is admitted by the host's
+    // `require_verified_rate = false`, or by SkipClockValidation, which means
+    // the device's clock validation is ignored (as it was before this check
+    // refused anything); never under a RequireVerifiedRate quirk. DSD and
+    // multiplied clocks are refused below either way, as the quirk's readback
+    // skip never covered them.
     let unverified_tier = if validity_downgraded {
-        !settings().require_verified_rate()
+        !settings().has(crate::Quirk::RequireVerifiedRate)
+            && (!settings().config.require_verified_rate || settings().skip_clock_validation())
     } else {
         settings().allow_unusable_clock_readback(
             e.is_uac1,
@@ -2117,6 +2120,45 @@ mod active_validity_tests {
                 clock_admission(verified_pcm(), invalid).0,
                 ClockGate::Refused
             );
+        });
+    }
+
+    // SkipClockValidation keeps ignoring Clock Validity after the switch, as
+    // before Task 2: no refusal under the default require_verified_rate, and
+    // the stream is never claimed verified on that reading.
+    #[test]
+    fn skip_clock_validation_ignores_a_post_switch_false() {
+        let invalid = Some(&ProgrammedClockValidity::Invalid);
+        let skip = DacConfig {
+            quirks: vec![QuirkOverride {
+                vendor_id: 1,
+                product_id: 2,
+                name_contains: None,
+                quirks: vec![crate::Quirk::SkipClockValidation],
+            }],
+            ..DacConfig::default()
+        };
+        with_config(skip, || {
+            assert!(settings().require_verified_rate());
+            // A rate that did read back: downgraded, not refused.
+            assert_eq!(
+                clock_admission(verified_pcm(), invalid),
+                (ClockGate::Unverified, Some(INVALID_AFTER_SWITCH_REASON))
+            );
+            // Fosi DS2 shape: acknowledged SET, unusable read-back.
+            let fosi = ClockEvidence {
+                verified: false,
+                reported: None,
+                ..verified_pcm()
+            };
+            assert_eq!(clock_admission(fosi, invalid).0, ClockGate::Unverified);
+            // DSD/DoP and multiplied clocks stay refused, as the quirk's
+            // readback skip never covered them.
+            let dop = ClockEvidence {
+                dsd: true,
+                ..verified_pcm()
+            };
+            assert_eq!(clock_admission(dop, invalid).0, ClockGate::Refused);
         });
     }
 

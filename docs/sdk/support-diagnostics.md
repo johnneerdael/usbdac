@@ -71,7 +71,7 @@ submitted, including wire silence for a paused stream; opening a handle or
 negotiating a format alone does not establish admission. A strict refusal,
 failed SET, readable rate mismatch or failed initial submission does not
 raise it. Vendor-specific rate programming and its independent cadence proof
-are separate from standard acknowledged frequency SET/GET_CUR fallback. Both tiers can apply to one stream, producing one event per tier. Two more admitted cases raise `unverified_clock`, each with its own reason: a PCM clock that reports Clock Validity FALSE after the alternate setting switch while `requireVerifiedRate` is off (with it on, the stream is refused), and a source-backed `SWAP_RATES` device, whose read-back is never taken as proof.
+are separate from standard acknowledged frequency SET/GET_CUR fallback. Both tiers can apply to one stream, producing one event per tier. Two more admitted cases raise `unverified_clock`, each with its own reason: a PCM clock that reports Clock Validity FALSE after the alternate setting switch while `requireVerifiedRate` is off or the device has `SkipClockValidation` (otherwise the stream is refused), and a source-backed `SWAP_RATES` device, whose read-back is never taken as proof.
 
 Rust exposes `DacEvent::CompatibilityFallback` and
 `CompatibilityFallbackTier`; a DAC listener and a distinct stream listener each

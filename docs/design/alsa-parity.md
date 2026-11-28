@@ -779,7 +779,10 @@ clock (`clock_admission`). With `require_verified_rate` on (the default),
 the `RequireVerifiedRate` quirk, DSD or DoP, or a multiplied clock it is
 refused with `ClockUnverified`; otherwise it plays rate-unverified, never
 bit-perfect, and raises `CompatibilityFallback` `unverified_clock` with
-its own reason. ALSA's generic UAC2
+its own reason. A PCM stream on a device with `SkipClockValidation`
+(the built-in Fosi DS2) keeps ignoring the reading even with
+`require_verified_rate` on: it plays rate-unverified, as it did before
+this check existed. ALSA's generic UAC2
 exception is ported with it (`clock.c:197-207`): a FALSE reading is
 treated as valid when the rate table has exactly one rate, the terminal's
 bCSourceID is the source itself and the clock type is not external. A

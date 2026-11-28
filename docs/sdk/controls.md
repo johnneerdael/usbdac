@@ -69,7 +69,7 @@ The packets in flight never reach 256, and at most 32 go in a transfer. Where th
 
 | Quirk | Effect | Bit-perfect impact |
 |---|---|---|
-| `SkipClockValidation` | The DAC's clock readback is unreliable (it returns 0 or fails). Trust the acknowledgement of the set request for PCM and skip verification | An acknowledged write with unusable readback remains unverified; a different reported rate is not accepted as proof |
+| `SkipClockValidation` | The DAC's clock readback is unreliable (it returns 0 or fails). Trust the acknowledgement of the set request for PCM and skip verification, including a Clock Validity FALSE after the alternate setting switch, which then leaves the PCM stream rate-unverified instead of refusing it | An acknowledged write with unusable readback remains unverified; a different reported rate is not accepted as proof |
 | `IgnoreInvalidSampleRate` | Kept in the built-in Fosi Audio DS2 entry, next to `SkipClockValidation`. In 0.1.11 it admits nothing on its own: an unusable read-back needs one of the admissions under `requireVerifiedRate`, and a positive mismatched rate is refused before this quirk is consulted | As above |
 | `RequireVerifiedRate` | Refuse to stream unless the rate is confirmed, even when `requireVerifiedRate` is off | None |
 | `SettleDelayMs(ms)` | Wait this long after programming the clock | None |
