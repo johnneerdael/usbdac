@@ -1,5 +1,6 @@
 //! Focused Linux usbfs lifecycle probe for the synthetic USB/IP audio fixture.
-//! Usage: usbip_lifecycle /dev/bus/usb/BBB/DDD normal|bad-cur|stale-cur|badd|full-uac3|duplex|retire
+//! Usage: usbip_lifecycle /dev/bus/usb/BBB/DDD <mode>, one of the modes in
+//! .github/usb-lifecycle/README.md (normal, duplex, retire, dop-seek, ...).
 #![cfg_attr(not(target_os = "linux"), allow(unused))]
 
 #[cfg(target_os = "linux")]
@@ -826,6 +827,621 @@ mod linux {
         Ok(())
     }
 
+    type Probe = Result<(), Box<dyn std::error::Error>>;
+    type Fixture = std::collections::HashMap<String, String>;
+    /// (unit, channel, raw value) as the fixture reports it.
+    type UnitValue = (u8, u8, i16);
+
+    /// The grounding-fix devices' VID:PID. The vendor identities select exact
+    /// ALSA quirk rows and exist only inside the disposable test guest.
+    fn identity(mode: &str) -> (u16, u16) {
+        match mode {
+            "pcm2702-volume" => (0x08bb, 0x2702),
+            "uac1-capture-no-rate-get" => (0x046d, 0x08e5),
+            "maudio-be" => (0x0763, 0x2003),
+            _ => (VID, PID),
+        }
+    }
+    const GROUNDING_MODES: [&str; 8] = [
+        "fs-uac1-async-fb3",
+        "uac2-fixed-clock",
+        "pcm2702-volume",
+        "fanout-volume",
+        "bare-listener-volume",
+        "uac1-capture-no-rate-get",
+        "dop-seek",
+        "maudio-be",
+    ];
+
+    /// What the fixture saw at the USB boundary (`usbip_uac --control grounding`).
+    fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
+        let line = out_of_band("grounding")?;
+        Ok(line
+            .split(';')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect())
+    }
+    fn field<'a>(state: &'a Fixture, key: &str) -> Result<&'a str, Box<dyn std::error::Error>> {
+        state
+            .get(key)
+            .map(String::as_str)
+            .ok_or_else(|| format!("fixture report lacks {key}").into())
+    }
+    fn number(state: &Fixture, key: &str) -> Result<u64, Box<dyn std::error::Error>> {
+        Ok(field(state, key)?.parse()?)
+    }
+    fn items<'a>(
+        state: &'a Fixture,
+        key: &str,
+    ) -> Result<Vec<&'a str>, Box<dyn std::error::Error>> {
+        Ok(field(state, key)?
+            .split(',')
+            .filter(|item| !item.is_empty())
+            .collect())
+    }
+    /// `unit.channel:raw` entries, in order.
+    fn unit_values(
+        state: &Fixture,
+        key: &str,
+    ) -> Result<Vec<UnitValue>, Box<dyn std::error::Error>> {
+        items(state, key)?
+            .into_iter()
+            .map(|item| {
+                let (place, raw) = item.split_once(':').ok_or("bad unit entry")?;
+                let (unit, channel) = place.split_once('.').ok_or("bad unit entry")?;
+                Ok((unit.parse()?, channel.parse()?, raw.parse()?))
+            })
+            .collect()
+    }
+    fn level(state: &Fixture, unit: u8, channel: u8) -> Result<i16, Box<dyn std::error::Error>> {
+        unit_values(state, "volume")?
+            .into_iter()
+            .find(|(u, c, _)| (*u, *c) == (unit, channel))
+            .map(|(_, _, raw)| raw)
+            .ok_or_else(|| format!("fixture has no FU{unit} channel {channel}").into())
+    }
+
+    /// Writes `frame` repeatedly and plays until `done` or `secs` pass.
+    fn play_until(
+        stream: &usbdac_core::DacStream,
+        frame: &[u8],
+        secs: u64,
+        done: impl Fn(&usbdac_core::DacStream) -> bool,
+    ) -> Probe {
+        let chunk = frame.repeat(4800);
+        for _ in 0..3 {
+            stream.write(&chunk)?;
+        }
+        stream.play()?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(secs) && !done(stream) {
+            let n = stream.writable_bytes().min(chunk.len());
+            let n = n - n % frame.len();
+            if n > 0 {
+                stream.write(&chunk[..n])?;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    }
+    fn finish(dac: Dac, fd: i32, mode: &str) -> Probe {
+        let retirement = dac.retirement();
+        dac.close()?;
+        assert!(
+            retirement.wait(Duration::from_secs(3)),
+            "{mode}: retirement"
+        );
+        assert_eq!(alt(fd)?, 0, "{mode}: alternate zero after close");
+        for interface in [1, 0] {
+            claim(fd, interface, false)?;
+        }
+        Ok(())
+    }
+    const STEREO_S16: [u8; 4] = [0x34, 0x12, 0x78, 0x56];
+
+    /// ISO-1: a full-speed UAC1 asynchronous sink whose feedback endpoint
+    /// declares wMaxPacketSize 3 (Audio 1.0 §3.7.2.2). usb_submit_urb refuses an
+    /// iso packet longer than that with -EMSGSIZE, so every feedback request the
+    /// fixture receives was accepted by the kernel; ALSA requests
+    /// min(4, wMaxPacketSize) (endpoint.c prepare_inbound_urb).
+    fn fs_uac1_async_fb3(dac: Dac, fd: i32) -> Probe {
+        let caps = dac.capabilities()?;
+        assert_eq!(
+            (caps.uac_version, caps.link_speed),
+            (UacVersion::V1, LinkSpeed::Full)
+        );
+        let format = dac.negotiate(&StreamRequest::pcm(48_000, 2, 16))?;
+        assert_eq!(format.sync_type, SyncKind::Asynchronous);
+        assert_eq!(format.link_speed, LinkSpeed::Full);
+        assert!(
+            format.explicit_feedback,
+            "the 0x81 feedback endpoint must be used"
+        );
+        out_of_band("reset")?;
+        let stream = dac.open_stream(&format, Arc::new(|e: DacEvent| eprintln!("EVENT {e:?}")))?;
+        assert_eq!(alt(fd)?, 1);
+        play_until(&stream, &STEREO_S16, 5, |s| {
+            let stats = s.stats();
+            stats.played_frames > 0 && stats.feedback_reports >= 8 && stats.feedback_locked
+        })?;
+        let stats = stream.stats();
+        let state = fixture()?;
+        println!(
+            "FB3_STATS feedback_reports={} locked={} rate={:?} played={} fixture_fb_lengths={}",
+            stats.feedback_reports,
+            stats.feedback_locked,
+            stats.feedback_rate_hz,
+            stats.played_frames,
+            field(&state, "fb_lengths")?
+        );
+        assert!(
+            stats.played_frames > 0 && stats.completed_transfers > 0,
+            "playback never ran"
+        );
+        assert!(stats.feedback_reports > 0, "no feedback report decoded");
+        assert!(stats.feedback_locked, "feedback did not lock: {stats:?}");
+        let rate = stats.feedback_rate_hz.ok_or("no feedback rate")?;
+        assert!(
+            (rate - 48_000.0).abs() < 48.0,
+            "10.14 feedback decoded as {rate} Hz"
+        );
+        let lengths = items(&state, "fb_lengths")?;
+        assert_eq!(lengths.len(), 1, "feedback packet lengths: {lengths:?}");
+        let (length, count) = lengths[0].split_once(':').ok_or("bad length entry")?;
+        assert_eq!(length, "3", "every feedback request must be 3 bytes");
+        assert!(count.parse::<u64>()? > 0);
+        stream.close()?;
+        finish(dac, fd, "fs-uac1-async-fb3")?;
+        println!(
+            "USBIP_LIFECYCLE_PASS mode=fs-uac1-async-fb3 feedback_request_bytes=3 locked=true"
+        );
+        Ok(())
+    }
+
+    /// CLK-1: a clock source whose SAM_FREQ control is read-only (bmControls
+    /// D1..0 = 0b01, Audio 2.0 §4.7.2.1) is never written (ALSA clock.c 606-610):
+    /// its current rate is read back, a match is verified and a mismatch is
+    /// refused with the rate it reports. Phase 1 advertises the single 48 kHz
+    /// rate; phase 2 reopens after the fixture's RANGE also lists 96 kHz, so a
+    /// 96 kHz request reaches the clock, which still runs at 48 kHz.
+    fn uac2_fixed_clock(dac: Dac, fd: i32, info: DeviceInfo, config: DacConfig) -> Probe {
+        let no_sets = |when: &str| -> Probe {
+            let state = fixture()?;
+            let rates = items(&state, "rates")?;
+            assert!(
+                rates.is_empty(),
+                "SAM_FREQ SET_CUR on a read-only clock {when}: {rates:?}"
+            );
+            Ok(())
+        };
+        let play_48k = |dac: &Dac, phase: &str| -> Probe {
+            let format = dac.negotiate(&StreamRequest::pcm(48_000, 2, 16))?;
+            let stream =
+                dac.open_stream(&format, Arc::new(|e: DacEvent| eprintln!("EVENT {e:?}")))?;
+            assert_eq!(alt(fd)?, 1);
+            play_until(&stream, &STEREO_S16, 3, |s| s.played_frames() > 0)?;
+            assert!(stream.played_frames() > 0, "48 kHz never played");
+            let blocker = stream.bit_perfect_blocker();
+            println!("FIXED_CLOCK_48K phase={phase} blocker={blocker:?}");
+            assert!(
+                !matches!(
+                    blocker,
+                    Some(usbdac_core::BitPerfectBlocker::ClockUnverified)
+                ),
+                "the read-back must verify 48 kHz: {blocker:?}"
+            );
+            stream.close()?;
+            no_sets("at 48 kHz")
+        };
+        let caps = dac.capabilities()?;
+        assert_eq!(
+            (caps.uac_version, caps.link_speed),
+            (UacVersion::V2, LinkSpeed::High)
+        );
+        assert_eq!(caps.pcm_sample_rates, [48_000]);
+        play_48k(&dac, "single")?;
+        let refused = dac.negotiate(&StreamRequest::pcm(96_000, 2, 16));
+        println!(
+            "FIXED_CLOCK_96K phase=single result={:?}",
+            refused.as_ref().map(|_| ())
+        );
+        assert!(
+            matches!(refused, Err(Error::Unsupported { .. })),
+            "96 kHz is outside the single-rate RANGE: {refused:?}"
+        );
+        no_sets("after the single-rate 96 kHz request")?;
+        let retirement = dac.retirement();
+        dac.close()?;
+        assert!(retirement.wait(Duration::from_secs(3)));
+        out_of_band("widen-range")?;
+        let dac = Dac::open(fd, info, config)?;
+        let mut rates = dac.capabilities()?.pcm_sample_rates;
+        rates.sort_unstable();
+        assert_eq!(rates, [48_000, 96_000], "the widened RANGE");
+        play_48k(&dac, "widened")?;
+        let refusal = match dac.negotiate(&StreamRequest::pcm(96_000, 2, 16)) {
+            Err(error) => error,
+            Ok(format) => match dac.open_stream(&format, Arc::new(|_| {})) {
+                Err(error) => error,
+                Ok(stream) => {
+                    stream.close()?;
+                    return Err("96 kHz opened on a read-only 48 kHz clock".into());
+                }
+            },
+        };
+        println!("FIXED_CLOCK_96K phase=widened error={refusal:?}");
+        assert!(
+            matches!(
+                refusal,
+                Error::ClockUnverified {
+                    requested_hz: 96_000,
+                    reported_hz: Some(48_000)
+                }
+            ),
+            "96 kHz must be refused with the reported 48 kHz: {refusal:?}"
+        );
+        no_sets("after the widened 96 kHz request")?;
+        finish(dac, fd, "uac2-fixed-clock")?;
+        println!("USBIP_LIFECYCLE_PASS mode=uac2-fixed-clock sam_freq_set_cur=0 refused_96k_reported=48000");
+        Ok(())
+    }
+
+    /// VOL-1: PCM2702 `08bb:2702` (ALSA mixer.c: "disable non-functional volume
+    /// control" on its master channel) is attenuated per channel.
+    fn pcm2702_volume(dac: Dac, fd: i32) -> Probe {
+        let volume = dac
+            .volume()
+            .ok_or("PCM2702 must keep a per-channel volume control")?;
+        let report = volume.startup();
+        let reported = volume.get()?;
+        let state = fixture()?;
+        let writes = unit_values(&state, "volume_writes")?;
+        println!("PCM2702_STARTUP report={report:?} reported={reported:?} fixture={state:?}");
+        assert!(
+            report.attenuated,
+            "start-up attenuation did not apply: {report:?}"
+        );
+        assert!(
+            writes.iter().all(|(_, channel, _)| *channel != 0),
+            "the dead master volume was written: {writes:?}"
+        );
+        for channel in [1, 2] {
+            assert!(
+                writes
+                    .iter()
+                    .any(|(unit, c, _)| (*unit, *c) == (3, channel)),
+                "channel {channel} was not attenuated: {writes:?}"
+            );
+            let raw = level(&state, 3, channel)?;
+            assert!(
+                (f64::from(raw) / 256.0 - reported.db).abs() < 0.01,
+                "reported {} dB, channel {channel} holds {raw}",
+                reported.db
+            );
+        }
+        assert!(reported.db <= -40.0, "reported {} dB", reported.db);
+        let format = dac.negotiate(&StreamRequest::pcm(48_000, 2, 16))?;
+        let stream = dac.open_stream(&format, Arc::new(|_| {}))?;
+        play_until(&stream, &STEREO_S16, 3, |s| s.played_frames() > 0)?;
+        assert!(stream.played_frames() > 0);
+        stream.close()?;
+        finish(dac, fd, "pcm2702-volume")?;
+        let after = fixture()?;
+        let writes = unit_values(&after, "volume_writes")?;
+        assert!(
+            writes.iter().all(|(_, channel, _)| *channel != 0),
+            "{writes:?}"
+        );
+        assert_eq!(
+            (level(&after, 3, 1)?, level(&after, 3, 2)?),
+            (0, 0),
+            "hand-back"
+        );
+        println!(
+            "USBIP_LIFECYCLE_PASS mode=pcm2702-volume master_writes=0 channels=1,2 restored=true"
+        );
+        Ok(())
+    }
+
+    /// VOL-2: both Feature Units of a fan-out (KTMicro shape, ALSA mixer_maps.c)
+    /// are lowered at start-up and restored on close; the reported level is an
+    /// upper bound on both.
+    fn fanout_volume(dac: Dac, fd: i32) -> Probe {
+        let volume = dac.volume().ok_or("the fan-out must have a volume route")?;
+        let reported = volume.get()?;
+        let state = fixture()?;
+        println!(
+            "FANOUT_STARTUP report={:?} reported={reported:?} fixture={state:?}",
+            volume.startup()
+        );
+        let (a, b) = (level(&state, 5, 0)?, level(&state, 6, 0)?);
+        assert_eq!(
+            (a, b),
+            (-40 * 256, -40 * 256),
+            "both units lowered to -40 dB"
+        );
+        for raw in [a, b] {
+            assert!(
+                reported.db + 1e-9 >= f64::from(raw) / 256.0,
+                "{} dB under a unit at {raw}",
+                reported.db
+            );
+        }
+        let format = dac.negotiate(&StreamRequest::pcm(48_000, 2, 16))?;
+        let stream = dac.open_stream(&format, Arc::new(|_| {}))?;
+        play_until(&stream, &STEREO_S16, 3, |s| s.played_frames() > 0)?;
+        assert!(stream.played_frames() > 0);
+        stream.close()?;
+        finish(dac, fd, "fanout-volume")?;
+        let after = fixture()?;
+        assert_eq!(
+            (level(&after, 5, 0)?, level(&after, 6, 0)?),
+            (0, -6 * 256),
+            "each unit gets its own original back"
+        );
+        println!("USBIP_LIFECYCLE_PASS mode=fanout-volume units=5,6 restored=true");
+        Ok(())
+    }
+
+    /// VOL-2 / F2: a unit-free path from the USB input to headphones (0x0302)
+    /// refuses the route from the descriptors; nothing is written.
+    fn bare_listener_volume(dac: Dac, fd: i32) -> Probe {
+        assert!(
+            dac.volume().is_none(),
+            "a bare headphone path must refuse the route"
+        );
+        let format = dac.negotiate(&StreamRequest::pcm(48_000, 2, 16))?;
+        let refused = dac.open_stream(&format, Arc::new(|_| {}));
+        println!("BARE_LISTENER open={:?}", refused.as_ref().map(|_| ()));
+        match refused {
+            Err(Error::VolumeUnavailable) => {}
+            Ok(stream) => {
+                stream.close()?;
+                return Err("a bare listener route opened with require_hardware_volume".into());
+            }
+            Err(other) => return Err(format!("unexpected refusal: {other:?}").into()),
+        }
+        let state = fixture()?;
+        assert!(items(&state, "volume_writes")?.is_empty(), "{state:?}");
+        assert!(items(&state, "mute_writes")?.is_empty(), "{state:?}");
+        assert_eq!(level(&state, 5, 0)?, 0);
+        finish(dac, fd, "bare-listener-volume")?;
+        println!("USBIP_LIFECYCLE_PASS mode=bare-listener-volume refused=VOLUME_UNAVAILABLE volume_writes=0");
+        Ok(())
+    }
+
+    /// CAP-1 / LIFE-1: a UAC1 capture endpoint on the exact `GET_SAMPLE_RATE`
+    /// row 046d:08e5 (quirks.c 2538-2539) opens under the default policy,
+    /// rate-unverified, and its rate is never read (clock.c 495-498).
+    fn uac1_capture_no_rate_get(dac: Dac, fd: i32) -> Probe {
+        use usbdac_core::CaptureRequest;
+        let request = CaptureRequest {
+            sample_rate: 48_000,
+            channels: 1,
+            valid_bits: 16,
+            channel_map: None,
+        };
+        let capture = dac.open_capture(&request, 48_000)?;
+        println!(
+            "CAPTURE_OPEN rate_verified={} interface={} alt={} endpoint={:#04x}",
+            capture.rate_verified(),
+            capture.interface_number(),
+            capture.alternate_setting(),
+            capture.endpoint_address()
+        );
+        assert!(
+            !capture.rate_verified(),
+            "an unreadable rate must stay unverified"
+        );
+        let mut buffer = [0u8; 960];
+        let mut frames = 0usize;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) && frames < 4800 {
+            let n = capture.read(&mut buffer)?;
+            assert!(
+                buffer[..n * 2].chunks_exact(2).all(|s| s == [0x34, 0x12]),
+                "unexpected capture payload"
+            );
+            frames += n;
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            frames >= 4800,
+            "only {frames} frames captured: {:?}",
+            capture.stats()
+        );
+        let state = fixture()?;
+        println!("CAPTURE_FIXTURE frames={frames} {state:?}");
+        assert_eq!(
+            number(&state, "endpoint_gets")?,
+            0,
+            "SAMPLING_FREQ GET_CUR was sent"
+        );
+        assert!(
+            items(&state, "endpoint_sets")?.contains(&"48000"),
+            "{state:?}"
+        );
+        assert!(number(&state, "capture_packets")? > 0);
+        capture.close()?;
+        finish(dac, fd, "uac1-capture-no-rate-get")?;
+        assert_eq!(number(&fixture()?, "endpoint_gets")?, 0);
+        println!("USBIP_LIFECYCLE_PASS mode=uac1-capture-no-rate-get rate_verified=false get_cur=0 frames={frames}");
+        Ok(())
+    }
+
+    /// FMT-1: DoP on the 32-bit carrier, flushed six times while transfers are
+    /// on the bus. The fixture plays each URB only after its bus time and
+    /// cancels the ones an unlink reaches first, so cancelled frames never
+    /// reach it; the 0x05/0xFA markers it receives must still alternate.
+    fn dop_seek(dac: Dac, fd: i32) -> Probe {
+        use usbdac_core::playback::{PlaybackPolicy, PlaybackTransform};
+        use usbdac_core::Encoding;
+        let policy = PlaybackPolicy {
+            dop_confirmed: true,
+            allowed_pcm_depths: Some(vec![32]),
+            ..PlaybackPolicy::default()
+        };
+        let source = StreamRequest::dop(2_822_400, 2);
+        let decision = dac.resolve_playback(&source, &policy)?;
+        assert_eq!(decision.format.encoding, Encoding::DoP);
+        assert_eq!(decision.format.valid_bits, 32);
+        assert_eq!(
+            decision.transform,
+            PlaybackTransform::DopRepack { target_channels: 2 }
+        );
+        let mut stream = dac.open_playback(&decision, Arc::new(|_| {}))?;
+        let frame = decision.source_frame_bytes;
+        let mut next = 0usize;
+        feed_dop(&mut stream, &mut next, frame, Duration::ZERO, |_| false)?;
+        stream.play()?;
+        feed_dop(&mut stream, &mut next, frame, Duration::from_secs(3), |s| {
+            s.played_frames() > 20_000
+        })?;
+        assert!(stream.played_frames() > 0, "DoP never played");
+        for seek in 0..6u64 {
+            stream.flush()?;
+            feed_dop(&mut stream, &mut next, frame, Duration::from_secs(3), |s| {
+                s.played_frames() > 8_000 + 1_000 * seek
+            })?;
+            assert!(stream.played_frames() > 0, "DoP stalled after seek {seek}");
+        }
+        let stats = stream.target_stats();
+        stream.close()?;
+        let state = fixture()?;
+        println!("DOP_SEEK stats={stats:?} fixture={state:?}");
+        let cancelled = number(&state, "dop_cancelled_urbs")?;
+        let repeats = number(&state, "dop_repeats")?;
+        let residual = number(&state, "dop_repeats_residual")?;
+        let restarts = number(&state, "dop_restarts")?;
+        let wrong = items(&state, "dop_restarts_wrong")?;
+        let unexplained = items(&state, "dop_repeats_unexplained")?;
+        println!(
+            "DOP_SEEK_MARKERS frames={} invalid={} repeats={repeats} residual={residual} unexplained={unexplained:?} inside={} restarts={restarts} wrong_restarts={wrong:?} cancelled_urbs={cancelled} cancelled_frames={} late_unlinks={}",
+            number(&state, "dop_frames")?,
+            number(&state, "dop_invalid")?,
+            number(&state, "dop_repeats_inside")?,
+            number(&state, "dop_cancelled_frames")?,
+            number(&state, "dop_late_unlinks")?,
+        );
+        assert!(number(&state, "dop_frames")? > 0);
+        assert!(
+            cancelled > 0,
+            "no in-flight transfer was cancelled at the device"
+        );
+        assert!(restarts > 0, "no restart after a cancelling flush was seen");
+        // Every restart continues the marker phase from the last frame Linux
+        // reported on the bus (transport/dop_phase.rs phase_after_flush); the
+        // ring's own phase, which counts the cancelled frames, breaks that on
+        // an odd count.
+        assert!(
+            wrong.is_empty(),
+            "a restart lost the marker phase: {state:?}"
+        );
+        assert_eq!(
+            number(&state, "dop_invalid")?,
+            0,
+            "a frame without a DoP marker reached the DAC"
+        );
+        // The one accepted residual (ruling 20): a transfer the device consumed
+        // whose unlink still made Linux give it back cancelled counts as not
+        // played, so the restart repeats its last marker. Any other repeat
+        // breaks the marker sequence on the wire.
+        assert!(
+            unexplained.is_empty(),
+            "a marker repeated on the wire outside the residual: {state:?}"
+        );
+        assert_eq!(number(&state, "dop_repeats_inside")?, 0);
+        assert_eq!(repeats, residual);
+        assert_eq!(alt(fd)?, 0);
+        finish(dac, fd, "dop-seek")?;
+        println!(
+            "USBIP_LIFECYCLE_PASS mode=dop-seek seeks=6 restarts={restarts} cancelled_urbs={cancelled} unexplained_repeats=0 residual_repeats={residual}"
+        );
+        Ok(())
+    }
+    /// Writes DoP64 source frames (two channels, 0x05/0xFA markers in source
+    /// order) as the ring takes them, until `until` or `limit` passes.
+    fn feed_dop(
+        stream: &mut usbdac_core::playback::PlaybackStream,
+        next: &mut usize,
+        frame: usize,
+        limit: Duration,
+        until: impl Fn(&usbdac_core::playback::PlaybackStream) -> bool,
+    ) -> Probe {
+        let start = Instant::now();
+        let mut chunk = Vec::new();
+        loop {
+            let frames = stream.writable_bytes() / frame;
+            if frames > 0 {
+                chunk.clear();
+                for i in *next..*next + frames {
+                    let marker = if i % 2 == 0 { 0x05 } else { 0xfa };
+                    chunk.extend_from_slice(&[0x69, 0x69, marker, 0x69, 0x69, marker]);
+                }
+                *next += stream.write(&chunk)? / frame;
+            }
+            if start.elapsed() >= limit || until(stream) {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// FMT-2: 0763:2003 plays big-endian on every alternate (ALSA quirks.c
+    /// 1809-1831, format.c 111-125): the host writes LE, the wire carries BE.
+    fn maudio_be(dac: Dac, fd: i32) -> Probe {
+        let caps = dac.capabilities()?;
+        assert_eq!(
+            (caps.uac_version, caps.link_speed),
+            (UacVersion::V1, LinkSpeed::Full)
+        );
+        for (bits, subslot, alternate, frame) in [
+            (16u8, 2u8, 1u8, &STEREO_S16[..]),
+            (24, 3, 2, &[0x56, 0x34, 0x12, 0xbc, 0x9a, 0x78][..]),
+        ] {
+            let format = dac.negotiate(&StreamRequest::pcm(48_000, 2, bits))?;
+            assert_eq!(
+                (format.subslot_bytes, format.alt_setting),
+                (subslot, alternate)
+            );
+            out_of_band("reset")?;
+            let stream = dac.open_stream(&format, Arc::new(|_| {}))?;
+            assert_eq!(alt(fd)?, alternate);
+            let classes = || -> Result<[u64; 4], Box<dyn std::error::Error>> {
+                let state = fixture()?;
+                let entry = items(&state, "pcm")?
+                    .into_iter()
+                    .find_map(|e| e.strip_prefix(&format!("{alternate}:")).map(str::to_string))
+                    .unwrap_or_else(|| "0/0/0/0".to_string());
+                let v: Vec<u64> = entry.split('/').map(|n| n.parse().unwrap_or(0)).collect();
+                Ok([v[0], v[1], v[2], v[3]])
+            };
+            play_until(&stream, frame, 3, |_| {
+                classes().is_ok_and(|c| c[0] >= 4_800)
+            })?;
+            let c = classes()?;
+            println!(
+                "MAUDIO_BE bits={bits} alt={alternate} big_endian={} little_endian={} zero={} other={} played={}",
+                c[0],
+                c[1],
+                c[2],
+                c[3],
+                stream.played_frames()
+            );
+            assert!(c[0] >= 4_800, "too few big-endian frames reached the DAC");
+            assert_eq!(
+                (c[1], c[3]),
+                (0, 0),
+                "a sample reached the wire in another byte order"
+            );
+            stream.close()?;
+        }
+        finish(dac, fd, "maudio-be")?;
+        println!("USBIP_LIFECYCLE_PASS mode=maudio-be alternates=1,2 wire=big-endian");
+        Ok(())
+    }
+
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let args: Vec<_> = std::env::args().collect();
         if args.len() != 3
@@ -850,6 +1466,14 @@ mod linux {
                     | "dop-carrier32"
                     | "dop-stereo24"
                     | "dop-no-carrier"
+                    | "fs-uac1-async-fb3"
+                    | "uac2-fixed-clock"
+                    | "pcm2702-volume"
+                    | "fanout-volume"
+                    | "bare-listener-volume"
+                    | "uac1-capture-no-rate-get"
+                    | "dop-seek"
+                    | "maudio-be"
             )
         {
             return Err(
@@ -871,7 +1495,7 @@ mod linux {
                 u16::from_le_bytes([descriptor[8], descriptor[9]]),
                 u16::from_le_bytes([descriptor[10], descriptor[11]])
             ),
-            (VID, PID),
+            identity(&args[2]),
             "refusing a device other than the fixture"
         );
         // Select the explicitly advertised fixture configuration before interface claims.
@@ -928,20 +1552,48 @@ mod linux {
             assert_eq!(control(fd, 0x21, 1, 0x0200, 0x0a00, &mut state)?, 1);
             assert_eq!(power(fd)?, 2, "failed to seed D2 baseline");
         }
-        let mut info = DeviceInfo::new(VID, PID, "USB/IP audio fixture")
+        let (vendor, product) = identity(&args[2]);
+        let mut info = DeviceInfo::new(vendor, product, "USB/IP audio fixture")
             .with_claimed_interfaces(claims)
             .with_device_name(path);
         info.configuration_id = Some(configuration as u8);
-        let config = DacConfig {
-            require_hardware_volume: false,
-            require_verified_rate: true,
-            ..DacConfig::default()
+        let mode = args[2].as_str();
+        // The volume and GET_SAMPLE_RATE modes run the default configuration.
+        let config = if matches!(
+            mode,
+            "pcm2702-volume"
+                | "fanout-volume"
+                | "bare-listener-volume"
+                | "uac1-capture-no-rate-get"
+        ) {
+            DacConfig::default()
+        } else {
+            DacConfig {
+                require_hardware_volume: false,
+                require_verified_rate: true,
+                ..DacConfig::default()
+            }
         };
-        let dac = if args[2] == "duplex" {
+        let (reopen_info, reopen_config) = (info.clone(), config.clone());
+        let dac = if mode == "duplex" {
             Dac::open_duplex_device(fd, info, config)?
+        } else if mode == "uac1-capture-no-rate-get" {
+            Dac::open_capture_device(fd, info, config)?
         } else {
             Dac::open(fd, info, config)?
         };
+        if GROUNDING_MODES.contains(&mode) {
+            return match mode {
+                "fs-uac1-async-fb3" => fs_uac1_async_fb3(dac, fd),
+                "uac2-fixed-clock" => uac2_fixed_clock(dac, fd, reopen_info, reopen_config),
+                "pcm2702-volume" => pcm2702_volume(dac, fd),
+                "fanout-volume" => fanout_volume(dac, fd),
+                "bare-listener-volume" => bare_listener_volume(dac, fd),
+                "uac1-capture-no-rate-get" => uac1_capture_no_rate_get(dac, fd),
+                "dop-seek" => dop_seek(dac, fd),
+                _ => maudio_be(dac, fd),
+            };
+        }
         if args[2] == "duplex" {
             return duplex(dac, fd);
         }
