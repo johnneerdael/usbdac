@@ -237,7 +237,7 @@ pub(super) struct AudioControlClock {
     pub(super) clock_id: u8,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SamplingFrequencySubrange {
     pub(super) min: u32,
     pub(super) max: u32,

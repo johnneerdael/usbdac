@@ -876,6 +876,34 @@ pub(super) fn validate_registration_handoff(
     Ok(())
 }
 
+/// Clock-derived rate ranges, queried once per (interface, terminal) in a
+/// discovery pass.
+type StreamRateCache = std::collections::HashMap<(u8, Option<u8>), Vec<SamplingFrequencySubrange>>;
+
+/// Rate ranges of one AudioStreaming alternate. A rate table parsed from the
+/// alternate's own format descriptor (every UAC1 Type I alternate) belongs to
+/// that alternate alone, as ALSA builds `fp->rate_table` per audioformat
+/// (references/linux/sound/usb/format.c `parse_audio_format_rates_v1`), so it
+/// is never shared: each alternate is visited once per pass, which is the
+/// same as keying it by (interface, alternate, terminal). Only a clock query
+/// (UAC2 GET_RANGE on the terminal's clock, format.c:621-711) is the same for
+/// every alternate on the terminal and is cached by (interface, terminal).
+fn cached_stream_rate_ranges(
+    cache: &mut StreamRateCache,
+    interface: u8,
+    terminal: Option<u8>,
+    parsed: &[SamplingFrequencySubrange],
+    discover: impl FnOnce() -> Vec<SamplingFrequencySubrange>,
+) -> Vec<SamplingFrequencySubrange> {
+    if !parsed.is_empty() {
+        return parsed.to_vec();
+    }
+    cache
+        .entry((interface, terminal))
+        .or_insert_with(discover)
+        .clone()
+}
+
 fn discover_candidate_rate_ranges(
     device: &Device<Context>,
     handle: &DeviceHandle<Context>,
@@ -1064,8 +1092,7 @@ pub(super) fn build_usb_capability_model(
     let mut native_only_aliases = Vec::new();
     let mut complete_uac1_rate_alternates = Vec::new();
     let mut supported_sample_rates = Vec::new();
-    let mut stream_rate_cache =
-        std::collections::HashMap::<(u8, Option<u8>), Vec<SamplingFrequencySubrange>>::new();
+    let mut stream_rate_cache = StreamRateCache::new();
     let mut standard_grid_cache = std::collections::HashMap::<
         (u8, Option<u8>),
         Option<(ClockChoice, Vec<SamplingFrequencySubrange>)>,
@@ -1149,9 +1176,12 @@ pub(super) fn build_usb_capability_model(
             let sample_rate_ranges = if only_standard_implicit {
                 Vec::new()
             } else {
-                stream_rate_cache
-                    .entry((descriptor.interface_number(), stream_format.terminal_link))
-                    .or_insert_with(|| {
+                cached_stream_rate_ranges(
+                    &mut stream_rate_cache,
+                    descriptor.interface_number(),
+                    stream_format.terminal_link,
+                    &stream_format.sample_rate_ranges,
+                    || {
                         discover_candidate_rate_ranges(
                             device,
                             handle,
@@ -1161,8 +1191,8 @@ pub(super) fn build_usb_capability_model(
                             stream_format.terminal_link,
                             &stream_format.sample_rate_ranges,
                         )
-                    })
-                    .clone()
+                    },
+                )
             };
             let sample_rate_ranges = if ap80_dsd {
                 ap80_native_dsd_clock_rates(&sample_rate_ranges)
@@ -1842,8 +1872,7 @@ pub(super) fn select_stream_candidates(
         .device_descriptor()
         .ok()
         .map(|d| (d.vendor_id(), d.product_id()));
-    let mut stream_rate_cache =
-        std::collections::HashMap::<(u8, Option<u8>), Vec<SamplingFrequencySubrange>>::new();
+    let mut stream_rate_cache = StreamRateCache::new();
     for interface in config_descriptor.interfaces() {
         for descriptor in interface.descriptors() {
             if descriptor.class_code() != USB_CLASS_AUDIO
@@ -1906,9 +1935,12 @@ pub(super) fn select_stream_candidates(
                 continue;
             }
 
-            let sample_rate_ranges = stream_rate_cache
-                .entry((descriptor.interface_number(), stream_format.terminal_link))
-                .or_insert_with(|| {
+            let sample_rate_ranges = cached_stream_rate_ranges(
+                &mut stream_rate_cache,
+                descriptor.interface_number(),
+                stream_format.terminal_link,
+                &stream_format.sample_rate_ranges,
+                || {
                     discover_candidate_rate_ranges(
                         device,
                         handle,
@@ -1918,8 +1950,8 @@ pub(super) fn select_stream_candidates(
                         stream_format.terminal_link,
                         &stream_format.sample_rate_ranges,
                     )
-                })
-                .clone();
+                },
+            );
             let sample_rate_ranges = if ap80_dsd {
                 ap80_native_dsd_clock_rates(&sample_rate_ranges)
             } else {
@@ -4036,5 +4068,47 @@ mod exclusion_snapshot_tests {
         let model = published(&parsed);
         assert_eq!(model.len(), 2);
         assert!(complete(&raw, &[0, 1], &model));
+    }
+}
+
+#[cfg(test)]
+mod rate_cache_tests {
+    use super::*;
+
+    fn rates(list: &[u32]) -> Vec<SamplingFrequencySubrange> {
+        list.iter()
+            .map(|&rate| SamplingFrequencySubrange {
+                min: rate,
+                max: rate,
+                res: 0,
+            })
+            .collect()
+    }
+
+    // UAC1 format.c parse_audio_format_rates_v1 builds a rate table per
+    // audioformat, i.e. per alternate.
+    #[test]
+    fn each_uac1_alternate_keeps_its_own_rate_table() {
+        let mut cache = StreamRateCache::new();
+        let alt1 = rates(&[32_000, 44_100, 48_000]);
+        let alt2 = rates(&[44_100, 48_000, 96_000]);
+        let first = cached_stream_rate_ranges(&mut cache, 1, Some(1), &alt1, || alt1.clone());
+        let second = cached_stream_rate_ranges(&mut cache, 1, Some(1), &alt2, || alt2.clone());
+        assert_eq!(first, alt1);
+        assert_eq!(second, alt2);
+    }
+
+    #[test]
+    fn clock_derived_ranges_are_queried_once_per_terminal() {
+        let mut cache = StreamRateCache::new();
+        let mut queries = 0;
+        for _ in 0..3 {
+            let ranges = cached_stream_rate_ranges(&mut cache, 1, Some(2), &[], || {
+                queries += 1;
+                rates(&[44_100, 48_000])
+            });
+            assert_eq!(ranges, rates(&[44_100, 48_000]));
+        }
+        assert_eq!(queries, 1);
     }
 }
