@@ -500,39 +500,54 @@ pub(crate) fn common_channel_volume(channels: &[i16]) -> Option<i16> {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct HardwareVolumeSnapshot {
-    /// The level every channel reads, exactly as the DAC reported it.
+    /// The loudest channel's level, exactly as the DAC reported it: the level
+    /// of every channel unless they are split.
     pub(crate) raw: i16,
     pub(crate) db: f64,
     pub(crate) volume: f64,
     pub(crate) muted: Option<bool>,
     pub(crate) mute_error: Option<String>,
+    /// Every channel's level as read, in the order of the channels asked for.
+    pub(crate) channels: Vec<i16>,
 }
 
 /// Volume readback is mandatory; an optional mute control has independent health.
+///
+/// Channels at different levels (VOL2-1 of the second grounding pass: a cut
+/// whose SET failed on a later channel keeps the channels it lowered, ruling
+/// 12; or a knob on the DAC) are read as the loudest one, an upper bound on
+/// every channel, rather than refused: a refusal here wedged the volume keys
+/// and refused every later stream open with `VOLUME_UNAVAILABLE`. ALSA never
+/// refuses playback over split channels either; it reads and writes each
+/// channel on its own (mixer.c:1568-1641, mixer_ctl_feature_get and
+/// mixer_ctl_feature_put).
 pub(crate) fn read_hardware_volume_snapshot(
     channels: &[u16],
     ranges: &[RawRange],
-    mut read_volume: impl FnMut(u16) -> Result<i16, String>,
+    read_volume: impl FnMut(u16) -> Result<i16, String>,
     read_mute: impl FnOnce() -> Result<Option<bool>, String>,
 ) -> Result<HardwareVolumeSnapshot, String> {
-    let (&first, remaining) = channels
-        .split_first()
-        .ok_or_else(|| "USB volume has no playback channels".to_string())?;
-    let raw = read_volume(first)?;
-    for &channel in remaining {
-        if read_volume(channel)? != raw {
-            return Err("USB volume readback channels disagree".to_string());
-        }
+    if channels.is_empty() {
+        return Err("USB volume has no playback channels".to_string());
     }
+    let levels = channels
+        .iter()
+        .copied()
+        .map(read_volume)
+        .collect::<Result<Vec<_>, _>>()?;
     // CUR 0x8000 is silence even though MIN never is (UAC2 5.2.5.7.2); ALSA
     // reads a CUR below MIN as the bottom step (mixer.c get_relative_value).
-    if raw != crate::volume::RAW_SILENCE
-        && !ranges
-            .iter()
-            .any(|range| raw >= range.min && raw <= range.max)
-    {
+    if levels.iter().any(|&raw| {
+        raw != crate::volume::RAW_SILENCE
+            && !ranges
+                .iter()
+                .any(|range| raw >= range.min && raw <= range.max)
+    }) {
         return Err("USB volume readback is out of range".to_string());
     }
+    // Every volume curve rises with the raw value, and the silence code is the
+    // lowest i16, so the highest raw value is the loudest channel.
+    let raw = levels.iter().copied().max().expect("at least one channel");
     let (muted, mute_error) = match read_mute() {
         Ok(muted) => (muted, None),
         Err(error) if crate::error::is_device_gone(&error) => return Err(error),
@@ -544,6 +559,7 @@ pub(crate) fn read_hardware_volume_snapshot(
         volume: normalize_volume(raw, ranges),
         muted,
         mute_error,
+        channels: levels,
     })
 }
 
@@ -941,7 +957,7 @@ mod tests {
             (vec![], vec![]),
             (vec![0], vec![Err("volume GET_CUR stalled".to_string())]),
             (vec![0], vec![Ok(1)]),
-            (vec![1, 2], vec![Ok(-12800), Ok(-6400)]),
+            (vec![1, 2], vec![Ok(-12800), Ok(1)]),
             (
                 vec![1, 2],
                 vec![Ok(-12800), Err("right channel stalled".to_string())],
@@ -956,6 +972,39 @@ mod tests {
             );
             assert!(result.is_err());
         }
+    }
+
+    #[test]
+    fn split_channels_read_as_the_loudest_channel() {
+        // VOL2-1: a cut that stopped part-way leaves the channels split; the
+        // snapshot is the louder one, an upper bound, not an error.
+        for levels in [[-12800, -6400], [-6400, -12800]] {
+            let mut values = levels.iter().copied();
+            let snapshot = read_hardware_volume_snapshot(
+                &[1, 2],
+                &TEST_RANGES,
+                |_| Ok(values.next().unwrap()),
+                || Ok(Some(false)),
+            )
+            .unwrap();
+            assert_eq!(snapshot.raw, -6400);
+            assert_eq!(snapshot.volume, 0.6875);
+            assert_eq!(snapshot.channels, levels.to_vec());
+        }
+        let snapshot = read_hardware_volume_snapshot(
+            &[1, 2],
+            &TEST_RANGES,
+            |channel| {
+                Ok(if channel == 1 {
+                    crate::volume::RAW_SILENCE
+                } else {
+                    -12800
+                })
+            },
+            || Ok(None),
+        )
+        .unwrap();
+        assert_eq!(snapshot.raw, -12800, "silence is the quietest");
     }
 
     /// A test unit with two channels.

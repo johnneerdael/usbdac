@@ -603,17 +603,21 @@ impl HardwareVolumeControl {
 }
 
 /// The primary unit's snapshot, with the route's mute (muted only when every
-/// unit reads muted), and the level each unit reads, in unit order.
+/// unit reads muted), and the level every channel of each unit reads, in unit
+/// order. A unit whose channels are split counts at its loudest channel.
 pub(super) fn refresh_route_snapshot(
     device: &UsbDevice,
     route: &HardwareVolumeRoute,
-) -> Result<(HardwareVolumeSnapshot, Vec<i16>), String> {
+) -> Result<(HardwareVolumeSnapshot, Vec<Vec<i16>>), String> {
     let mut snapshots = route
         .units()
         .iter()
         .map(|unit| refresh_android_usb_hardware_volume_snapshot(device, unit))
         .collect::<Result<Vec<_>, _>>()?;
-    let raws = snapshots.iter().map(|snapshot| snapshot.raw).collect();
+    let raws = snapshots
+        .iter()
+        .map(|snapshot| snapshot.channels.clone())
+        .collect();
     let mutes: Vec<_> = snapshots.iter().map(|snapshot| snapshot.muted).collect();
     let levels: Vec<f64> = snapshots.iter().map(|snapshot| snapshot.db).collect();
     let mut primary = snapshots.swap_remove(0);
@@ -656,8 +660,8 @@ fn loudest_fraction(route: &HardwareVolumeRoute, db: f64) -> f64 {
         .fraction(route.primary_at_least(db), &primary.ranges)
 }
 
-/// What a multi-unit route really is at after a sequence stopped part-way: the
-/// loudest level of any unit (an upper bound on every branch) and the combined
+/// What a route really is at after a sequence stopped part-way: the loudest
+/// level of any channel of any unit (an upper bound on every branch) and the combined
 /// mute. A unit that cannot be read counts at `believed`, the level this library
 /// last knew it at (the louder of before and target for a SET that failed, as
 /// it may have reached the DAC). `None` when a unit is unknown either way.
@@ -819,9 +823,14 @@ pub(super) fn apply_android_usb_hardware_volume(
                 UAC2_FEATURE_UNIT_VOLUME_CONTROL,
                 target,
             ) {
-                if !multi {
-                    return Err(error);
-                }
+                // VOL2-1 (second grounding pass): one unit stops the same way
+                // as several (ruling 12). Its channels are written one by one
+                // (the CN in wValue names one channel: UAC2 5.2.2, UAC1
+                // 5.2.2.4.1 first form; ALSA too, mixer.c:1611-1631
+                // mixer_ctl_feature_put), so a later channel's failure leaves the earlier ones at the
+                // new level: a raise is put back, a cut is kept, and the louder
+                // channel is published. Returning here, as 093c3e2 did for one
+                // unit, left a raised channel louder than the cached level.
                 // The SET may have reached the DAC: count the louder of both.
                 let known = &mut believed[unit_index][channel_index];
                 *known = (*known).max(target);
@@ -843,9 +852,11 @@ pub(super) fn apply_android_usb_hardware_volume(
         }
     }
 
+    // VOL2-1: a read-back that fails, or disagrees, stops one unit the same
+    // way as several (ruling 12).
     let (snapshot, raws) = match refresh_route_snapshot(device, route) {
         Ok(read) => read,
-        Err(error) if multi => {
+        Err(error) => {
             return stop_route_write(
                 device,
                 route,
@@ -857,39 +868,39 @@ pub(super) fn apply_android_usb_hardware_volume(
                 error,
             )
         }
-        Err(error) => return Err(error),
     };
-    // What the read-back observed is what each unit is at.
-    for (known, &raw) in believed.iter_mut().zip(&raws) {
-        known.iter_mut().for_each(|level| *level = raw);
+    // What the read-back observed is what each channel is at.
+    for (known, read) in believed.iter_mut().zip(&raws) {
+        if known.len() == read.len() {
+            known.copy_from_slice(read);
+        }
     }
-    for (((unit, &requested), channels), raw) in route
-        .units()
-        .iter()
-        .zip(targets)
-        .zip(&channel_targets)
-        .zip(raws)
-    {
-        let expected = crate::volume_control::common_channel_volume(channels);
-        let target = expected.unwrap_or(requested);
+    for ((unit, channels), read) in route.units().iter().zip(&channel_targets).zip(&raws) {
         // VOL-5: the DAC may round down by up to one step (readback_matches);
-        // the snapshot published is what it reads, never the target.
-        if !expected.is_some_and(|expected| {
-            crate::volume_control::readback_matches(expected, raw, &unit.ranges)
-        }) {
+        // the snapshot published is what it reads, never the target. Every
+        // channel is checked against its own target: a step down keeps a
+        // quieter channel where it is, so the targets of one unit may differ.
+        // Both come from the unit's volume channels, in the same order.
+        let mismatch = channels
+            .iter()
+            .zip(read)
+            .find(|&(&expected, &raw)| {
+                !crate::volume_control::readback_matches(expected, raw, &unit.ranges)
+            })
+            .map(|(&expected, &raw)| (expected, raw));
+        if let Some((target, raw)) = mismatch {
             dev_eprintln!(
                 "[VolFlow] post-SET_CUR volume mismatch on unit {}: expected raw {target} got {raw}",
                 unit.feature_unit_id
             );
-            if !multi {
-                return Err(format!(
-                    "volume verification failed: wrote raw {target}, the DAC reads {raw}"
-                ));
-            }
-            let error = format!(
-                "volume verification failed on feature unit {}: wrote raw {target}, the DAC reads {raw}",
-                unit.feature_unit_id
-            );
+            let error = if multi {
+                format!(
+                    "volume verification failed on feature unit {}: wrote raw {target}, the DAC reads {raw}",
+                    unit.feature_unit_id
+                )
+            } else {
+                format!("volume verification failed: wrote raw {target}, the DAC reads {raw}")
+            };
             return stop_route_write(
                 device,
                 route,
@@ -905,8 +916,10 @@ pub(super) fn apply_android_usb_hardware_volume(
     Ok(snapshot)
 }
 
-/// A multi-unit volume write stopped part-way (a failed SET, a route change, a
-/// read-back that failed or disagrees). Review rounds 1 and 2: channels that
+/// A volume write stopped part-way (a failed SET, a route change, a read-back
+/// that failed or disagrees), on one unit or several (VOL2-1 of the second
+/// grounding pass: a one-unit route's channels are written one by one too).
+/// Review rounds 1 and 2: channels that
 /// were being raised are put back, best effort; channels that were being
 /// lowered keep the progress made (a branch the user turned down is not turned
 /// back up). Then the honest state is published: the loudest unit's level,
@@ -1089,8 +1102,13 @@ pub(crate) fn write_volume_fraction(fraction: f64) -> Result<VolumeState, String
 pub(crate) fn step_volume(direction: i8, steps: u8) -> Result<VolumeState, String> {
     let _hold = HARDWARE_VOLUME_MUTEX.lock();
     let (state, route) = volume_route()?;
-    let (snapshot, raws) = refresh_route_snapshot(&state.device, &route)
+    let (snapshot, channels) = refresh_route_snapshot(&state.device, &route)
         .inspect_err(|e| set_hardware_volume_error(Some(e.clone())))?;
+    // Each unit at its loudest channel (the snapshot's own `raw` for the primary).
+    let raws: Vec<i16> = channels
+        .iter()
+        .map(|levels| levels.iter().copied().max().unwrap_or(snapshot.raw))
+        .collect();
     if direction == 0 {
         let volume = volume_state_of(&snapshot);
         publish_hardware_volume_snapshot(state.hardware_volume_generation, volume)?;
@@ -1146,7 +1164,14 @@ pub(crate) fn step_volume(direction: i8, steps: u8) -> Result<VolumeState, Strin
         publish_hardware_volume_snapshot(state.hardware_volume_generation, volume)?;
         return Ok(volume);
     }
-    write_volume_raw_locked(&state, &route, target_raw, direction > 0)
+    if direction < 0 {
+        // VOL2-1: a step down starts from the loudest channel and keeps a
+        // channel that is already quieter (a cut that stopped part-way, ruling
+        // 12) where it is, so it never raises a channel. With the channels in
+        // step it writes exactly what it wrote before.
+        return write_targets_locked(&state, &route, &route.targets(target_raw), true);
+    }
+    write_volume_raw_locked(&state, &route, target_raw, true)
 }
 
 /// Sets the master mute of every unit and verifies it by reading it back.

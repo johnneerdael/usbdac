@@ -32,6 +32,9 @@ pub(crate) struct FakeDac {
     pub fail_writes: bool,
     /// Unit `UNIT` takes this many more SET_CURs, then fails every one after.
     pub writes_before_failing: Option<usize>,
+    /// Fails every volume SET_CUR of this channel of unit `UNIT`, as a STALL
+    /// would; the other channels take theirs.
+    pub fail_volume_channel: Option<usize>,
     /// Unit `UNIT` takes every SET_CUR and then reports it failed, as a
     /// control transfer that timed out after the DAC acted on it does.
     pub writes_apply_then_fail: bool,
@@ -232,6 +235,9 @@ fn answer(
             None => {}
         }
         if fake.fail_writes {
+            return Err(std::io::Error::other("SET_CUR stalled"));
+        }
+        if selector == VOLUME_SELECTOR && fake.fail_volume_channel == Some(channel) {
             return Err(std::io::Error::other("SET_CUR stalled"));
         }
     }

@@ -3944,6 +3944,101 @@ mod volume_unit_rule_tests {
         assert!(has_hardware_volume());
     }
 
+    /// The Plantronics GameCom 780 (CM6302): UAC1, FU 9 ("speaker out",
+    /// mixer_maps.c:321) with master mute and volume, the only unit on the
+    /// headset's playback path.
+    fn gamecom780_topology(terminal_type: u16) -> AudioControlTopology {
+        topology(
+            AudioControlProtocol::Uac1,
+            &[(9, USB_IT, &[UAC1_MUTE_VOLUME, UAC1_VOLUME, UAC1_VOLUME])],
+            &[(2, 9, terminal_type)],
+        )
+    }
+
+    #[test]
+    fn gamecom780_fu_9_is_never_touched() {
+        // VOL2-2. mixer_maps.c:319-322 (gamecom780_map, applied at 578-581):
+        // "Plantronics Gamecom 780 has a broken volume control, better to
+        // disable it", { 9, NULL }; quirks.c:802-811: "other values are either
+        // too loud or silent due to firmware bug". No request may reach FU 9:
+        // not the RANGE read, not the original record, not the start-up step.
+        for terminal_type in [0x0301, 0x0402] {
+            let dac = registered(&[9], 0);
+            let device = device_with_id(0x047f, 0xc010);
+            discover_and_adopt(&dac, &device, &gamecom780_topology(terminal_type), 2);
+            assert_untouched(&dac, 9);
+            assert!(
+                !has_hardware_volume(),
+                "FU 9 is not counted as a controlled unit"
+            );
+            assert!(startup_report().is_none(), "no start-up step was run");
+            assert_eq!(
+                ensure_volume_if_required(true),
+                Err(crate::Error::VolumeUnavailable),
+                "the headset is refused when a hardware volume is required"
+            );
+            assert_eq!(ensure_volume_if_required(false), Ok(()));
+            // No control reaches FU 9 afterwards either.
+            assert!(write_volume_fraction(0.5).is_err());
+            assert!(write_volume_db(-20.0).is_err());
+            assert!(step_volume(1, 1).is_err());
+            assert!(write_mute(true).is_err());
+            assert_eq!(hand_back_original_volume(), Ok(false));
+            assert_untouched(&dac, 9);
+            assert_eq!(dac.dac.lock().unwrap().units[&9].volume, [0; 3]);
+        }
+    }
+
+    #[test]
+    fn gamecom780_rule_applies_under_every_policy_and_is_exact() {
+        // A safety rule (ruling 10): SourceBacked does not lift it.
+        let dac = registered(&[9], 0);
+        let device = device_with_id(0x047f, 0xc010);
+        dac.configure(crate::config::DacConfig {
+            quirk_policy: crate::quirk::QuirkPolicy::SourceBacked,
+            ..crate::config::DacConfig::default()
+        });
+        {
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            let discovered = discover_hardware_volume_control_for_terminal(
+                &device,
+                &gamecom780_topology(0x0301),
+                USB_IT,
+                2,
+            )
+            .expect("discovery");
+            adopt_volume_control(&device, discovered);
+        }
+        assert_untouched(&dac, 9);
+        assert!(!has_hardware_volume());
+        drop(dac);
+
+        // Another Plantronics product's FU 9 is used.
+        let dac = registered(&[9], 0);
+        discover_and_adopt(
+            &dac,
+            &device_with_id(0x047f, 0xc011),
+            &gamecom780_topology(0x0301),
+            2,
+        );
+        assert!(has_hardware_volume());
+        drop(dac);
+
+        // A unit behind FU 9 on the same path is still found.
+        let behind = topology(
+            AudioControlProtocol::Uac1,
+            &[
+                (9, USB_IT, &[UAC1_MUTE_VOLUME]),
+                (UNIT, 9, &[UAC1_MUTE_VOLUME]),
+            ],
+            &[(2, UNIT, 0x0301)],
+        );
+        let dac = registered(&[9], 0);
+        discover_and_adopt(&dac, &device_with_id(0x047f, 0xc010), &behind, 2);
+        assert_untouched(&dac, 9);
+        assert!(has_hardware_volume());
+    }
+
     #[test]
     fn the_rules_apply_under_the_default_policy() {
         assert_eq!(
@@ -4290,6 +4385,139 @@ mod volume_unit_set_tests {
             -20.0,
             "the level of the louder branch"
         );
+    }
+
+    /// One unit, no master volume: a per-channel stereo route (PCM2702 after
+    /// VOL-1, BADD FU 2, many UAC2 DACs).
+    fn per_channel_unit() -> AudioControlTopology {
+        topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[0b0011, 0b1100, 0b1100])],
+            &[(10, UNIT, 0x0302)],
+        )
+    }
+
+    fn channels(dac: &Registered) -> (i16, i16) {
+        let fake = dac.dac.lock().unwrap();
+        (fake.volume[1], fake.volume[2])
+    }
+
+    /// What the next stream open does with the route it finds (the start-up
+    /// step is not pending for it), and whether a stream may open.
+    fn reopen(dac: &Registered) {
+        discover_and_adopt(dac, &fake_dac::device(), &per_channel_unit(), 2);
+        assert!(has_hardware_volume(), "the route is kept");
+        assert_eq!(ensure_volume_if_required(true), Ok(()));
+    }
+
+    /// VOL2-1 (second grounding pass): on one unit a raise whose second
+    /// channel STALLs is rolled back, as before 093c3e2 and as on several units
+    /// (ruling 12), and the level published is the true one.
+    #[test]
+    fn a_one_unit_raise_that_fails_on_the_second_channel_is_rolled_back() {
+        let dac = registered(&[], 0);
+        open(&dac, &per_channel_unit());
+        assert_eq!(channels(&dac), (-40 * DB, -40 * DB));
+        dac.dac.lock().unwrap().fail_volume_channel = Some(2);
+        assert!(write_volume_db(-20.0).is_err());
+        assert_eq!(
+            channels(&dac),
+            (-40 * DB, -40 * DB),
+            "the left channel is put back"
+        );
+        assert_eq!(cached_volume_state().unwrap().db, -40.0);
+        dac.dac.lock().unwrap().fail_volume_channel = None;
+        let stepped = step_volume(1, 16).unwrap();
+        let (left, right) = channels(&dac);
+        assert!(left > -40 * DB && left == right, "{left} {right}");
+        assert_eq!(stepped.db, f64::from(left) / 256.0);
+        reopen(&dac);
+        assert_eq!(cached_volume_state().unwrap().db, stepped.db);
+    }
+
+    /// VOL2-1: on one unit a cut whose second channel STALLs keeps the channel
+    /// it lowered (ruling 12). The published level is the louder channel's,
+    /// and the split wedges neither the volume keys nor the next stream open.
+    #[test]
+    fn a_one_unit_cut_that_fails_on_the_second_channel_keeps_the_first_lowered() {
+        let dac = registered(&[], 0);
+        open(&dac, &per_channel_unit());
+        write_volume_db(-20.0).unwrap();
+        dac.dac.lock().unwrap().fail_volume_channel = Some(2);
+        assert!(write_volume_db(-50.0).is_err());
+        assert_eq!(channels(&dac), (-50 * DB, -20 * DB), "left stays down");
+        assert_eq!(
+            cached_volume_state().unwrap().db,
+            -20.0,
+            "the level of the louder channel"
+        );
+        dac.dac.lock().unwrap().fail_volume_channel = None;
+
+        // The next stream open keeps the route and reports the louder channel.
+        reopen(&dac);
+        assert_eq!(channels(&dac), (-50 * DB, -20 * DB), "nothing is raised");
+        assert_eq!(cached_volume_state().unwrap().db, -20.0);
+        assert_eq!(read_volume_state().unwrap().db, -20.0);
+
+        // A step down brings the louder channel down and raises neither.
+        let down = step_volume(-1, 16).unwrap();
+        let (left, right) = channels(&dac);
+        assert_eq!(left, -50 * DB, "the quieter channel is not raised");
+        assert!(right < -20 * DB, "{right}");
+        assert_eq!(down.db, f64::from(right) / 256.0, "the louder channel");
+
+        // A step up is a raise that was asked for: both channels go to one
+        // level above the louder one.
+        let up = step_volume(1, 16).unwrap();
+        let (left, right) = channels(&dac);
+        assert_eq!(left, right);
+        assert_eq!(up.db, f64::from(left) / 256.0);
+        assert!(up.db > down.db);
+
+        // An absolute level puts both channels on it.
+        write_volume_db(-30.0).unwrap();
+        assert_eq!(channels(&dac), (-30 * DB, -30 * DB));
+    }
+
+    /// VOL2-1: a one-unit raise whose SETs pass but whose read-back fails is
+    /// put back, and the level published is the louder of before and after
+    /// (the restore is not confirmed either), never the old, quieter level.
+    #[test]
+    fn a_one_unit_raise_whose_read_back_fails_publishes_the_louder_level() {
+        let dac = registered(&[], 0);
+        open(&dac, &per_channel_unit());
+        {
+            let mut fake = dac.dac.lock().unwrap();
+            fake.wrote = false;
+            fake.reads_fail_after_a_write = true;
+        }
+        assert!(write_volume_db(-20.0).is_err());
+        assert_eq!(
+            channels(&dac),
+            (-40 * DB, -40 * DB),
+            "the raise is put back"
+        );
+        assert_eq!(cached_volume_state().unwrap().db, -20.0);
+    }
+
+    /// VOL2-1: a step down from a split one-unit state at the bottom keeps the
+    /// quieter channel where it is.
+    #[test]
+    fn a_one_unit_step_down_from_split_channels_never_raises_one() {
+        let dac = registered(&[], 0);
+        open(&dac, &per_channel_unit());
+        {
+            // A knob, or a cut that stopped part-way.
+            let mut fake = dac.dac.lock().unwrap();
+            fake.volume[1] = -70 * DB;
+            fake.volume[2] = -20 * DB;
+        }
+        assert_eq!(read_volume_state().unwrap().db, -20.0);
+        let down = step_volume(-1, 2).unwrap();
+        let (left, right) = channels(&dac);
+        assert_eq!(left, -70 * DB);
+        assert!(right < -20 * DB && right > -70 * DB, "{right}");
+        assert_eq!(down.db, f64::from(right) / 256.0);
     }
 
     /// Round 3, fix 1: a unit that took a cut "OK" but cannot be read back is
