@@ -103,7 +103,7 @@ pub use config::{
     AsyncFallbackPolicy, ClockReadbackPolicy, CloseVolume, DacConfig, FeedbackSmoothing, HandBack,
     QuirkOverride, StartupVolume, UsbQueueProfile,
 };
-pub use dac::{Dac, StreamReconfiguration, UsbRetirement};
+pub use dac::{CaptureFunctionPreflight, Dac, StreamReconfiguration, UsbRetirement};
 pub use error::{Error, HostUsbFailureKind, Result};
 pub use events::{CompatibilityFallbackTier, DacEvent, DacListener, StreamState};
 pub use fake::{PlaybackDevice, PlaybackStream};

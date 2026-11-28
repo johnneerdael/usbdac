@@ -919,7 +919,7 @@ pub(crate) fn vendor_pcm_claims_preflight(
 pub(crate) fn capture_preflight_device(
     fd: RawFd,
     info: &crate::DeviceInfo,
-) -> Result<(u8, Vec<u8>, Vec<u8>), Error> {
+) -> Result<crate::CaptureFunctionPreflight, Error> {
     if !cfg!(any(target_os = "linux", target_os = "android")) {
         return Err(Error::PlatformUnsupported);
     }
@@ -932,7 +932,7 @@ pub(crate) fn capture_preflight_device(
         Vec::new(),
     )
     .map_err(Error::Claim)?;
-    capture_stream::capture_claim_preflight(&device).map_err(|reason| Error::Unsupported {
+    capture_stream::capture_function_preflight(&device).map_err(|reason| Error::Unsupported {
         reason,
         offered: vec![],
     })

@@ -935,7 +935,13 @@ its own reason. A PCM stream on a device with `SkipClockValidation`
 this check existed. ALSA's generic UAC2
 exception is ported with it (`clock.c:197-207`): a FALSE reading is
 treated as valid when the rate table has exactly one rate, the terminal's
-bCSourceID is the source itself and the clock type is not external. A
+bCSourceID is the source itself and the clock type is not external.
+UAC2 capture and duplex input apply the same rule
+(`clock::capture_clock_validity`, CLK2-1): the capture clock-route
+transaction and the capture activation, before and after the alternate
+switch, read RANGE only after a FALSE reading, as Linux runs the same
+`uac_clock_source_is_valid` for a capture format (`clock.c:320-326`,
+`692-694`). UAC3 stays strict, as in Linux (`clock.c:194`). A
 read-only Sampling Frequency Control is never written
 (`clock.c:607-610`); its current rate must equal the request. A failed
 advertised validity read stays a logged, non-fatal error after the
@@ -949,7 +955,9 @@ the implicit source and specific vendor controls. Add an explicit duplex
 registration entry point that proves capture claim IDs against the existing
 capture preflight for the same configuration. It must retain all base
 playback claims and authorize only capture IN interfaces and their owning
-AudioControl functions. Keep the existing playback registration policy for
+AudioControl functions. (A standalone capture registration also admits the
+other streaming and MIDI interfaces of a UAC2 input's audio function, so it
+can own a clock that function shares; CAP2-1.) Keep the existing playback registration policy for
 callers who request only playback.
 
 The Android pair entry point should perform one permission check, one config

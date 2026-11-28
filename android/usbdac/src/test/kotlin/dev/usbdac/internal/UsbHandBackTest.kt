@@ -60,6 +60,34 @@ class UsbHandBackTest {
         )
     }
 
+    // CAP2-1: a standalone capture also claims the rest of its audio function, so it may change a
+    // clock the function shares with playback; the AudioControl claim already took them from Android.
+    @Test
+    fun aCaptureSessionClaimsTheRestOfItsAudioFunction() {
+        val plan = planCaptureClaims(headset, listOf(0), listOf(2))!!
+        // The native preflight names the function's playback and MIDI interfaces.
+        assertEquals(listOf(1, 3), planCaptureFunctionClaims(headset, listOf(1, 3), plan.allIds, alsa))
+        // Never a non-audio interface, one already claimed, or one Android does not list.
+        assertEquals(listOf(1), planCaptureFunctionClaims(headset, listOf(4, 2, 1, 1, 9), plan.allIds, alsa))
+        // Never one held by another connection or driver; one with no driver or an unreadable one is taken.
+        val drivers = mapOf(
+            1 to InterfaceDriver.Bound("usbfs"),
+            3 to InterfaceDriver.Bound("snd-usb-midi"),
+        )
+        assertEquals(emptyList<Int>(), planCaptureFunctionClaims(headset, listOf(1, 3), plan.allIds) { drivers.getValue(it) })
+        assertEquals(listOf(1, 3), planCaptureFunctionClaims(headset, listOf(1, 3), plan.allIds) { InterfaceDriver.Unbound })
+        assertEquals(listOf(1, 3), planCaptureFunctionClaims(headset, listOf(1, 3), plan.allIds) { error("GETDRIVER refused") })
+        // An older native library sends no list: the claim set is the one before CAP2-1.
+        assertEquals(emptyList<Int>(), planCaptureFunctionClaims(headset, emptyList(), plan.allIds, alsa))
+    }
+
+    @Test
+    fun aCaptureSessionOwningItsFunctionGivesItBackBeforeAudioControl() {
+        // claimFunctionInterfaces appends 1 and 3 after the base capture claims 0 and 2.
+        val steps = planHandBack(claimed = listOf(control(0), idle(2), idle(1), midi(3)), active = headset, driverOf = alsa)
+        assertEquals(listOf(release(3), reset(1), release(1), reset(2), release(2), release(0)), steps)
+    }
+
     @Test
     fun aDuplexSessionOwnsEveryStreamAndGivesBackOnlyMidi() {
         val steps = planHandBack(claimed = listOf(control(0), idle(1), idle(2)), active = headset, driverOf = alsa)

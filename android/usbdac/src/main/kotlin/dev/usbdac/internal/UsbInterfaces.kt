@@ -104,6 +104,36 @@ internal fun planCaptureClaims(interfaces: List<InterfaceInfo>, controls: List<I
 }
 
 /**
+ * The native preflight's `function_interfaces` a standalone capture session also claims (CAP2-1):
+ * the other AudioStreaming and MIDI interfaces of the UAC2 audio function that owns its input.
+ * The native session changes a clock shared with the output side only when it owns the whole
+ * function, as Linux programs a capture-only clock no other open endpoint holds
+ * (`references/linux/sound/usb/endpoint.c:1335-1355`, `:1438-1460`). Claiming AudioControl
+ * already tore down the kernel card, these interfaces included
+ * (`references/linux/sound/usb/card.c:1112-1119`), so they take nothing more from Android; a
+ * playback session claims its streaming interfaces the same way. Only card secondaries in
+ * [interfaces] are taken, never one already in [alreadyClaimed], and never one [driverOf] reports
+ * held by another driver or by another usbfs connection (`usbfs`), which may be another app's.
+ * One bound to snd-usb-audio (the torn-down card), with no driver, or whose driver cannot be read
+ * is claimed, as playback claims its interfaces without asking. Each is optional: one left
+ * unclaimed only keeps the clock at its current rate, and a capture at another rate is refused
+ * with that reason. The LIFE-2 hand-back resets and releases them with the session's other
+ * interfaces, before AudioControl ([planHandBack]).
+ */
+internal fun planCaptureFunctionClaims(
+    interfaces: List<InterfaceInfo>,
+    functionIds: List<Int>,
+    alreadyClaimed: List<Int>,
+    driverOf: (Int) -> InterfaceDriver,
+): List<Int> = functionIds.distinct().filter { id ->
+    id !in alreadyClaimed && interfaces.any { it.id == id && it.isCardSecondary() } &&
+        when (val driver = runCatching { driverOf(id) }.getOrElse { InterfaceDriver.Unknown(it.toString()) }) {
+            is InterfaceDriver.Bound -> driver.name == SND_USB_AUDIO
+            InterfaceDriver.Unbound, is InterfaceDriver.Unknown -> true
+        }
+}
+
+/**
  * The interfaces to claim for the active configuration, or `null` when it has no AudioControl
  * interface or no playback AudioStreaming interface.
  *
@@ -204,6 +234,20 @@ internal class ClaimedInterfaces private constructor(
             } else false
         }
     }
+
+    /**
+     * Claim [ids] ([planCaptureFunctionClaims]) independently, alternate setting 0 first; returns
+     * the ones that could not be claimed. Each claimed one is handed back like any other claim.
+     */
+    fun claimFunctionInterfaces(interfaces: List<UsbInterface>, ids: List<Int>): List<Int> =
+        claimOptionalSources(ids, this.ids) { id ->
+            val candidates = interfaces.filter { it.id == id }
+            val target = candidates.firstOrNull { it.alternateSetting == 0 } ?: candidates.firstOrNull()
+            if (target != null && runCatching { connection.claimInterface(target, true) }.getOrDefault(false)) {
+                claimed += target
+                true
+            } else false
+        }
 
     /** Give every claim back once; failures cannot be reported here, so they are logged. */
     fun release() {

@@ -724,7 +724,8 @@ Standalone and paired PCM capture, and standard routing controls, are separate f
 
 ```rust
 Dac::capture_preflight(fd, &DeviceInfo) -> Result<(u8, Vec<u8>, Vec<u8>)>   // (configuration, control interfaces, input interfaces)
-Dac::open_capture_device(fd, DeviceInfo, DacConfig) -> Result<Dac>          // input only, no playback claim, no volume step
+Dac::capture_function_preflight(fd, &DeviceInfo) -> Result<CaptureFunctionPreflight> // the same plus the other AS and MIDI interfaces of each UAC2 input's audio function
+Dac::open_capture_device(fd, DeviceInfo, DacConfig) -> Result<Dac>          // input only, no playback claim, no volume step; claim the function interfaces too to let it change a clock the function shares
 dac.open_capture(&CaptureRequest, capacity_frames) -> Result<DacCaptureStream>
 
 Dac::open_duplex_device(fd, DeviceInfo, DacConfig) -> Result<Dac>           // playback claims plus every input and control interface of capture_preflight

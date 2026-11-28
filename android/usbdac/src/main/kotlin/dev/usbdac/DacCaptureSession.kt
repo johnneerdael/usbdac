@@ -19,7 +19,8 @@ import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * An explicitly opened USB capture connection with only IN and owning AudioControl claims.
+ * An explicitly opened USB capture connection that claims its IN and owning AudioControl
+ * interfaces and the rest of a UAC 2.0 input's audio function where it can, never a playback stream.
  * USB permission remains Android's decision. No output-volume setup or playback stream is opened.
  * Keep this session open until recording ends; close off the main thread.
  */
