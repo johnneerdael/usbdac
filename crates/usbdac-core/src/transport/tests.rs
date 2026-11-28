@@ -6118,6 +6118,73 @@ mod volume_bypass_tests {
         let dac = registered(&[], 0);
         discover_and_adopt(&dac, &fake_dac::device(), &covered, 2);
         assert!(has_hardware_volume());
+        // A line connector (0x0603) with no unit is not a listener terminal.
+        let line = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(10, UNIT, 0x0302), (11, USB_IT, 0x0603)],
+        );
+        drop(dac);
+        let dac = registered(&[], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &line, 2);
+        assert!(has_hardware_volume());
+    }
+
+    /// Final review ruling (hearing safety): an Output Terminal of type
+    /// 0x0300-0x03FF produces "audible signals that are intended to be heard
+    /// by the user" (uac2_termt20.txt:319-323 §2.3; uac1_termt10.txt:253-259).
+    /// One that the USB input reaches with no unit plays at a level nothing
+    /// lowered, so the route beside it is not controlled.
+    #[test]
+    fn a_separate_listener_output_with_no_unit_is_not_controlled() {
+        for listener in [
+            0x0300, 0x0301, 0x0302, 0x0303, 0x0304, 0x0305, 0x0306, 0x0307,
+        ] {
+            // IT -> FU 5 -> line out; IT -> headphones (or speaker) with no unit.
+            let separate = topology(
+                AudioControlProtocol::Uac2,
+                &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+                &[(10, UNIT, 0x0603), (11, USB_IT, listener)],
+            );
+            let dac = registered(&[], 0);
+            dac.configure(crate::config::DacConfig::default());
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            let discovered = discover_hardware_volume_control_for_terminal(
+                &fake_dac::device(),
+                &separate,
+                USB_IT,
+                2,
+            );
+            let error = discovered.clone().expect_err("a bare listener output");
+            assert!(
+                error.message.contains("no volume unit"),
+                "{listener:#06x}: {}",
+                error.message
+            );
+            assert!(error.unit_set.is_none(), "{listener:#06x}: structural");
+            settle_discovered_volume_route(&fake_dac::device(), discovered);
+            drop(_hold);
+            assert!(!has_hardware_volume(), "{listener:#06x}");
+            assert_eq!(
+                ensure_volume_if_required(true),
+                Err(crate::Error::VolumeUnavailable),
+                "{listener:#06x}"
+            );
+            assert!(
+                dac.dac.lock().unwrap().volume_writes.is_empty(),
+                "{listener:#06x}: no cut is reported or written"
+            );
+        }
+        // A route whose only Output Terminal is the controlled one is unchanged.
+        let only = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(10, UNIT, 0x0302)],
+        );
+        let dac = registered(&[], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &only, 2);
+        assert!(has_hardware_volume());
+        assert_eq!(dac.dac.lock().unwrap().volume[0], -40 * 256);
     }
 }
 

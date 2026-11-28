@@ -369,6 +369,15 @@ impl<'a> PathGraph<'a> {
             .any(|terminal| terminal.b_terminal_id == entity && terminal.w_terminal_type != 0x0101)
     }
 
+    /// Whether `entity` is an Output Terminal meant to be heard by the user:
+    /// wTerminalType 0x0300-0x03FF (Output Terminal Types, uac2_termt20.txt
+    /// §2.3 :319-358; uac1_termt10.txt §2.3 :253-290).
+    fn is_listener_output(&self, entity: u8) -> bool {
+        self.topology.output_terminals.iter().any(|terminal| {
+            terminal.b_terminal_id == entity && terminal.w_terminal_type & 0xff00 == 0x0300
+        })
+    }
+
     /// Whether some path from `start` reaches a non-USB Output Terminal
     /// without passing through one of `blocked`.
     fn reaches_output_avoiding(&self, start: u8, blocked: &[u8]) -> bool {
@@ -538,8 +547,31 @@ pub(super) fn walk_volume_paths<'a, E>(
     // unit (through a Mixer, a Selector input or a multi-input Processing or
     // Extension Unit fed straight from the IT) and merges into an output a
     // chosen unit also feeds would play there unlowered while the route
-    // reports the cut. Such a route is not controlled. An output that only
-    // bare paths reach (a digital output with no unit) stays as before.
+    // reports the cut. Such a route is not controlled.
+    //
+    // Final review ruling (hearing safety): an output that only bare paths
+    // reach is still accepted when it is not a listener terminal (a line
+    // connector, S/PDIF or other external or digital terminal, 0x06xx): its
+    // fixed level feeds other equipment. A bare path to an Output Terminal of
+    // type 0x0300-0x03FF (speaker, headphones, head-mounted display audio,
+    // desktop, room, communication or LFE speaker: "audible signals that are
+    // intended to be heard by the user", references/usb-if/text/
+    // uac2_termt20.txt:319-323 §2.3, uac1_termt10.txt:253-259) would play into
+    // the listener's ears at a level nothing lowered, so the route is not
+    // controlled either.
+    if walk.conflict.is_none() && !chosen.is_empty() {
+        let bare = graph.outputs_reached_avoiding(terminal_link, &chosen);
+        walk.conflict = bare
+            .iter()
+            .copied()
+            .filter(|&output| graph.is_listener_output(output))
+            .min()
+            .map(|output| {
+                format!(
+                    "listener output terminal {output} is reached from the USB input by a path with no volume unit; the cut would not cover it"
+                )
+            });
+    }
     if walk.conflict.is_none() && !chosen.is_empty() {
         let bare = graph.outputs_reached_avoiding(terminal_link, &chosen);
         walk.conflict = chosen.iter().find_map(|&unit| {
@@ -576,7 +608,8 @@ pub(super) fn volume_unit_candidates<'a>(
 
 /// [`volume_unit_candidates`] with the walk's `conflict`: whether the
 /// descriptors alone already refuse the route (a unit-free path merging into
-/// a controlled output, or no set with exactly one unit per path), whatever
+/// a controlled output or reaching a listener output, or no set with exactly
+/// one unit per path), whatever
 /// the units' RANGE reads later find.
 pub(super) fn volume_unit_walk<'a>(
     device: &UsbDevice,

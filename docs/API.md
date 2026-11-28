@@ -946,7 +946,8 @@ through another terminal. If that lookup fails on a transfer (a RANGE read
 STALLs), the route found before stays only when the stream's terminal resolves,
 from the descriptors, to the same units and channel count. A refusal the
 descriptors cause (an ambiguous topology, a path with no unit merging into a
-controlled output, no set with one unit per path) never keeps it. Otherwise the
+controlled output or reaching a speaker or headphone output, no set with one
+unit per path) never keeps it. Otherwise the
 route is dropped, so with `require_hardware_volume` the stream is refused rather
 than played through a unit that was never lowered.
 
@@ -960,8 +961,13 @@ Effect Units; where paths merge, the unit behind the merge is the unit of both
 paths, and a topology with no set of exactly one unit per path has no route. A
 route is also refused when a path from the input with no volume unit (a
 selector or mixer input fed straight from the input) merges into an output that
-a chosen unit feeds; an output reached only by such paths (a digital output with
-no unit) does not refuse it. A
+a chosen unit feeds. An output reached only by such paths does not refuse it
+when it is a line connector, S/PDIF or other external or digital terminal
+(wTerminalType 0x06xx and other non-listener types): its fixed level feeds other
+equipment. It does refuse the route when it is a listener terminal, an Output
+Terminal of type 0x0300-0x03FF (speaker, headphones, head-mounted display audio,
+desktop, room, communication or LFE speaker; UAC2 Terminal Types §2.3), which
+would play at a level nothing lowered. A
 unit whose range cannot be read or used is passed over for the next unit on its
 path; a path left with none makes discovery fail, so the route is not
 controlled. A

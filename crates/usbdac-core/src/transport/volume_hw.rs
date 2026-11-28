@@ -367,8 +367,8 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
     // Task 4 review, fix rounds 2 and 3: a failure names the unit set (so
     // settle_discovered_volume_route may keep an earlier route on the same
     // units) only when the descriptors alone accept the route. When they
-    // already refuse it (a unit-free path into a controlled output, or no
-    // one-unit-per-path set), no refusal keeps a route, also when a unit's
+    // already refuse it (a unit-free path into a controlled output or to a
+    // listener output, or no one-unit-per-path set), no refusal keeps a route, also when a unit's
     // transfer failure is what the probing walk reports first.
     let retained_set = candidates.conflict.is_none().then(|| unit_set.clone());
     let mut units = Vec::new();
@@ -419,8 +419,9 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
         });
     }
     // Task 4 review, fix round 2: a refusal the descriptors cause (a
-    // unit-free path merging into a controlled output, or no set with
-    // exactly one unit per path) is not a transient failure. It names no unit
+    // unit-free path merging into a controlled output or reaching a listener
+    // output, or no set with exactly one unit per path) is not a transient
+    // failure. It names no unit
     // set, so settle_discovered_volume_route never keeps an earlier stream's
     // route on the same units for it: that route would report a cut on an
     // output this stream can reach unlowered.
