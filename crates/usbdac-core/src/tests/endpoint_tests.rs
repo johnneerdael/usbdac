@@ -122,3 +122,50 @@ fn feedback_usage_fallback_requires_an_asynchronous_sink() {
         );
     }
 }
+
+/// ISO-5: ALSA's generic rule compares a playback endpoint's bSynchAddress
+/// with the IN direction bit forced (`references/linux/sound/usb/pcm.c:391`,
+/// `bSynchAddress | USB_DIR_IN`), so 0x01 names feedback endpoint 0x81.
+#[test]
+fn synch_address_without_the_in_bit_names_the_in_endpoint_with_that_number() {
+    let selected =
+        select_explicit_feedback_endpoint(2, 0x01, SyncType::Asynchronous, [feedback(2, 0x81)])
+            .unwrap()
+            .unwrap();
+    assert_eq!(selected.address, 0x81);
+    // The number must still match: 0x02 does not name 0x81.
+    assert!(select_explicit_feedback_endpoint(
+        2,
+        0x02,
+        SyncType::Asynchronous,
+        [feedback(2, 0x81)]
+    )
+    .unwrap()
+    .is_none());
+}
+
+/// ISO-5: ALSA takes the endpoint bSynchAddress names whatever its usage bits
+/// (`pcm.c:378-399`; only usage 10 makes it implicit). A feedback endpoint
+/// declared with usage 00 is accepted when bSynchAddress names it.
+#[test]
+fn a_usage_zero_feedback_endpoint_is_accepted_only_when_bsynchaddress_names_it() {
+    let mut usage_zero = feedback(2, 0x81);
+    usage_zero.usage_type = UsageType::Data;
+    for synch_address in [0x81, 0x01] {
+        let selected = select_explicit_feedback_endpoint(
+            2,
+            synch_address,
+            SyncType::Asynchronous,
+            [usage_zero],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.address, 0x81);
+    }
+    // Without bSynchAddress an arbitrary usage-00 IN endpoint is not feedback.
+    assert!(
+        select_explicit_feedback_endpoint(2, 0, SyncType::Asynchronous, [usage_zero])
+            .unwrap()
+            .is_none()
+    );
+}

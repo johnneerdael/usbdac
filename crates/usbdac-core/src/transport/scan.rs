@@ -2375,6 +2375,9 @@ fn checked_standard_feedback(
         }
         return Ok(find_feedback_endpoint(descriptor, address, sync, speed));
     }
+    // ALSA forces the IN bit on a playback bSynchAddress at every speed
+    // (references/linux/sound/usb/pcm.c:389-391).
+    let address = crate::endpoint::playback_synch_address(address);
     if !valid_standard_endpoint_address(data_address)
         || data_address & 0x80 != 0
         || (address != 0 && (!valid_standard_endpoint_address(address) || address & 0x80 == 0))
@@ -2575,7 +2578,9 @@ pub(super) fn find_feedback_endpoint(
         },
         max_packet_bytes: effective_iso_packet_bytes(endpoint.max_packet_size, speed),
     };
-    let resolution = if feedback_address != 0 && endpoint.address == feedback_address {
+    let resolution = if feedback_address != 0
+        && endpoint.address == crate::endpoint::playback_synch_address(feedback_address)
+    {
         "bSynchAddress"
     } else {
         "UAC2 feedback usage"

@@ -10,6 +10,22 @@ pub(crate) struct FeedbackEndpointCandidate {
     pub max_packet_size: u16,
 }
 
+/// The IN endpoint a playback data endpoint's bSynchAddress names.
+///
+/// UAC1 §3.7.2.2 (`references/usb-if/text/uac1_audio10.txt:1461-1463`) says
+/// bSynchAddress "contains the address of the synch endpoint"; some devices
+/// omit the direction bit. ALSA's generic rule compares it with the IN bit
+/// forced (`references/linux/sound/usb/pcm.c:389-391`,
+/// snd_usb_audioformat_set_sync_ep: `bSynchAddress | USB_DIR_IN`). Zero stays
+/// zero: no synch endpoint is named.
+pub(crate) fn playback_synch_address(synch_address: u8) -> u8 {
+    if synch_address == 0 {
+        0
+    } else {
+        synch_address | 0x80
+    }
+}
+
 /// Select explicit feedback within one interface, only from the data endpoint's
 /// selected alternate setting. Repeated addresses in inactive alts are not ambiguity.
 pub(crate) fn select_explicit_feedback_endpoint(
@@ -32,7 +48,11 @@ pub(crate) fn select_explicit_feedback_endpoint(
         })
         .collect();
 
-    // UAC1 and some UAC2 devices link the feedback endpoint explicitly.
+    // UAC1 and some UAC2 devices link the feedback endpoint explicitly. ALSA
+    // takes the named endpoint whatever its usage bits (pcm.c:378-405; only
+    // usage 10 makes it implicit), so a usage-00 endpoint is accepted here,
+    // but only because bSynchAddress names it.
+    let synch_address = playback_synch_address(synch_address);
     if synch_address != 0 {
         return Ok(endpoints
             .iter()
