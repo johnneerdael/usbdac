@@ -919,7 +919,12 @@ pub(super) fn run_usb_output_loop(
             } else {
                 bus_config.bus_queue_ms
             };
-            match FeedbackTransfers::new(endpoint, feedback_window_ms, compatibility) {
+            match FeedbackTransfers::new(
+                endpoint,
+                candidate.usb_speed,
+                feedback_window_ms,
+                compatibility,
+            ) {
                 Ok(transfers) => feedback_transfers = Some(transfers),
                 Err(error) => {
                     feedback_start_error =

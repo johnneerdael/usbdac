@@ -803,6 +803,30 @@ pub(super) struct FeedbackTransfers {
     compatibility: FeedbackCompatibility,
 }
 
+/// Bytes requested per explicit feedback packet.
+///
+/// Isochronous: `references/linux/sound/usb/endpoint.c:400` (prepare_inbound_urb)
+/// requests `min(4u, ep->syncmaxsize)`; usb_submit_urb refuses an iso packet
+/// longer than wMaxPacketSize, so a UAC1 synch endpoint declaring the 3-byte
+/// packet of UAC1 §3.7.2.2 (`uac1_audio10.txt:1440`) must get 3. The Enhanced
+/// SuperSpeed Q32.32 report (USB 3.2 §4.4.8.4.1) keeps its 8 bytes; the scan
+/// admits that shape only after `standard_ss_feedback_shape`.
+///
+/// Interrupt feedback has no ALSA equivalent; a request may span several
+/// packets there, so it keeps the established `max(4)` length.
+fn feedback_request_bytes(endpoint: FeedbackEndpoint, speed: Speed) -> usize {
+    match endpoint.transfer_type {
+        TransferType::Isochronous
+            if matches!(speed, Speed::Super | Speed::SuperPlus)
+                && endpoint.max_packet_bytes >= 8 =>
+        {
+            8
+        }
+        TransferType::Isochronous => endpoint.max_packet_bytes.min(4),
+        _ => endpoint.max_packet_bytes.max(4),
+    }
+}
+
 fn feedback_poll_geometry(endpoint: FeedbackEndpoint, bus_queue_ms: u32) -> (usize, usize) {
     if endpoint.transfer_type != TransferType::Isochronous {
         return (1, 1);
@@ -817,12 +841,14 @@ fn feedback_poll_geometry(endpoint: FeedbackEndpoint, bus_queue_ms: u32) -> (usi
 impl FeedbackTransfers {
     pub(super) fn new(
         endpoint: FeedbackEndpoint,
+        speed: Speed,
         bus_queue_ms: u32,
         compatibility: FeedbackCompatibility,
     ) -> Result<Self, String> {
         let (count, packets_per_slot) = feedback_poll_geometry(endpoint, bus_queue_ms);
+        let packet_bytes = feedback_request_bytes(endpoint, speed);
         let slots = (0..count)
-            .map(|_| FeedbackTransferSlot::new(endpoint, packets_per_slot))
+            .map(|_| FeedbackTransferSlot::new(endpoint, packets_per_slot, packet_bytes))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             slots,
@@ -914,8 +940,11 @@ pub(super) struct FeedbackTransferSlot {
 }
 
 impl FeedbackTransferSlot {
-    fn new(endpoint: FeedbackEndpoint, packet_count: usize) -> Result<Self, String> {
-        let packet_bytes = endpoint.max_packet_bytes.max(4);
+    fn new(
+        endpoint: FeedbackEndpoint,
+        packet_count: usize,
+        packet_bytes: usize,
+    ) -> Result<Self, String> {
         let buffer_len = packet_bytes
             .checked_mul(packet_count)
             .ok_or("feedback size overflow")?;
@@ -2439,6 +2468,90 @@ mod explicit_feedback_tests {
         }
     }
 
+    /// ISO-1: a full-speed UAC1 asynchronous sink whose standard synch endpoint
+    /// declares wMaxPacketSize = 3 (UAC1 §3.7.2.2: "a 3-byte data packet").
+    /// usb_submit_urb refuses an iso packet longer than the endpoint maximum.
+    fn full_speed_uac1_three_byte_feedback_pipe() -> FeedbackEndpoint {
+        FeedbackEndpoint {
+            refresh: 1,
+            address: 0x81,
+            transfer_type: TransferType::Isochronous,
+            interval: 1,
+            service_interval_us: 1_000,
+            max_packet_bytes: 3,
+        }
+    }
+
+    #[test]
+    fn three_byte_full_speed_feedback_requests_three_byte_packets_and_decodes_10_14() {
+        let endpoint = full_speed_uac1_three_byte_feedback_pipe();
+        let transfers =
+            FeedbackTransfers::new(endpoint, Speed::Full, 16, FeedbackCompatibility::default())
+                .unwrap();
+        assert!(!transfers.slots.is_empty());
+        for slot in &transfers.slots {
+            assert_eq!(slot.packet_bytes, 3, "never above wMaxPacketSize");
+        }
+        // 48 kHz at full speed: 48 frames per 1 ms frame in 10.14 (48 << 14).
+        let report = [0x00, 0x00, 0x0c];
+        let scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+        let mut counters = FeedbackCounters::default();
+        assert_eq!(
+            select_feedback_report(
+                &report,
+                [(0, 3, 3)],
+                &scheduler,
+                1_000,
+                Speed::Full,
+                49,
+                false,
+                &mut counters
+            ),
+            Some((48.0, 48_000.0))
+        );
+    }
+
+    #[test]
+    fn feedback_request_never_exceeds_the_endpoint_and_keeps_four_and_eight_byte_reports() {
+        for (speed, max_packet_bytes, expected) in [
+            (Speed::Full, 4, 4),
+            (Speed::High, 4, 4),
+            (Speed::High, 3, 3),
+            // endpoint.c:400 min(4u, ep->syncmaxsize): a larger HS endpoint
+            // still gets one 16.16 report per packet.
+            (Speed::High, 8, 4),
+            (Speed::Full, 64, 4),
+            // Enhanced SuperSpeed Q32.32 (USB 3.2 §4.4.8.4.1) keeps 8 bytes.
+            (Speed::Super, 8, 8),
+            (Speed::SuperPlus, 8, 8),
+            (Speed::Super, 4, 4),
+        ] {
+            let endpoint = FeedbackEndpoint {
+                max_packet_bytes,
+                ..feedback_pipe()
+            };
+            let transfers =
+                FeedbackTransfers::new(endpoint, speed, 16, FeedbackCompatibility::default())
+                    .unwrap();
+            for slot in &transfers.slots {
+                assert_eq!(
+                    slot.packet_bytes, expected,
+                    "{speed:?} wMaxPacketSize={max_packet_bytes}"
+                );
+            }
+        }
+        // Interrupt feedback (no ALSA equivalent) keeps its existing request.
+        let interrupt = FeedbackEndpoint {
+            transfer_type: TransferType::Interrupt,
+            max_packet_bytes: 3,
+            ..feedback_pipe()
+        };
+        let transfers =
+            FeedbackTransfers::new(interrupt, Speed::Full, 16, FeedbackCompatibility::default())
+                .unwrap();
+        assert_eq!(transfers.slots[0].packet_bytes, 4);
+    }
+
     #[test]
     fn physical_pcm_and_three_native_dsd_vectors_use_proven_universal_timebase() {
         // AP80 Pro-X physical captures: PCM44.1, native DSD64/128/256.
@@ -2951,8 +3064,13 @@ mod explicit_feedback_tests {
 
     #[test]
     fn second_poll_submit_failure_retries_without_losing_the_active_poll() {
-        let mut transfers =
-            FeedbackTransfers::new(feedback_pipe(), 4, FeedbackCompatibility::default()).unwrap();
+        let mut transfers = FeedbackTransfers::new(
+            feedback_pipe(),
+            Speed::High,
+            4,
+            FeedbackCompatibility::default(),
+        )
+        .unwrap();
         assert_eq!(transfers.slots.len(), 2);
         let mut counters = FeedbackCounters::default();
         transfers.slots[0].last_submit_status = Some(0);
@@ -3101,7 +3219,8 @@ mod explicit_feedback_tests {
             tenor_nominal_q16: None,
             startup_packets_remaining: 4,
         };
-        let mut transfers = FeedbackTransfers::new(endpoint, 4, compatibility).unwrap();
+        let mut transfers =
+            FeedbackTransfers::new(endpoint, Speed::High, 4, compatibility).unwrap();
         assert_eq!(transfers.slots.len(), 2);
         assert_eq!(transfers.slots[0].packet_count, 2);
         transfers.pending.extend([0, 1]);
@@ -3192,7 +3311,8 @@ mod explicit_feedback_tests {
             ..feedback_pipe()
         };
         let mut transfers =
-            FeedbackTransfers::new(endpoint, 4, FeedbackCompatibility::default()).unwrap();
+            FeedbackTransfers::new(endpoint, Speed::Super, 4, FeedbackCompatibility::default())
+                .unwrap();
         let mut counters = FeedbackCounters::default();
         let report = (6u64 << 32).to_le_bytes();
         let slot = &mut transfers.slots[1];
