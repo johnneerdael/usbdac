@@ -138,8 +138,7 @@ From the repository root:
 
 ```sh
 # Android validator APK
-cd android
-./gradlew :validator:assembleDebug
+(cd android && ./gradlew :validator:assembleDebug)
 
 # Apple Silicon macOS validator
 macos/validator/build.sh
