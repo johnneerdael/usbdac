@@ -8,3 +8,7 @@
 .vscode/
 local.properties
 /.env
+
+# USB-IF specifications are internal-use only: recreate locally with references/usb-if/fetch.sh
+/references/usb-if/.cache/
+/references/usb-if/text/
