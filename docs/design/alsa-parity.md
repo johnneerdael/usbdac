@@ -1942,9 +1942,18 @@ Such an alternate ranks behind every alternate that keeps all requested bits,
 reports its own `valid_bits`, and blocks the bit-perfect claim
 (`SessionState::pcm_truncated`, `FormatChanged`). DoP carriers, PCM8 and float
 keep exact resolution matching, and subslots outside 1 to 4 bytes stay
-refused. `OutputSelector` plans the alternate as a conversion to its own valid
-bits, so a 24-bit source on a 20-bit alternate is lossy and a 16-bit source is
-bit-exact. Full UAC3 playback (`transport/adc3.rs`) still requires 16, 24 or
+refused. The cached capability model's read-only pre-checks apply the same
+rule (`negotiate::model_excludes` and `rates_for_format`, through
+`alternate_carries_depth`), so `resolve_playback`, `negotiate_candidates` and
+`NearestSupported` reach such an alternate too (DESC2-1). The Rust planner and
+the Kotlin `OutputSelector` (`pcmRequestDepth`, `pcmAlternateSupports`) plan
+the alternate as a conversion to its own valid bits, so a 24-bit source on a
+20-bit alternate is lossy and a 16-bit source is bit-exact; the cached Kotlin
+verdict reports `DIRECT` only for an alternate of the request's own
+resolution. A DSD-to-PCM conversion onto such a wire targets its own valid
+bits in both the Rust engine (`engine_for`) and Android's `DsdPcmOutput`, and
+the candidate's `meaningful_depth_bits` is capped at the wire's valid bits, so
+a 3/20 candidate reports 20, not 24 (FMT2-2). Full UAC3 playback (`transport/adc3.rs`) still requires 16, 24 or
 32 bits.
 
 ### DoP marker phase across a cancelling flush

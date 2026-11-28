@@ -3,7 +3,10 @@
 //! (references/linux/sound/usb/format.c:421-480, `parse_uac2_sample_rate_range`).
 //! Some interfaces report every rate of their shared clock on each alternate
 //! although each alternate carries only some of them. The rules only remove
-//! rates; they never add a rate or stand in for clock readback. Like the
+//! rates; they never add a rate or stand in for clock readback. The one rule
+//! that adds a rate, Linux's fixed 48 kHz table for devices that do not answer
+//! the RANGE request (`range_request_failed`), replaces a missing table and
+//! never stands in for clock readback either. Like the
 //! other source-backed descriptor corrections (`uac1_sampling_attribute_correction`
 //! in `transport/clock.rs`) they apply only under `QuirkPolicy::SourceBacked`.
 
@@ -167,11 +170,113 @@ pub(super) fn filter_alternate_rates(
     kept
 }
 
+/// Devices that do not answer the UAC2 sampling-frequency RANGE request and
+/// run only at 48 kHz: Line 6 Helix, Helix Rack, Helix LT, HX Stomp, HX Stomp
+/// XL, Pod Go (both IDs) and the Helix models from firmware 2.82, and the
+/// RODECaster Pro (`line6_parse_audio_format_rates_quirk`,
+/// references/linux/sound/usb/format.c:485-508).
+const RANGE_UNSUPPORTED_48K: [(u16, u16); 11] = [
+    (0x0e41, 0x4241),
+    (0x0e41, 0x4242),
+    (0x0e41, 0x4244),
+    (0x0e41, 0x4246),
+    (0x0e41, 0x4253),
+    (0x0e41, 0x4247),
+    (0x0e41, 0x4248),
+    (0x0e41, 0x4249),
+    (0x0e41, 0x424a),
+    (0x0e41, 0x424b),
+    (0x19f7, 0x0011),
+];
+
+/// The rate table for a UAC2 clock whose sampling-frequency RANGE request
+/// failed at the transfer. On the exact IDs above Linux substitutes a fixed
+/// 48 kHz table (`set_fixed_rate(fp, 48000, ...)`), but only when the first
+/// RANGE read fails (format.c:646-661, `parse_audio_format_rates_v2v3`); a
+/// reply that arrives malformed keeps its error. Every other device keeps
+/// the error, so no rate is published.
+///
+/// SourceBacked only. Unlike the alternate rules above, this adds a rate the
+/// device never reported, it is unverified on hardware, and a one-rate table
+/// lets the clock count as always valid as on Linux (clock.c:197-207,
+/// `fmt->nr_rates == 1`). Under the default policy an exact 48 kHz request
+/// still negotiates as before.
+pub(super) fn range_request_failed(
+    usb_id: Option<(u16, u16)>,
+    source_backed: bool,
+    error: String,
+) -> Result<Vec<SamplingFrequencySubrange>, String> {
+    if !source_backed || !usb_id.is_some_and(|id| RANGE_UNSUPPORTED_48K.contains(&id)) {
+        return Err(error);
+    }
+    log_info!("[USB] Sampling-frequency RANGE unavailable ({error}); using the fixed 48 kHz table");
+    Ok(vec![SamplingFrequencySubrange {
+        min: 48_000,
+        max: 48_000,
+        res: 0,
+    }])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const FOCUSRITE: Option<(u16, u16)> = Some((0x1235, 0x8211));
+
+    // DESC2-3: Line 6 Helix/HX/Pod Go and the RØDECaster Pro do not answer
+    // the UAC2 sampling-frequency RANGE request; Linux then uses a fixed
+    // 48 kHz table (line6_parse_audio_format_rates_quirk, format.c:485-508,
+    // applied when the first RANGE read fails, format.c:646-661).
+    #[test]
+    fn a_failed_range_request_gets_the_fixed_48k_table_on_the_listed_ids_only() {
+        let fixed = vec![SamplingFrequencySubrange {
+            min: 48_000,
+            max: 48_000,
+            res: 0,
+        }];
+        let ids = [
+            (0x0e41, 0x4241),
+            (0x0e41, 0x4242),
+            (0x0e41, 0x4244),
+            (0x0e41, 0x4246),
+            (0x0e41, 0x4253),
+            (0x0e41, 0x4247),
+            (0x0e41, 0x4248),
+            (0x0e41, 0x4249),
+            (0x0e41, 0x424a),
+            (0x0e41, 0x424b),
+            (0x19f7, 0x0011),
+        ];
+        for id in ids {
+            assert_eq!(
+                range_request_failed(Some(id), true, "stall".into()),
+                Ok(fixed.clone()),
+                "{id:04x?}"
+            );
+            // SourceBacked only.
+            assert_eq!(
+                range_request_failed(Some(id), false, "stall".into()),
+                Err("stall".into())
+            );
+        }
+        // The alternate publishes 48 kHz, which both planners enumerate.
+        assert_eq!(
+            super::super::clock::representative_sample_rates_from_ranges(&fixed),
+            vec![48_000]
+        );
+        // Exact VID:PID, as Linux matches chip->usb_id.
+        for other in [
+            Some((0x0e41, 0x4240)),
+            Some((0x0e41, 0x5241)),
+            Some((0x19f7, 0x0012)),
+            None,
+        ] {
+            assert_eq!(
+                range_request_failed(other, true, "stall".into()),
+                Err("stall".into())
+            );
+        }
+    }
 
     /// UAC2 AS_GENERAL (Table 4-27) with the given bmControls.
     fn as_general(controls: u8) -> Vec<u8> {

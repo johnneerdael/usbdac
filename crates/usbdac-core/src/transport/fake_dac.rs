@@ -443,6 +443,27 @@ impl Registered {
         ));
     }
 
+    /// Caches a capability model of these playback alternates, from a complete
+    /// descriptor snapshot, as the open's scan does (`session.rs`
+    /// `set_capability_model`).
+    pub(crate) fn cache_capability_model(
+        &self,
+        alt_settings: Vec<crate::capabilities::AltSetting>,
+    ) {
+        let mut supported_sample_rates: Vec<u32> = alt_settings
+            .iter()
+            .flat_map(|alt| alt.sample_rates.iter().copied())
+            .collect();
+        supported_sample_rates.sort_unstable();
+        supported_sample_rates.dedup();
+        SESSION_STATE.lock().as_mut().unwrap().capability_model = Some(CapabilityModel {
+            exclusion_snapshot_complete: true,
+            supported_sample_rates,
+            alt_settings,
+            ..CapabilityModel::default()
+        });
+    }
+
     /// Sets the stereo channels' levels (raw) and forgets the writes so far.
     pub(crate) fn set_levels(&self, left: i16, right: i16) {
         let mut dac = self.dac.lock().unwrap();

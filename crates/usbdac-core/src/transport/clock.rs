@@ -1181,7 +1181,7 @@ pub(super) fn get_sampling_frequency_ranges(
     let value = UAC2_CLOCK_SOURCE_SAM_FREQ_CONTROL;
     let index = (interface_number as u16) | ((clock_id as u16) << 8);
     let mut data = [0u8; 512];
-    let transferred = itf_timed_read_control(
+    let transferred = match itf_timed_read_control(
         handle,
         request_type,
         UAC2_REQUEST_GET_RANGE,
@@ -1189,8 +1189,22 @@ pub(super) fn get_sampling_frequency_ranges(
         index,
         &mut data,
         Duration::from_secs(1),
-    )
-    .map_err(|error| format!("Failed to read sampling-frequency range: {}", error))?;
+    ) {
+        Ok(transferred) => transferred,
+        // A failed transfer, not a malformed reply: Linux's fixed table for
+        // the devices that do not support the request (DESC2-3).
+        Err(error) => {
+            return super::rate_filters::range_request_failed(
+                handle
+                    .device()
+                    .device_descriptor()
+                    .ok()
+                    .map(|d| (d.vendor_id(), d.product_id())),
+                settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked,
+                format!("Failed to read sampling-frequency range: {}", error),
+            )
+        }
+    };
     parse_sampling_frequency_ranges(&data[..transferred])
 }
 

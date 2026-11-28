@@ -204,10 +204,15 @@ public class OutputSelector internal constructor(
                     continue
                 }
                 if (target.alts.isEmpty()) return PcmSupport.UNKNOWN
-                if (target.alts.any { pcmAlternateSupports(it, request) }) return PcmSupport.DIRECT
+                // DIRECT needs the request's own resolution: a 3/20 alternate carries a 24-bit
+                // request but drops its low bits (DESC2-1).
+                if (target.alts.any { it.validBits == request.bitDepth && pcmAlternateSupports(it, request) }) return PcmSupport.DIRECT
+                // Widening targets the standard depth the alternate's container carries
+                // (pcmRequestDepth), never a non-standard request depth such as 20.
                 if (allowWidening && request.encoding == StreamEncoding.PCM && target.alts.any { alt ->
-                    alt.validBits > request.bitDepth && (limit == null || alt.validBits in limit.allowedValidBits) &&
-                        pcmAlternateSupports(alt, request.copy(bitDepth = alt.validBits))
+                    val carried = pcmRequestDepth(alt.subslotBytes, alt.validBits)
+                    carried != null && alt.validBits > request.bitDepth && (limit == null || alt.validBits in limit.allowedValidBits) &&
+                        pcmAlternateSupports(alt, request.copy(bitDepth = carried))
                 }) return PcmSupport.WITH_PROCESSING
                 if (allowConversion) return PcmSupport.UNKNOWN
             }
@@ -824,14 +829,19 @@ public class OutputSelector internal constructor(
                 }
             }
         }
-        for (alt in alts) {
-            if (alt.validBits !in listOf(16, 24, 32)) continue
-            alt.sampleRates.forEach { if (it > 0) pairs += it to alt.validBits }
-            alt.rateRanges.forEach { addRange(alt.validBits, it) }
+        // Each alternate offers the request depth its container carries (pcmRequestDepth), so a 3/20
+        // alternate is a 24-bit candidate as in the core (DESC2-1). Downstream limits apply to the
+        // wire's own valid bits.
+        val limits = if (bypassLimits) null else policy.downstreamLimits
+        val usable = alts.filter { alt -> limits == null || alt.validBits in limits.allowedValidBits }
+        for (alt in usable) {
+            val depth = pcmRequestDepth(alt.subslotBytes, alt.validBits) ?: continue
+            alt.sampleRates.forEach { if (it > 0) pairs += it to depth }
+            alt.rateRanges.forEach { addRange(depth, it) }
         }
         val eligible = pairs.filter { (rate, depth) ->
             rate > 0 && depth in listOf(16, 24, 32) &&
-                (bypassLimits || (policy.downstreamLimits?.let { rate <= it.maxSampleRateHz && depth in it.allowedValidBits } ?: true)) &&
+                (limits == null || rate <= limits.maxSampleRateHz) &&
                 ((rate == request.sampleRate && depth == request.bitDepth) || policy.allowConversion ||
                     (policy.allowWidening && rate == request.sampleRate && depth > request.bitDepth))
         }
@@ -845,10 +855,13 @@ public class OutputSelector internal constructor(
             pcmAlternateSupports(alt, exact.copy(sampleRate = rate, bitDepth = depth, encoding = StreamEncoding.PCM))
         val candidates = mutableListOf<StreamRequest>()
         for ((rate, depth) in ordered) {
-            val alt = alts.firstOrNull { supports(it, rate, depth) } ?: continue
+            // The core ranks an alternate that keeps every requested bit first
+            // (negotiate.rs TRUNCATING_ALTERNATE_PENALTY); plan against the wire it would pick.
+            val alt = usable.filter { supports(it, rate, depth) }.minByOrNull { if (it.validBits == depth) 0 else 1 } ?: continue
             val target = exact.copy(sampleRate = rate, bitDepth = depth, encoding = StreamEncoding.PCM)
-            if (request.encoding != StreamEncoding.PCM || rate != request.sampleRate || depth != request.bitDepth) {
-                val layout = StreamFormat(0, StreamEncoding.PCM, null, rate, alt.channels, depth,
+            // A wire with fewer valid bits than the request depth is never the request as it is.
+            if (request.encoding != StreamEncoding.PCM || rate != request.sampleRate || depth != request.bitDepth || alt.validBits != depth) {
+                val layout = StreamFormat(0, StreamEncoding.PCM, null, rate, alt.channels, alt.validBits,
                     alt.subslotBytes, alt.subslotBytes * alt.channels, rate, alt.interfaceNumber,
                     alt.altSetting, alt.endpointAddress, alt.syncType, alt.feedbackEndpoint != null,
                     link.capabilities.linkSpeed, alt.serviceIntervalUs, false, alt.pacing ?: Pacing.Unknown)
@@ -863,18 +876,35 @@ public class OutputSelector internal constructor(
         }
         if (candidates.isEmpty()) throw DacException(DacErrorCode.UNSUPPORTED, "no descriptor-proven permitted PCM candidate")
         val format = link.negotiateCandidates(candidates)
-        val selected = candidates.firstOrNull { it.sampleRate == format.sampleRate && it.bitDepth == format.validBits }
+        // The negotiated format reports the alternate's own valid bits; match the request depth they carry.
+        val carried = pcmRequestDepth(format.subslotBytes, format.validBits)
+        val selected = candidates.firstOrNull { it.sampleRate == format.sampleRate && it.bitDepth == carried }
             ?: throw DacException(DacErrorCode.UNSUPPORTED, "negotiation returned an unplanned PCM format")
         if (!permitsWire(format, bypassLimits) || format.encoding != StreamEncoding.PCM || format.channels != request.channels) {
             throw DacException(DacErrorCode.UNSUPPORTED, "negotiation returned an incompatible PCM layout")
         }
-        if (request.encoding == StreamEncoding.PCM && selected.sampleRate == request.sampleRate && selected.bitDepth == request.bitDepth) return Negotiated(format, null)
+        if (request.encoding == StreamEncoding.PCM && selected.sampleRate == request.sampleRate && selected.bitDepth == request.bitDepth &&
+            format.validBits == request.bitDepth) return Negotiated(format, null)
         val options = if (selected.sampleRate == request.sampleRate) policy.conversionOptions.copy(headroomDb = 0.0) else policy.conversionOptions
         val plan = platform.plan(request, format, options)
         if ((plan.preservesBitPerfect && !policy.allowWidening) || (!plan.preservesBitPerfect && !policy.allowConversion) || plan.kind == ConversionKind.NONE) {
             throw DacException(DacErrorCode.UNSUPPORTED, "negotiated conversion is not permitted")
         }
         return Negotiated(format, plan)
+    }
+
+    /**
+     * The DSD-to-PCM converter target for a signed PCM wire: the wire's own valid bits,
+     * left-justified in its subslot, as the core's `playback.rs` `engine_for` targets
+     * `SampleFormat::int(valid_bits, subslot_bytes)`. A 3/20 wire carries a 24-bit request
+     * (`pcmRequestDepth`; Frmts20 §2.3.1.3, the device discards the bits below its resolution), so
+     * the converter quantizes to 20 bits and leaves the low four zero (FMT2-2).
+     */
+    private fun dsdPcmTarget(format: StreamFormat, refusal: String): Pair<Int, Int> {
+        if (pcmRequestDepth(format.subslotBytes, format.validBits) == null || format.validBits !in 8..format.subslotBytes * 8) {
+            throw DacException(DacErrorCode.UNSUPPORTED, refusal)
+        }
+        return format.validBits to format.subslotBytes
     }
 
     private fun directCandidate(request: StreamRequest, dac: DacDeviceInfo, link: DirectLink, negotiated: Negotiated, bypassLimits: Boolean): Candidate {
@@ -942,19 +972,11 @@ public class OutputSelector internal constructor(
                     when (negotiated.dsdFallback) {
                         DsdFallback.DOP -> DsdDopOutput(stream, request.channels, format.subslotBytes, true)
                         DsdFallback.PCM, DsdFallback.DOP_PCM -> {
-                            val layout = when (format.validBits to format.subslotBytes) {
-                                16 to 2 -> PcmLayout.PCM_16
-                                16 to 3 -> PcmLayout.PCM_16_IN_24
-                                16 to 4 -> PcmLayout.PCM_16_IN_32
-                                24 to 3 -> PcmLayout.PCM_24_PACKED
-                                24 to 4 -> PcmLayout.PCM_24_IN_32
-                                32 to 4 -> PcmLayout.PCM_32
-                                else -> throw DacException(DacErrorCode.UNSUPPORTED, "unsupported DSD-to-PCM wire layout")
-                            }
+                            val (bits, slot) = dsdPcmTarget(format, "unsupported DSD-to-PCM wire layout")
                             val bitRate = checkNotNull(request.dsdBitRate)
                             val options = if (format.sampleRate == bitRate / 16) policy.conversionOptions.copy(headroomDb = 0.0, sourceLayout = null)
                                 else policy.conversionOptions.copy(sourceLayout = null)
-                            val converted = DsdPcmOutput(stream, bitRate, request.channels, format.sampleRate, format.channels, layout, options)
+                            val converted = DsdPcmOutput(stream, bitRate, request.channels, format.sampleRate, format.channels, bits, slot, options)
                             if (negotiated.dsdFallback == DsdFallback.DOP_PCM) DopInputOutput(converted, request.channels, 3) else converted
                         }
                         DsdFallback.NONE -> if (plan == null) stream else platform.converting(stream, plan)
@@ -1052,12 +1074,9 @@ public class OutputSelector internal constructor(
                             DopInputOutput(source, request.channels, inputSlot)
                         }
                         "dsd_to_pcm", "dop_to_pcm" -> {
-                            val layout = if (format.encoding == StreamEncoding.PCM_FLOAT32) PcmLayout.FLOAT_32 else when (format.validBits to format.subslotBytes) {
-                                16 to 2 -> PcmLayout.PCM_16; 16 to 3 -> PcmLayout.PCM_16_IN_24; 16 to 4 -> PcmLayout.PCM_16_IN_32
-                                24 to 3 -> PcmLayout.PCM_24_PACKED; 24 to 4 -> PcmLayout.PCM_24_IN_32; 32 to 4 -> PcmLayout.PCM_32
-                                else -> throw DacException(DacErrorCode.UNSUPPORTED, "unsupported DSD-to-PCM layout")
-                            }
-                            val dsd = DsdPcmOutput(stream, checkNotNull(request.dsdBitRate), request.channels, format.sampleRate, format.channels, layout,
+                            val (bits, slot) = if (format.encoding == StreamEncoding.PCM_FLOAT32) PcmLayout.FLOAT_32.bits to PcmLayout.FLOAT_32.slotBytes
+                                else dsdPcmTarget(format, "unsupported DSD-to-PCM layout")
+                            val dsd = DsdPcmOutput(stream, checkNotNull(request.dsdBitRate), request.channels, format.sampleRate, format.channels, bits, slot,
                                 policy.conversionOptions.copy(headroomDb = choice.selectedHeadroomDb ?: policy.conversionOptions.headroomDb, sourceLayout = null))
                             if (choice.transform == "dop_to_pcm") DopInputOutput(dsd, request.channels, inputSlot) else dsd
                         }

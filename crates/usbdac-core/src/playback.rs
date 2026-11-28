@@ -78,6 +78,9 @@ pub struct PlaybackCandidateQuality {
     pub request: StreamRequest,
     pub fidelity: PlaybackFidelity,
     pub retained_bandwidth_hz: Option<f64>,
+    /// Bits of the source that reach the DAC: at most the wire's valid bits,
+    /// which can be fewer than `request.bit_depth` (a 3/20 alternate carries a
+    /// 24-bit request and reports 20).
     pub meaningful_depth_bits: Option<u8>,
     pub resampling: bool,
     pub resampler_passband_hz: Option<f64>,
@@ -276,6 +279,11 @@ fn candidates(
     };
     let source_depth = if dsd.is_some() { 24 } else { source.bit_depth };
     let mut found = Vec::<(StreamRequest, PlaybackFidelity)>::new();
+    // The most valid bits a PCM candidate's wire keeps: the alternate's own
+    // resolution, not the request depth it carries (pcm_request_depth). The
+    // transport prefers the alternate that keeps every requested bit
+    // (negotiate.rs TRUNCATING_ALTERNATE_PENALTY), hence the maximum.
+    let mut wire_bits = Vec::<(StreamRequest, u8)>::new();
     const STANDARD: [u32; 19] = [
         8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000,
         176_400, 192_000, 352_800, 384_000, 705_600, 768_000, 1_411_200, 1_536_000,
@@ -421,6 +429,10 @@ fn candidates(
             if req == *source {
                 continue;
             }
+            match wire_bits.iter_mut().find(|(r, _)| *r == req) {
+                Some((_, bits)) => *bits = (*bits).max(alt.valid_bits),
+                None => wire_bits.push((req, alt.valid_bits)),
+            }
             if !found.iter().any(|(r, _)| *r == req) {
                 found.push((req, kind));
             }
@@ -501,7 +513,14 @@ fn candidates(
     let mut out: Vec<_> = found
         .into_iter()
         .map(|(request, fidelity)| Candidate {
-            quality: candidate_quality(source, &request, fidelity, &policy.conversion_options),
+            quality: {
+                let mut quality =
+                    candidate_quality(source, &request, fidelity, &policy.conversion_options);
+                if let Some(&(_, bits)) = wire_bits.iter().find(|(r, _)| *r == request) {
+                    cap_meaningful_depth(&mut quality, bits);
+                }
+                quality
+            },
             upsample_excess: request.sample_rate.saturating_sub(source_rate),
             rate_rank: if matches!(request.encoding, Encoding::DsdNative { .. }) {
                 0
@@ -551,6 +570,14 @@ fn sort_candidates(candidates: &mut [Candidate]) {
                 ))
             })
     });
+}
+/// Caps a PCM candidate's meaningful depth at the bits its wire keeps: a
+/// 3/20 alternate carries a 24-bit request but the converter targets 20 bits
+/// (FMT2-2; Frmts20 §2.3.1.3, the device discards the trailing bits).
+fn cap_meaningful_depth(quality: &mut PlaybackCandidateQuality, wire_bits: u8) {
+    quality.meaningful_depth_bits = quality
+        .meaningful_depth_bits
+        .map(|bits| bits.min(wire_bits));
 }
 fn candidate_quality(
     source: &StreamRequest,
@@ -877,6 +904,9 @@ fn resolve_with(
         .find(|quality| quality.request == format.request)
         .cloned()
         .ok_or_else(|| Error::InvalidState("selected candidate has no quality record".into()))?;
+    if format.encoding == Encoding::Pcm {
+        cap_meaningful_depth(&mut selected_quality, format.valid_bits);
+    }
     let exact_selected = allow_exact && exact_matches(source, &format);
     let refusal = if exact_selected {
         None
@@ -2701,6 +2731,105 @@ mod tests {
         };
         let (decision, _) = resolve_model(&caps, &StreamRequest::pcm(48_000, 2, 24), &strict);
         assert!(decision.is_err());
+    }
+    /// Resolves `source` against a capability model cached for a registered
+    /// DAC: the capabilities, the planner, the candidate batch and its read-only
+    /// model check (`transport::api::model_refusal`) are the real ones; only
+    /// the USB attempt is `model_admit`.
+    fn resolve_cached(
+        alts: Vec<crate::AltSetting>,
+        source: &StreamRequest,
+        policy: &PlaybackPolicy,
+    ) -> (Result<PlaybackDecision>, Vec<StreamRequest>) {
+        let dac = crate::transport::fake_dac::Registered::new(false, false);
+        dac.cache_capability_model(alts);
+        let caps = crate::transport::api::capabilities().unwrap();
+        let attempts = std::cell::RefCell::new(Vec::new());
+        let frame = validate_source(source, policy).unwrap();
+        let decision = resolve_with(&caps, source, policy, frame, |requests| {
+            crate::transport::api::negotiate_playback_candidates_with(requests, |request| {
+                attempts.borrow_mut().push(*request);
+                model_admit(&caps, request).ok_or_else(|| Error::Unsupported {
+                    reason: format!("model refused {request:?}"),
+                    offered: vec![],
+                })
+            })
+        });
+        (decision, attempts.into_inner())
+    }
+    #[test]
+    fn a_20_bit_only_dac_passes_the_cached_model_check() {
+        // DESC2-1: the cached-model pre-check matches the alternate by the
+        // depth it carries (capabilities::pcm_request_depth, the rule
+        // negotiate.rs alternate_carries_depth applies; format.c:104-130 sizes
+        // the format from bSubslotSize alone, Frmts20 §2.3.1.3).
+        let mut alt = fixed_alt(AltFormat::Pcm, 2, 3, 20, &[48_000]);
+        alt.uac_version = crate::UacVersion::V2;
+        let policy = PlaybackPolicy::default();
+        for source in [
+            StreamRequest::pcm(48_000, 2, 16),
+            StreamRequest::pcm(48_000, 2, 24),
+        ] {
+            let (decision, attempts) = resolve_cached(vec![alt.clone()], &source, &policy);
+            let decision = decision.unwrap_or_else(|error| panic!("{source:?}: {error}"));
+            assert_eq!(attempts, vec![StreamRequest::pcm(48_000, 2, 24)]);
+            assert_eq!(decision.format.request.bit_depth, 24);
+            assert_eq!(decision.format.valid_bits, 20);
+        }
+        // A 4/20 alternate carries 24 bits as well.
+        let mut wide = fixed_alt(AltFormat::Pcm, 2, 4, 20, &[96_000]);
+        wide.uac_version = crate::UacVersion::V2;
+        let (decision, attempts) =
+            resolve_cached(vec![wide], &StreamRequest::pcm(96_000, 2, 24), &policy);
+        assert_eq!(decision.unwrap().format.valid_bits, 20);
+        assert_eq!(attempts, vec![StreamRequest::pcm(96_000, 2, 24)]);
+        // A rate the table lacks is still never attempted.
+        let (decision, attempts) =
+            resolve_cached(vec![alt], &StreamRequest::pcm(44_100, 2, 24), &policy);
+        assert_eq!(decision.unwrap().format.sample_rate, 48_000);
+        assert_eq!(attempts, vec![StreamRequest::pcm(48_000, 2, 24)]);
+    }
+    #[test]
+    fn dsd_to_pcm_on_a_20_bit_wire_reports_the_wires_own_depth() {
+        // FMT2-2: a 3/20 alternate carries a 24-bit request, but the converter
+        // targets its 20 valid bits (engine_for, SampleFormat::int(20, 3)), so
+        // the candidate's meaningful depth is 20, not the request's 24.
+        let caps = capabilities_for(vec![
+            fixed_alt(AltFormat::Pcm, 2, 2, 16, &[176_400]),
+            fixed_alt(AltFormat::Pcm, 2, 3, 20, &[176_400]),
+        ]);
+        let policy = PlaybackPolicy::default();
+        let (decision, attempts) =
+            resolve_model(&caps, &StreamRequest::dsd_native(2_822_400, 2), &policy);
+        let decision = decision.unwrap();
+        assert_eq!(attempts[0], StreamRequest::pcm(176_400, 2, 24));
+        assert_eq!(decision.format.valid_bits, 20);
+        assert_eq!(decision.selected_quality.meaningful_depth_bits, Some(20));
+        let quality = |request: StreamRequest| {
+            decision
+                .candidate_quality
+                .iter()
+                .find(|quality| quality.request == request)
+                .and_then(|quality| quality.meaningful_depth_bits)
+        };
+        assert_eq!(quality(StreamRequest::pcm(176_400, 2, 24)), Some(20));
+        assert_eq!(quality(StreamRequest::pcm(176_400, 2, 16)), Some(16));
+        // Beside a complete 24-bit alternate of the same request depth, which
+        // the transport prefers, the planned candidate keeps 24.
+        let full = capabilities_for(vec![
+            fixed_alt(AltFormat::Pcm, 2, 3, 20, &[176_400]),
+            fixed_alt(AltFormat::Pcm, 2, 3, 24, &[176_400]),
+        ]);
+        let (decision, _) = resolve_model(&full, &StreamRequest::dsd_native(2_822_400, 2), &policy);
+        assert_eq!(
+            decision
+                .unwrap()
+                .candidate_quality
+                .into_iter()
+                .find(|quality| quality.request == StreamRequest::pcm(176_400, 2, 24))
+                .and_then(|quality| quality.meaningful_depth_bits),
+            Some(24)
+        );
     }
     #[test]
     fn dop_fallback_onto_a_dop_carrier_repacks_and_never_decimates() {
