@@ -141,7 +141,7 @@ fn verify_active_uac2_choice(
     }
     Ok(())
 }
-fn has_multiplier(choice: Option<&ClockChoice>) -> bool {
+pub(super) fn has_multiplier(choice: Option<&ClockChoice>) -> bool {
     choice.is_some_and(|c| {
         c.path.iter().any(|h| {
             matches!(
@@ -528,8 +528,16 @@ pub(super) trait SwapSourceIo {
 /// Programs `rate` on a SWAP_RATES clock source: exactly one SET_CUR, of the
 /// partner rate (QUIRK_FLAG_SWAP_RATES, references/linux/sound/usb/clock.c:612-613,
 /// `swap_base_rate` at 551-571), never skipped because a raw GET_CUR already
-/// reads the request. The raw read-back after it is logged and decides
-/// nothing: Linux compares it with the request and only logs a mismatch
+/// reads the request. That deviates from Linux, which skips the SET when the
+/// raw GET_CUR equals the request unless QUIRK_FLAG_ALWAYS_SET_RATE is set
+/// (clock.c:654-659), and the NAI-24 row carries only SWAP_RATES
+/// (references/linux/sound/usb/quirks.c:2863-2864). We deviate because the
+/// device applies a SET value to the other base-rate family (usbaudio.h
+/// QUIRK_FLAG_SWAP_RATES), so a raw GET_CUR equal to the request, where it
+/// echoes the last value set, means the clock runs at the partner rate, the
+/// wrong family, and skipping would leave it there; and nothing else proves
+/// the current rate. The raw read-back after the SET is logged and decides nothing:
+/// Linux compares it with the request and only logs a mismatch
 /// (clock.c:672-677). A failed SET is an error (the caller refuses).
 pub(super) fn program_swap_source(io: &mut impl SwapSourceIo, rate: u32) -> Result<(), String> {
     let wire = SamFreqValue::Requested(rate).wire(true);
@@ -2860,7 +2868,7 @@ fn capture_clock_mutates(
 ) -> bool {
     current != requested || plan.selectors.iter().any(|pin| pin.original != pin.target)
 }
-fn capture_ranges_serve(ranges: &[SamplingFrequencySubrange], rate: u32) -> bool {
+pub(super) fn capture_ranges_serve(ranges: &[SamplingFrequencySubrange], rate: u32) -> bool {
     !ranges.is_empty()
         && !ranges.iter().any(|range| {
             range.min == 0 || range.max < range.min || (range.res == 0 && range.min != range.max)

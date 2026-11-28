@@ -1920,13 +1920,7 @@ pub(super) fn configure_capture_endpoint_guarded(
             reason: "capture clock topology cannot prove the terminal's current source".into(),
             offered: vec![],
         })?;
-        let source = DescriptorIter::new(&candidate.control_descriptors)
-            .find(|d| {
-                d.len() == 8
-                    && d[1] == USB_DT_CS_INTERFACE
-                    && d[2] == 0x0a
-                    && d[3] == choice.source_id
-            })
+        let source = uac2_clock_source_descriptor(&candidate.control_descriptors, choice.source_id)
             .ok_or_else(|| Error::Control("capture Clock Source descriptor is missing".into()))?;
         if source[5] & 1 == 0 {
             return Err(Error::ClockUnverified {
@@ -1954,13 +1948,7 @@ pub(super) fn configure_capture_endpoint_guarded(
                     "SWAP_RATES capture clock is not the source its owner programmed".into(),
                 ));
             }
-            let multiplied = choice.path.iter().any(|hop| {
-                matches!(
-                    hop.kind,
-                    crate::clock_resolution::ClockHopKind::Multiplier
-                        | crate::clock_resolution::ClockHopKind::RateMultiplier { .. }
-                )
-            });
+            let multiplied = clock::has_multiplier(Some(&choice));
             let activation = activate_swap_capture(
                 &mut UsbSwapCaptureActivation {
                     claimed,
@@ -1988,8 +1976,11 @@ pub(super) fn configure_capture_endpoint_guarded(
             ));
         }
         let reported = get_wire_frequency(&claimed.handle, clock, Some(&choice)).ok();
-        // Raw equality decides whether to SET. Never reached on a SWAP_RATES
-        // device, where it is no proof (`activate_swap_capture` above).
+        // Raw equality decides whether to SET, as Linux does
+        // (references/linux/sound/usb/clock.c:654-659). Never reached on a
+        // SWAP_RATES device, where raw equality means the clock runs at the
+        // partner rate, so the SET is never skipped there
+        // (`clock::program_swap_source`, a deliberate deviation).
         if reported != Some(rate) {
             // A caller that already proved the target source rate expects a
             // read-only verification during activation.
@@ -2195,6 +2186,18 @@ impl SwapCaptureActivation for UsbSwapCaptureActivation<'_> {
             == Some(self.choice)
             && verify_uac2_clock_factors(&self.claimed.handle, self.choice).is_ok()
     }
+}
+
+/// The UAC2 Clock Source descriptor (CLOCK_SOURCE, subtype 0x0A, UAC2
+/// §4.7.2.1) for `source_id` among an AudioControl interface's class-specific
+/// descriptors. Its bmControls (byte 5) D1..0 is the SAM_FREQ control:
+/// 0b01 read-only, 0b11 host-programmable.
+pub(super) fn uac2_clock_source_descriptor(
+    control_descriptors: &[u8],
+    source_id: u8,
+) -> Option<&[u8]> {
+    DescriptorIter::new(control_descriptors)
+        .find(|d| d.len() == 8 && d[1] == USB_DT_CS_INTERFACE && d[2] == 0x0a && d[3] == source_id)
 }
 
 /// A SWAP_RATES capture rate through the playback open's admission gate

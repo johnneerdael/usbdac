@@ -1069,7 +1069,10 @@ impl Attachment {
     }
     /// A distinct UAC2 capture source on a SWAP_RATES device: one SET through
     /// the swapping writer (references/linux/sound/usb/clock.c:612-613), never
-    /// skipped because a raw read-back already equals the request, and the
+    /// skipped because a raw read-back already equals the request (Linux
+    /// skips it, clock.c:654-659; see `clock::program_swap_source` for why we
+    /// deviate), sent only to a programmable source whose GET_RANGE serves
+    /// the target (`program_swap_duplex_source`), and the
     /// raw original kept for hand-back before it is sent. A root shared with
     /// playback is playback's: playback sent its swapped SET, so nothing is
     /// written here. No raw read-back is compared with the request
@@ -1089,18 +1092,22 @@ impl Attachment {
         if !shared_root {
             verify_uac2_clock_factors(&claimed.handle, &clock).map_err(Error::Control)?;
         }
-        let multiplied = clock.path.iter().any(|hop| {
-            matches!(
-                hop.kind,
-                crate::clock_resolution::ClockHopKind::Multiplier
-                    | crate::clock_resolution::ClockHopKind::RateMultiplier { .. }
-            )
-        });
+        let multiplied = clock::has_multiplier(Some(&clock));
+        // The source's bmControls, from the endpoint's own AudioControl
+        // descriptors (`input_clock` resolves the source in that interface).
+        let controls = capture_stream::uac2_clock_source_descriptor(
+            &self.endpoint.control_descriptors,
+            clock.source_id,
+        )
+        .map(|source| source[5]);
         program_swap_duplex_source(
-            &mut clock::UsbSwapSource {
-                handle: &claimed.handle,
-                control: clock.control_interface,
-                source: clock.source_id,
+            &mut UsbSwapDuplexSource {
+                io: clock::UsbSwapSource {
+                    handle: &claimed.handle,
+                    control: clock.control_interface,
+                    source: clock.source_id,
+                },
+                controls,
             },
             shared_root,
             target,
@@ -2010,17 +2017,52 @@ impl Drop for InputPool {
     }
 }
 
+/// A duplex SWAP_RATES capture source: its SAM_FREQ control at the wire,
+/// plus what must be proven before the one SET is sent.
+trait SwapDuplexSource: clock::SwapSourceIo {
+    /// The Clock Source descriptor's bmControls (UAC2 §4.7.2.1), or `None`
+    /// when the endpoint's AudioControl descriptors do not carry it.
+    fn controls(&self) -> Option<u8>;
+    /// GET_RANGE of the source's SAM_FREQ control.
+    fn read_ranges(&mut self) -> Result<Vec<SamplingFrequencySubrange>, String>;
+}
+
+struct UsbSwapDuplexSource<'a> {
+    io: clock::UsbSwapSource<'a>,
+    controls: Option<u8>,
+}
+impl clock::SwapSourceIo for UsbSwapDuplexSource<'_> {
+    fn read_raw(&mut self) -> Result<u32, String> {
+        self.io.read_raw()
+    }
+    fn write_wire(&mut self, value: u32) -> Result<(), String> {
+        self.io.write_wire(value)
+    }
+}
+impl SwapDuplexSource for UsbSwapDuplexSource<'_> {
+    fn controls(&self) -> Option<u8> {
+        self.controls
+    }
+    fn read_ranges(&mut self) -> Result<Vec<SamplingFrequencySubrange>, String> {
+        clock::get_uac2_sampling_frequency_ranges(self.io.handle, self.io.control, self.io.source)
+    }
+}
+
 /// The SET a duplex attachment sends a SWAP_RATES capture source
 /// (`Attachment::configure_swap_capture_source`). A root shared with playback
 /// is playback's and takes nothing here. Otherwise a multiplied clock and
 /// `Quirk::RequireVerifiedRate` refuse before any write
-/// (`capture_stream::swap_capture_gate`), the raw original goes to
+/// (`capture_stream::swap_capture_gate`), as does a source that is not
+/// host-programmable (bmControls SAM_FREQ D1..0 != 0b11, UAC2 §4.7.2.1;
+/// Linux never writes it, clock.c:606-609) or whose GET_RANGE does not serve
+/// `target` (`clock::capture_ranges_serve`, the capture route transaction's
+/// proof; the non-swap capture path refuses both too). The raw original goes to
 /// `record_original` before the SET (a SET that fails or times out may have
 /// taken effect, and cleanup then writes it back raw), and the source takes
 /// exactly one swapped SET, whatever its raw GET_CUR reads
 /// (references/linux/sound/usb/clock.c:612-613, 672-677).
 fn program_swap_duplex_source(
-    io: &mut impl clock::SwapSourceIo,
+    io: &mut impl SwapDuplexSource,
     shared_root: bool,
     target: u32,
     requested: u32,
@@ -2031,6 +2073,19 @@ fn program_swap_duplex_source(
         return Ok(());
     }
     capture_stream::swap_capture_gate(requested, multiplied)?;
+    if !matches!(io.controls(), Some(controls) if controls & 3 == 3) {
+        return Err(Error::ClockUnverified {
+            requested_hz: requested,
+            reported_hz: None,
+        });
+    }
+    let ranges = io.read_ranges().map_err(Error::Control)?;
+    if !clock::capture_ranges_serve(&ranges, target) {
+        return Err(Error::Unsupported {
+            reason: "capture source does not support the exact requested rate".into(),
+            offered: vec![],
+        });
+    }
     let original = io.read_raw().map_err(Error::Control)?;
     record_original(original);
     clock::program_swap_source(io, target).map_err(Error::Control)
@@ -2068,6 +2123,26 @@ mod tests {
     struct SwapSource {
         raw: u32,
         writes: Vec<u32>,
+        controls: Option<u8>,
+        ranges: Result<Vec<SamplingFrequencySubrange>, String>,
+    }
+    impl SwapSource {
+        /// A programmable source (bmControls SAM_FREQ 0b11) whose GET_RANGE
+        /// serves 44.1, 48 and 96 kHz.
+        fn new(raw: u32) -> Self {
+            Self {
+                raw,
+                writes: vec![],
+                controls: Some(0b0000_0111),
+                ranges: Ok([44_100, 48_000, 96_000]
+                    .map(|rate| SamplingFrequencySubrange {
+                        min: rate,
+                        max: rate,
+                        res: 0,
+                    })
+                    .to_vec()),
+            }
+        }
     }
     impl clock::SwapSourceIo for SwapSource {
         fn read_raw(&mut self) -> Result<u32, String> {
@@ -2077,6 +2152,14 @@ mod tests {
             self.writes.push(value);
             self.raw = value;
             Ok(())
+        }
+    }
+    impl SwapDuplexSource for SwapSource {
+        fn controls(&self) -> Option<u8> {
+            self.controls
+        }
+        fn read_ranges(&mut self) -> Result<Vec<SamplingFrequencySubrange>, String> {
+            self.ranges.clone()
         }
     }
 
@@ -2111,10 +2194,7 @@ mod tests {
         with_nai24(vec![], || {
             assert!(clock::swap_base_rates());
             for raw in [48_000, 96_000] {
-                let mut io = SwapSource {
-                    raw,
-                    writes: vec![],
-                };
+                let mut io = SwapSource::new(raw);
                 let mut original = None;
                 assert_eq!(
                     program_swap_duplex_source(&mut io, false, 48_000, 48_000, false, |o| {
@@ -2127,10 +2207,8 @@ mod tests {
                 assert_eq!(clock::restore_swap_source(&mut io, raw), Ok(()));
                 assert_eq!(io.writes, [44_100, raw], "the original back, raw");
             }
-            let mut shared = SwapSource {
-                raw: 48_000,
-                writes: vec![],
-            };
+            let mut shared = SwapSource::new(48_000);
+            shared.controls = Some(0b01);
             assert_eq!(
                 program_swap_duplex_source(&mut shared, true, 48_000, 48_000, false, |_| {
                     panic!("playback owns a shared root")
@@ -2145,10 +2223,7 @@ mod tests {
     #[test]
     fn swap_rates_duplex_capture_refuses_a_multiplied_clock_and_require_verified_rate() {
         with_nai24(vec![], || {
-            let mut io = SwapSource {
-                raw: 48_000,
-                writes: vec![],
-            };
+            let mut io = SwapSource::new(48_000);
             assert!(matches!(
                 program_swap_duplex_source(&mut io, false, 48_000, 48_000, true, |_| {
                     panic!("nothing recorded")
@@ -2158,10 +2233,7 @@ mod tests {
             assert!(io.writes.is_empty());
         });
         with_nai24(vec![crate::Quirk::RequireVerifiedRate], || {
-            let mut io = SwapSource {
-                raw: 48_000,
-                writes: vec![],
-            };
+            let mut io = SwapSource::new(48_000);
             assert!(matches!(
                 program_swap_duplex_source(&mut io, false, 48_000, 48_000, false, |_| {
                     panic!("nothing recorded")
@@ -2169,6 +2241,45 @@ mod tests {
                 Err(Error::ClockUnverified { .. })
             ));
             assert!(io.writes.is_empty());
+        });
+    }
+    // A distinct source is written only when it is host-programmable
+    // (bmControls SAM_FREQ D1..0 = 0b11, UAC2 §4.7.2.1; Linux never writes a
+    // read-only source, references/linux/sound/usb/clock.c:606-609) and its
+    // GET_RANGE serves the target rate, as the non-swap capture path and the
+    // capture route transaction require: refused before the original is
+    // recorded and before any SET.
+    #[test]
+    fn swap_rates_duplex_capture_refuses_a_read_only_or_unranged_source() {
+        with_nai24(vec![], || {
+            let refuse = |io: &mut SwapSource| {
+                let result = program_swap_duplex_source(io, false, 48_000, 48_000, false, |_| {
+                    panic!("no original recorded before a refusal")
+                });
+                assert!(io.writes.is_empty(), "no SET");
+                result
+            };
+            for controls in [None, Some(0b00), Some(0b01), Some(0b10), Some(0b0000_0101)] {
+                let mut io = SwapSource::new(48_000);
+                io.controls = controls;
+                assert!(
+                    matches!(refuse(&mut io), Err(Error::ClockUnverified { .. })),
+                    "bmControls {controls:?}"
+                );
+            }
+            let mut miss = SwapSource::new(48_000);
+            miss.ranges = Ok(vec![SamplingFrequencySubrange {
+                min: 44_100,
+                max: 44_100,
+                res: 0,
+            }]);
+            assert!(refuse(&mut miss).is_err(), "GET_RANGE misses 48 kHz");
+            let mut empty = SwapSource::new(48_000);
+            empty.ranges = Ok(vec![]);
+            assert!(refuse(&mut empty).is_err(), "empty GET_RANGE");
+            let mut failed = SwapSource::new(48_000);
+            failed.ranges = Err("stall".into());
+            assert!(refuse(&mut failed).is_err(), "GET_RANGE failed");
         });
     }
     #[test]
