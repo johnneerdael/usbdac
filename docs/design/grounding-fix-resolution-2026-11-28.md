@@ -130,6 +130,8 @@ Release notes should call these out:
 6. **Android:** closing a session hands capture and MIDI back to Android where the kernel reports `snd-usb-audio`.
 7. **Status monitor:** after an Active Alternate Setting interrupt, a stalled or short re-read no longer stops the stream (R4).
 8. **Hand-back:** a unit adopted again with more channels hands every channel back to the level it had before the library first wrote to it (R3).
+9. **20-bit alternates (pass 2, DESC2-1):** a DAC whose PCM alternates have a non-standard resolution (3/20, 4/20, 2/12, 4/28) now plays through `resolve_playback`, `negotiate_candidates`, `NearestSupported` and Android's `OutputSelector`, as the request depth its container carries, never bit-perfect when bits are dropped.
+10. **Focusrite capture (pass 2, DESC2-2):** UAC2 input alternates with the 10-byte Format Type extension are now capture candidates.
 
 ## Public API changes
 
@@ -233,3 +235,18 @@ Decisions the implementation needed and the plan did not settle, in the order th
 34. **CLK-4 capture (R2).** The rule is applied in candidate discovery with Linux's RES = 1 exception, reading the clock RANGE only when the rule would drop the alternate; an unreadable RANGE applies the rule. Cost: one extra GET_RANGE per dropped alternate on rule devices.
 35. **Originals per channel (R3).** Keyed on (interface, unit, channel), ignoring the channel set, ranges and curve. Cost: none known; a unit whose channel numbering changed meaning between adoptions would restore by channel number.
 36. **Active Alternate re-read (R4).** Advisory: a short reply is no information; only a reply of exactly one byte with another value stops the stream. Cost: a device that drops to alt 0 and also stalls the read keeps a stream that may carry no data until the data path fails.
+
+## Pass-2 fixes
+
+Fixes for findings of the [second grounding pass](grounding-pass2-2026-11-28.md), each test-first against the pinned ALSA source and the USB-IF spec text. Every row passes `cargo fmt --all -- --check`, `cargo +1.91.1 clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` (1406 passed at `cf9e716`) and `./gradlew --offline :usbdac:testDebugUnitTest` (382 passed, 2 skipped; 398 passed, none skipped, with the host-JNI and DSD-PCM gates set).
+
+| ID | Severity | Resolution | Commit | Residual |
+|---|---|---|---|---|
+| DESC2-1 = FMT2-1 | Medium | The cached-model pre-checks (`negotiate::model_excludes`, `rates_for_format`) match a signed-PCM alternate by the depth its container carries (`alternate_carries_depth`, `pcm_request_depth`); DoP, PCM8 and float stay exact. Kotlin mirrors it (`pcmRequestDepth`, `pcmAlternateSupports`, `negotiatePcmCandidates`): a 3/20 alternate is a 24-bit candidate, planned against its own valid bits, never claimed as the request as it is, and the cached verdict reports `DIRECT` only for an alternate of the request's own resolution. Applies under the default policy. | `e096e83` | Full UAC3 (ADC3) playback still needs 16, 24 or 32 bits (DESC2-6 / FMT2-3). |
+| FMT2-2 | Low | Android's DSD-to-PCM output targets the wire's own valid bits in its subslot (internal `DsdPcmOutput` constructor), as the core's `engine_for` does; the planner caps `meaningful_depth_bits` at the wire's valid bits. | `638367b` | |
+| DESC2-2 | Medium | UAC2 capture accepts a Format Type of 6 bytes or more and an AS_GENERAL of 16 or more (`stream.c` 774-779, 823-829), so Focusrite's 10-byte extension makes a capture candidate and R2's maximum-rate rule applies. The length change applies under every policy; the rule stays SourceBacked. | `eb930e7` | UAC1 capture lengths are still exact (DESC-9). The playback live-alternate re-check (`uac2_live_alternate.rs`) still requires exactly 6 and 16 bytes. |
+| DESC2-3 | Medium | Linux's fixed 48 kHz table for the 11 exact IDs whose clock RANGE request fails (Line 6 Helix family, RØDECaster Pro; `format.c` 485-508, 646-661), applied at the GET_RANGE transfer so every consumer sees it. SourceBacked (ruling 37). | `cf9e716` | Hardware unverified. Under the default policy these devices still publish no rate. Other UAC2 alternates whose RANGE fails still publish an empty list rather than nothing (DESC2-4). |
+
+Ruling made for pass 2:
+
+37. **DESC2-3 tier.** SourceBacked, not default. The table adds a rate the device never reported, and a one-rate table lets an internal clock count as always valid (`clock.c` 197-207); neither is a pure delay or a removal, and no listed device has been tested. Cost: these devices get no published rate, so no planner offers PCM by default; an exact 48 kHz `negotiate` still works as before.
