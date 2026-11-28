@@ -457,12 +457,11 @@ pub(super) fn swap_base_rate(rate: u32) -> u32 {
     }
 }
 
-/// The SAM_FREQ CUR value for a rate on this device. QUIRK_FLAG_SWAP_RATES
+/// The SAM_FREQ SET_CUR value for a rate on this device. QUIRK_FLAG_SWAP_RATES
 /// (usbaudio.h:261-264: "Send the partner rate in SET_CUR so that the device
-/// runs at the requested rate"; clock.c:612-613) swaps the value sent, and
-/// the same involution maps a GET_CUR reply back to the rate it means, so
-/// every caller (playback, capture, route probes and restores) compares and
-/// restores rates in one domain.
+/// runs at the requested rate"; clock.c:612-613) swaps the value sent. GET_CUR
+/// is read raw, as Linux reads it; on such a device it is never rate proof
+/// (see `apply_sampling_frequency_with`).
 pub(super) fn sam_freq_control_rate(rate: u32, swap: bool) -> u32 {
     if swap {
         swap_base_rate(rate)
@@ -472,7 +471,7 @@ pub(super) fn sam_freq_control_rate(rate: u32, swap: bool) -> u32 {
 }
 
 /// Exact fd identity under `QuirkPolicy::SourceBacked` only.
-fn swap_base_rates() -> bool {
+pub(super) fn swap_base_rates() -> bool {
     settings().source_has(crate::Quirk::SwapBaseRate)
 }
 
@@ -960,10 +959,8 @@ pub(super) fn get_sampling_frequency(
             data.len()
         ));
     }
-    Ok(sam_freq_control_rate(
-        u32::from_le_bytes(data),
-        swap_base_rates(),
-    ))
+    // Raw, as Linux reads it on a SWAP_RATES device (get_sample_rate_v2v3).
+    Ok(u32::from_le_bytes(data))
 }
 
 /// UAC2 Clock Validity Control (CS_CLOCK_VALID_CONTROL = 0x02).
@@ -1717,9 +1714,10 @@ pub(super) fn apply_sampling_frequency_with(
     let mut set_cur_succeeded = false;
     let mut uncertain_write_seen = false;
 
-    // Set only by the last attempt: its rate read back exact and Clock
-    // Validity then read FALSE.
+    // Set only by the last attempt: its rate read back exact (or, on a
+    // SWAP_RATES device, SET succeeded) and Clock Validity then read FALSE.
     let mut clock_invalid = false;
+    let swap = swap_base_rates();
 
     for attempt in 1..=attempts {
         clock_invalid = false;
@@ -1746,6 +1744,49 @@ pub(super) fn apply_sampling_frequency_with(
         }
 
         io.settle(settle_delay_ms);
+        if swap {
+            // Linux compares the raw GET_CUR of a SWAP_RATES device with the
+            // request and only logs a mismatch, "continue processing"
+            // (references/linux/sound/usb/clock.c:672-677): it never proves
+            // the rate. Log the raw read-back and leave the clock unverified;
+            // the stream is admitted in the existing unverified tier
+            // (Settings::allow_unusable_clock_readback). Validity is still
+            // checked as Linux does after programming (clock.c:692-694).
+            let raw = io.read_rate();
+            log_info!(
+                "[USB] SWAP_RATES: clock {} read-back after SET for {} Hz: {:?}; not used as rate proof",
+                clock_id,
+                sample_rate,
+                raw
+            );
+            if let Err(failure) = programmed_validity_established(
+                io,
+                source,
+                supported_ranges.as_deref(),
+                direct_source,
+                clock_id,
+                sample_rate,
+            ) {
+                if failure.invalid {
+                    clock_invalid = true;
+                    last_readback_error = Some(failure.message);
+                    continue;
+                }
+            }
+            return ClockApplyOutcome {
+                clock_ok: false,
+                rate_verified: false,
+                reported_sample_rate: None,
+                known_mismatch: false,
+                set_cur_succeeded,
+                write_attempted: true,
+                uncertain_write_seen,
+                clock_invalid: false,
+                message: Some(format!(
+                    "SWAP_RATES: partner rate sent for {sample_rate} Hz; read-back {raw:?} is not rate proof, clock unverified"
+                )),
+            };
+        }
         match io.read_rate() {
             Ok(reported_sample_rate) => {
                 if reported_sample_rate > 0 || last_reported_rate.is_none() {
@@ -1843,7 +1884,7 @@ pub(super) fn apply_sampling_frequency_with(
         set_cur_succeeded,
         write_attempted: true,
         uncertain_write_seen,
-        clock_invalid: false,
+        clock_invalid,
         message: Some(format!(
             "Failed to set USB clock {} on interface {} to {} Hz{}{}",
             clock_id,
@@ -3689,6 +3730,8 @@ mod sampling_frequency_tests {
         pub valid: bool,
         /// SET_CUR stalls, as a read-only control must (UAC2 §5.2).
         pub stall_set: bool,
+        /// The rate GET_CUR reports after a SET, when not the one written.
+        pub after_set: Option<u32>,
         pub writes: Vec<u32>,
     }
     impl FakeSource {
@@ -3707,6 +3750,7 @@ mod sampling_frequency_tests {
                 rate,
                 valid: true,
                 stall_set: false,
+                after_set: None,
                 writes: Vec::new(),
             }
         }
@@ -3729,7 +3773,7 @@ mod sampling_frequency_tests {
             if self.stall_set {
                 return Err("Failed to set sampling frequency: Pipe error".into());
             }
-            self.rate = rate;
+            self.rate = self.after_set.unwrap_or(rate);
             Ok(())
         }
         fn read_validity(&mut self) -> Result<bool, String> {
@@ -3953,6 +3997,45 @@ mod sampling_frequency_tests {
         );
         assert!(!terminal_links_source_directly(Some(&fallback)));
         assert!(!terminal_links_source_directly(None));
+    }
+
+    // Linux compares the raw GET_CUR with the request on a SWAP_RATES device
+    // and only logs a mismatch (clock.c:672-677): the read-back is no proof.
+    #[test]
+    fn swap_rates_device_opens_unverified_whatever_get_cur_reports() {
+        use crate::{DacConfig, DeviceInfo, QuirkPolicy};
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        crate::settings::install(crate::settings::Settings::for_device(
+            DacConfig {
+                quirk_policy: QuirkPolicy::SourceBacked,
+                ..DacConfig::default()
+            },
+            &DeviceInfo::new(0x3703, 0x2000, "NAI-24"),
+        ));
+        crate::settings::install_descriptor_identity(0x3703, 0x2000, 0x0100);
+        for readback in [44_100, 48_000] {
+            let mut source = FakeSource::new(0x07, &[44_100, 48_000], 48_000);
+            source.after_set = Some(readback);
+            let outcome = apply(&mut source, 44_100);
+            assert_eq!(
+                source.writes,
+                vec![44_100],
+                "one SET, partner sent below the trait"
+            );
+            assert!(outcome.set_cur_succeeded && !outcome.rate_verified && !outcome.clock_ok);
+            assert_eq!(outcome.reported_sample_rate, None, "{outcome:?}");
+            assert!(!outcome.known_mismatch && !outcome.clock_invalid);
+            assert!(programmed_clock_refusal(&outcome, 44_100).is_none());
+            // Admitted in the existing unverified tier, default config.
+            assert!(settings().allow_unusable_clock_readback(false, true, true, None, false, false));
+            assert!(!settings().allow_unusable_clock_readback(false, true, true, None, false, true));
+        }
+        // A clock that reports itself invalid still refuses (CLK-2).
+        let mut source = FakeSource::new(0x07, &[44_100, 48_000], 48_000);
+        source.valid = false;
+        let outcome = apply(&mut source, 44_100);
+        assert!(outcome.clock_invalid && programmed_clock_refusal(&outcome, 44_100).is_some());
     }
 
     // Linux clock.c:551-571 (swap_base_rate), applied at 612-613.

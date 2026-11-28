@@ -768,13 +768,14 @@ After programming, UAC2 playback now enforces validity as ALSA's
 `references/linux/sound/usb/clock.c:692-694`). An explicit FALSE after
 the rate is in place (`apply_sampling_frequency`, outcome
 `clock_invalid`) refuses negotiation and open with `ClockUnverified`
-instead of entering the adaptive / fixed-clock fallback, and the check
-after SET_INTERFACE (`active_clock_validity` in `stream_open`) refuses
-too unless the device has `SkipClockValidation`. That second check is
-stricter than Linux, which validates the clock only while programming
-the rate, before it selects the alternate
-(`references/linux/sound/usb/endpoint.c:1525-1531`); a clock that drops
-validity only at the switch plays on Linux and is refused here. ALSA's generic UAC2
+instead of entering the adaptive / fixed-clock fallback. Linux
+validates the clock only while programming the rate, before it selects
+the alternate (`clock.c:690-694`,
+`references/linux/sound/usb/endpoint.c:1525-1531`), so the read after
+SET_INTERFACE (`active_clock_validity` in `stream_open`) does not refuse:
+a FALSE reading there leaves the stream rate-unverified, never
+bit-perfect, and raises `CompatibilityFallback` `unverified_clock` with
+its own reason. ALSA's generic UAC2
 exception is ported with it (`clock.c:197-207`): a FALSE reading is
 treated as valid when the rate table has exactly one rate, the terminal's
 bCSourceID is the source itself and the clock type is not external. A

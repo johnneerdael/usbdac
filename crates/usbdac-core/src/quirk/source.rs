@@ -10,8 +10,11 @@ pub enum QuirkPolicy {
     SourceBacked,
 }
 
+/// Linux `QUIRK_FLAG_*` names. `#[non_exhaustive]` since SWAP_RATES: newer
+/// upstream snapshots add flags, so a match needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(non_camel_case_types)]
+#[non_exhaustive]
 pub enum AlsaQuirkFlag {
     GET_SAMPLE_RATE,
     SHARE_MEDIA_DEVICE,
@@ -87,7 +90,7 @@ impl AlsaQuirkFlag {
             Self::MIXER_GET_CUR_OK => "no invasive volume calibration probes; verified live GET_CUR used",
             Self::PLAYBACK_URB_FIXUP => "twelve-slot starting request within library caps; libusb ISO ASAP generic; hardware unverified",
             Self::ALWAYS_SET_RATE => "programmable playback clocks always SET; cached rates do not skip programming",
-            Self::SWAP_RATES => "implemented for exact identity: UAC2 SAM_FREQ CUR sends the partner base rate (44.1<->48, 88.2<->96, 176.4<->192 kHz) and reads it back mapped the same way; source-backed opt-in, hardware unverified",
+            Self::SWAP_RATES => "implemented for exact identity: UAC2 SAM_FREQ SET_CUR sends the partner base rate (44.1<->48, 88.2<->96, 176.4<->192 kHz); the raw read-back is logged, never rate proof, so the stream opens rate-unverified; source-backed opt-in, hardware unverified",
         }
     }
     pub(crate) fn behavior(self) -> Option<Quirk> {

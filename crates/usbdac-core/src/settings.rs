@@ -126,6 +126,8 @@ impl Settings {
             && !self.has(Quirk::RequireVerifiedRate)
             && (!self.config.require_verified_rate
                 || self.skip_clock_validation()
+                // Linux never verifies a SWAP_RATES rate (clock.c:672-677).
+                || self.source_has(Quirk::SwapBaseRate)
                 || (is_uac1 && self.has(Quirk::SkipSampleRateReadback))
                 || self.config.clock_readback_policy
                     == crate::config::ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet)

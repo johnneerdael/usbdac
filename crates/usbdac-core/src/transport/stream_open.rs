@@ -34,6 +34,25 @@ fn post_alt_rate_evidence(
     (reported, mismatch, verified)
 }
 
+pub(super) const SWAP_RATES_UNVERIFIED_REASON: &str =
+    "SWAP_RATES device: the partner rate was set and the read-back is not rate proof; clock remains unverified";
+
+pub(super) const INVALID_AFTER_SWITCH_REASON: &str =
+    "clock reports Clock Validity FALSE after the alternate switch; clock remains unverified";
+
+/// Rate evidence after the post-switch Clock Validity read: a FALSE reading
+/// withdraws verification and names why; anything else keeps it.
+fn active_validity_evidence(
+    validity: &ProgrammedClockValidity,
+    verified: bool,
+) -> (bool, Option<&'static str>) {
+    if *validity == ProgrammedClockValidity::Invalid {
+        (false, Some(INVALID_AFTER_SWITCH_REASON))
+    } else {
+        (verified, None)
+    }
+}
+
 /// Keep alternate ownership with the handle, including spawn failure and
 /// unwinding. Declared before the transfer pools so their Drops retire USB
 /// callbacks before this owner resets interfaces or releases the handle.
@@ -1229,12 +1248,14 @@ fn start_stream_inner_with_capture(
     // Skip for devices with broken clock readback (SkipClockValidation quirk).
     let mut post_alt_readback_hz = None;
     let mut post_alt_mismatch = false;
+    let mut unverified_clock_reason: Option<&'static str> = None;
     if let Some(clock) = clock {
         // SET_INTERFACE starts a new live-read epoch. Neither a prior CUR nor
         // RANGE membership can establish the active clock rate.
         reported_sample_rate = None;
         clock_verification_passed = false;
-        let skip = settings().skip_clock_validation()
+        // A SWAP_RATES read-back is never rate proof (clock.c:672-677).
+        let skip = (settings().skip_clock_validation() || swap_base_rates())
             && !multiplied_clock
             && playback_format.dsd_transport == DsdTransportMode::None;
         if !skip {
@@ -1455,13 +1476,12 @@ fn start_stream_inner_with_capture(
     // free-running oscillator instead of the host's nominal packet timing; the
     // resulting beat shows up as slow, periodic chop (first after tens of
     // seconds, then every few seconds) that looks like a transport bug but is
-    // really a clock-lock refusal. ALSA validates the clock after every rate
-    // change and fails with -ENXIO (references/linux/sound/usb/clock.c:692-694;
-    // UAC2 §5.2.5.1.2, uac2_audio20.txt:5328-5329), so an explicit FALSE
-    // refuses the stream here too, except under ALSA's single-rate rule
-    // (clock.c:197-207) or, for PCM without a multiplier, the device's
-    // SkipClockValidation quirk. A control that does not answer is logged,
-    // as before.
+    // really a clock-lock refusal. Linux validates the clock only while it
+    // programs the rate, before SET_INTERFACE (clock.c:690-694,
+    // endpoint.c:1525-1531); an invalid clock there already refused above
+    // (CLK-2). A FALSE reading here does not refuse: it leaves the stream
+    // rate-unverified (never bit-perfect) and raises the unverified-clock
+    // compatibility event.
     if let Some(clock) = clock {
         let validity = active_clock_validity(&claimed_handle.handle, clock, uac2_choice);
         log_info!(
@@ -1471,41 +1491,11 @@ fn start_stream_inner_with_capture(
             validity,
             playback_format.sample_rate,
         );
-        if validity == ProgrammedClockValidity::Invalid {
+        let (verified, reason) = active_validity_evidence(&validity, clock_verification_passed);
+        if let Some(reason) = reason {
             post_alt_readback_hz = None;
-            // Same scope as the readback skip above: PCM without a multiplier,
-            // already admitted only through the unverified tier.
-            let tolerated = settings().skip_clock_validation()
-                && !multiplied_clock
-                && playback_format.dsd_transport == DsdTransportMode::None;
-            if !tolerated {
-                let refusal = format!(
-                    "USB direct refused: clock {} reports Clock Validity FALSE at {}Hz after the alternate switch",
-                    clock.clock_id, playback_format.sample_rate
-                );
-                dev_eprintln!("[USB] {}", refusal);
-                set_clock_verification(
-                    clock_control_attempted,
-                    clock_control_succeeded,
-                    false,
-                    reported_sample_rate,
-                );
-                set_last_error(Some(refusal.clone()));
-                set_direct_mode_refusal_reason(Some(refusal.clone()));
-                set_engine_state(EngineState::Error, Some(refusal));
-                duplex::cleanup_claimed(
-                    claimed_handle,
-                    attachment.as_ref(),
-                    Some(candidate.interface_number),
-                    lock_requested,
-                );
-                return Err(Error::ClockUnverified {
-                    requested_hz: playback_format.sample_rate,
-                    reported_hz: reported_sample_rate.filter(|rate| *rate > 0),
-                });
-            }
-            // The quirk keeps the stream, never a verified clock.
-            clock_verification_passed = false;
+            clock_verification_passed = verified;
+            unverified_clock_reason = Some(reason);
             set_clock_verification(
                 clock_control_attempted,
                 clock_control_succeeded,
@@ -1513,7 +1503,7 @@ fn start_stream_inner_with_capture(
                 reported_sample_rate,
             );
             log_warn!(
-                "[clock-diag] Clock {} reports Clock Validity FALSE at {}Hz; SkipClockValidation keeps the stream, unverified",
+                "[clock-diag] Clock {} reports Clock Validity FALSE at {}Hz after the alternate switch; stream continues rate-unverified",
                 clock.clock_id,
                 playback_format.sample_rate,
             );
@@ -1770,7 +1760,11 @@ fn start_stream_inner_with_capture(
         clock_control_succeeded,
         clock_verification_passed,
         reported_sample_rate,
-    );
+    )
+    .with_unverified_clock_reason(unverified_clock_reason.or_else(|| {
+        (swap_base_rates() && clock.is_some() && !clock_verification_passed)
+            .then_some(SWAP_RATES_UNVERIFIED_REASON)
+    }));
     let runtime_stats = Arc::new(
         RuntimeStats::new(
             effective_ring_rate(&playback_format),
@@ -1960,5 +1954,34 @@ mod post_alt_tests {
             post_alt_rate_evidence(48_000, true, || Some(44_100), || (Some(48_000), true)),
             (Some(48_000), false, true)
         );
+    }
+}
+
+#[cfg(test)]
+mod active_validity_tests {
+    use super::*;
+
+    // Linux validates only while programming, before SET_INTERFACE
+    // (clock.c:690-694, endpoint.c:1525-1531): after the switch a FALSE
+    // reading downgrades the stream to rate-unverified instead of refusing.
+    #[test]
+    fn invalid_clock_after_the_switch_downgrades_instead_of_refusing() {
+        assert_eq!(
+            active_validity_evidence(&ProgrammedClockValidity::Invalid, true),
+            (false, Some(INVALID_AFTER_SWITCH_REASON))
+        );
+        assert_eq!(
+            active_validity_evidence(&ProgrammedClockValidity::Invalid, false),
+            (false, Some(INVALID_AFTER_SWITCH_REASON))
+        );
+        for kept in [
+            ProgrammedClockValidity::Valid,
+            ProgrammedClockValidity::AssumedValid,
+            ProgrammedClockValidity::Unreported,
+            ProgrammedClockValidity::Unavailable("stall".into()),
+        ] {
+            assert_eq!(active_validity_evidence(&kept, true), (true, None));
+            assert_eq!(active_validity_evidence(&kept, false), (false, None));
+        }
     }
 }

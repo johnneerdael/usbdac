@@ -80,6 +80,7 @@ impl CompatibilityFallbackTier {
 pub(crate) struct CompatibilityAdmissions {
     nominal_async: bool,
     acknowledged_unverified_clock: bool,
+    unverified_clock_reason: &'static str,
 }
 impl CompatibilityAdmissions {
     pub(crate) fn new(
@@ -95,7 +96,17 @@ impl CompatibilityAdmissions {
                 && set_succeeded
                 && !rate_verified
                 && reported_hz.map_or(true, |rate| rate == 0),
+            unverified_clock_reason: "sampling-frequency SET acknowledged but current-frequency readback is unusable; clock remains unverified",
         }
+    }
+    /// A stream left rate-unverified for another reason (a readable rate that
+    /// is not proof) raises the same tier with that reason.
+    pub(crate) fn with_unverified_clock_reason(mut self, reason: Option<&'static str>) -> Self {
+        if let Some(reason) = reason {
+            self.acknowledged_unverified_clock = true;
+            self.unverified_clock_reason = reason;
+        }
+        self
     }
     pub(crate) fn publish(
         self,
@@ -110,7 +121,7 @@ impl CompatibilityAdmissions {
             (self.nominal_async,CompatibilityFallbackTier::NominalAsync,
                 "asynchronous endpoint has no explicit or proven implicit feedback; nominal timing admitted"),
             (self.acknowledged_unverified_clock,CompatibilityFallbackTier::UnverifiedClock,
-                "sampling-frequency SET acknowledged but current-frequency readback is unusable; clock remains unverified"),
+                self.unverified_clock_reason),
         ] {
             if admitted {
                 events.emit_dac(DacEvent::CompatibilityFallback {tier,reason:reason.into()});
@@ -575,6 +586,43 @@ mod compatibility_admission_tests {
             }
         ));
         // Recorder retention and serialization are verified in their own modules.
+    }
+}
+
+#[cfg(test)]
+mod unverified_reason_tests {
+    use super::*;
+    // A verified read-back downgraded afterwards (clock invalid after the
+    // alternate switch, or a SWAP_RATES device) still announces the tier.
+    #[test]
+    fn a_downgrade_reason_raises_the_unverified_clock_tier() {
+        let hub = EventHub::start();
+        let (tx, rx) = std::sync::mpsc::channel();
+        hub.set_stream_listener(Some(Arc::new(move |event| {
+            tx.send(event).unwrap();
+        })));
+        CompatibilityAdmissions::new(false, true, true, false, Some(48_000))
+            .with_unverified_clock_reason(Some("clock invalid after the switch"))
+            .publish(true, &hub, None);
+        hub.shutdown();
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            DacEvent::CompatibilityFallback {
+                tier: CompatibilityFallbackTier::UnverifiedClock,
+                reason,
+            } if reason == "clock invalid after the switch"
+        ));
+        // Without a reason a readable rate raises nothing, as before.
+        let hub = EventHub::start();
+        let (tx, rx) = std::sync::mpsc::channel();
+        hub.set_stream_listener(Some(Arc::new(move |event| {
+            tx.send(event).unwrap();
+        })));
+        CompatibilityAdmissions::new(false, true, true, false, Some(48_000))
+            .with_unverified_clock_reason(None)
+            .publish(true, &hub, None);
+        hub.shutdown();
+        assert!(rx.try_recv().is_err());
     }
 }
 

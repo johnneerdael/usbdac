@@ -6,6 +6,9 @@ What an Android app built against 0.1.10 or later has to check when upgrading. C
 
 These changes are on the development branch and in no published release yet.
 
+- **Rust only: `AlsaQuirkFlag` is `#[non_exhaustive]`.** The enum gained `SWAP_RATES` (NUX NAI-24) and will gain the other flags of newer Linux snapshots. A `match` on `AlsaQuirkFlag` outside the crate needs a wildcard (`_ =>`) arm. Kotlin is unaffected.
+- **A clock that reports itself invalid refuses the stream.** A Clock Validity FALSE after the rate is programmed now ends `negotiate`/`start` with `CLOCK_UNVERIFIED`, where the stream used to open as a fixed clock. A FALSE reading after the alternate switch keeps the stream but marks it rate-unverified ([clock path](decisions-clock.md#clock-path)).
+
 - **No accepted bytes are lost when a DSD or DoP adapter's target fails.** The DoP unpacker, the DoP framer and the DSD-to-PCM converter that the selector puts in front of a stream used to advance the buffer and then throw when the stream below them failed. They now return the bytes they took and throw the stored failure, the same exception object, on the next call, as the PCM converter and the unsigned8, mono-DSD and native-DSD adapters already did in 0.1.17. A writer that counts its position from return values, as `UsbDacAudioSink` does, no longer loses those frames. The failure is permanent for that output: `flush`, `play` and `drain` rethrow it too, so close the output.
 - **`writableBytes` of a native DSD direct stream follows the stream's room.** It reported the adapter's own 64 KiB staging space; it now reports the stream's room less the bytes of an incomplete wire word, like the other adapters, so a pull loop no longer writes far past the target depth.
 - **`RoutingException.routeReport`** lists the controls a powered `apply` committed when only the ADC3 power hand-back failed afterwards. It is `null` when the transaction did not commit. Existing constructors are unchanged.
