@@ -1070,7 +1070,7 @@ impl Attachment {
     /// A distinct UAC2 capture source on a SWAP_RATES device: one SET through
     /// the swapping writer (references/linux/sound/usb/clock.c:612-613), never
     /// skipped because a raw read-back already equals the request (Linux
-    /// skips it, clock.c:654-659; see `clock::program_swap_source` for why we
+    /// skips it, clock.c:654-660; see `clock::program_swap_source` for why we
     /// deviate), sent only to a programmable source whose GET_RANGE serves
     /// the target (`program_swap_duplex_source`), and the
     /// raw original kept for hand-back before it is sent. A root shared with
@@ -2054,7 +2054,7 @@ impl SwapDuplexSource for UsbSwapDuplexSource<'_> {
 /// `Quirk::RequireVerifiedRate` refuse before any write
 /// (`capture_stream::swap_capture_gate`), as does a source that is not
 /// host-programmable (bmControls SAM_FREQ D1..0 != 0b11, UAC2 §4.7.2.1;
-/// Linux never writes it, clock.c:606-609) or whose GET_RANGE does not serve
+/// Linux never writes it, clock.c:606-610) or whose GET_RANGE does not serve
 /// `target` (`clock::capture_ranges_serve`, the capture route transaction's
 /// proof; the non-swap capture path refuses both too). The raw original goes to
 /// `record_original` before the SET (a SET that fails or times out may have
@@ -2245,7 +2245,7 @@ mod tests {
     }
     // A distinct source is written only when it is host-programmable
     // (bmControls SAM_FREQ D1..0 = 0b11, UAC2 §4.7.2.1; Linux never writes a
-    // read-only source, references/linux/sound/usb/clock.c:606-609) and its
+    // read-only source, references/linux/sound/usb/clock.c:606-610) and its
     // GET_RANGE serves the target rate, as the non-swap capture path and the
     // capture route transaction require: refused before the original is
     // recorded and before any SET.

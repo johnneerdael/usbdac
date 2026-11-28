@@ -528,7 +528,7 @@ pub(super) trait SwapSourceIo {
 /// `swap_base_rate` at 551-571), never skipped because a raw GET_CUR already
 /// reads the request. That deviates from Linux, which skips the SET when the
 /// raw GET_CUR equals the request unless QUIRK_FLAG_ALWAYS_SET_RATE is set
-/// (clock.c:654-659), and the NAI-24 row carries only SWAP_RATES
+/// (clock.c:654-660), and the NAI-24 row carries only SWAP_RATES
 /// (references/linux/sound/usb/quirks.c:2863-2864). We deviate because the
 /// device applies a SET value to the other base-rate family (usbaudio.h
 /// QUIRK_FLAG_SWAP_RATES), so a raw GET_CUR equal to the request, where it

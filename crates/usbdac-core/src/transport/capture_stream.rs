@@ -1977,7 +1977,7 @@ pub(super) fn configure_capture_endpoint_guarded(
         }
         let reported = get_wire_frequency(&claimed.handle, clock, Some(&choice)).ok();
         // Raw equality decides whether to SET, as Linux does
-        // (references/linux/sound/usb/clock.c:654-659). Never reached on a
+        // (references/linux/sound/usb/clock.c:654-660). Never reached on a
         // SWAP_RATES device, where raw equality means the clock runs at the
         // partner rate, so the SET is never skipped there
         // (`clock::program_swap_source`, a deliberate deviation).
