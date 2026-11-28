@@ -67,6 +67,13 @@ pub enum Quirk {
     TxLengthPrefix,
     /// Start bounded nominal OUT silence before a proven implicit IN source.
     PlaybackFirst,
+    /// The device runs a requested UAC2 rate in the other base-rate family:
+    /// send the partner rate (44.1 <-> 48, 88.2 <-> 96, 176.4 <-> 192 kHz)
+    /// in SAM_FREQ SET_CUR and map GET_CUR back the same way. Applies only
+    /// from the exact source-backed identity read through the opened fd;
+    /// a host override cannot enable it, since a wrong swap would make the
+    /// readback agree with a clock running at the wrong rate.
+    SwapBaseRate,
 }
 
 struct BuiltinEntry {

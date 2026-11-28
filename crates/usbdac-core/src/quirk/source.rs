@@ -46,6 +46,9 @@ pub enum AlsaQuirkFlag {
     MIXER_GET_CUR_OK,
     PLAYBACK_URB_FIXUP,
     ALWAYS_SET_RATE,
+    /// From the pinned mainline snapshot (references/linux, commit
+    /// 7cd8495c0f16), not v7.3: usbaudio.h:261-264, QUIRK_TYPE_SWAP_RATES = 33.
+    SWAP_RATES,
 }
 
 impl AlsaQuirkFlag {
@@ -84,6 +87,7 @@ impl AlsaQuirkFlag {
             Self::MIXER_GET_CUR_OK => "no invasive volume calibration probes; verified live GET_CUR used",
             Self::PLAYBACK_URB_FIXUP => "twelve-slot starting request within library caps; libusb ISO ASAP generic; hardware unverified",
             Self::ALWAYS_SET_RATE => "programmable playback clocks always SET; cached rates do not skip programming",
+            Self::SWAP_RATES => "implemented for exact identity: UAC2 SAM_FREQ CUR sends the partner base rate (44.1<->48, 88.2<->96, 176.4<->192 kHz) and reads it back mapped the same way; source-backed opt-in, hardware unverified",
         }
     }
     pub(crate) fn behavior(self) -> Option<Quirk> {
@@ -105,6 +109,7 @@ impl AlsaQuirkFlag {
             Self::IGNORE_CTL_ERROR => Some(Quirk::IgnoreOptionalControlErrors),
             Self::TX_LENGTH => Some(Quirk::TxLengthPrefix),
             Self::PLAYBACK_FIRST => Some(Quirk::PlaybackFirst),
+            Self::SWAP_RATES => Some(Quirk::SwapBaseRate),
             _ => None,
         }
     }
@@ -124,7 +129,21 @@ pub struct SourceQuirkEntry {
 }
 impl SourceQuirkEntry {
     pub fn source_url(self) -> String {
-        format!("https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks.c#L{}", self.source_line)
+        format!(
+            "https://github.com/torvalds/linux/blob/{}/sound/usb/quirks.c#L{}",
+            self.source_commit(),
+            self.source_line
+        )
+    }
+    /// Rows are pinned to Linux v7.3 (c03c1a14), except those added from the
+    /// newer mainline snapshot in `references/linux` (7cd8495c), whose line
+    /// numbers refer to that tree.
+    fn source_commit(self) -> &'static str {
+        if self.flags.contains(&AlsaQuirkFlag::SWAP_RATES) {
+            "7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046"
+        } else {
+            "c03c1a14507dfaf8b856c2608f9ac216021fc222"
+        }
     }
     pub(crate) fn matches(self, vendor: u16, product: u16, revision: u16) -> bool {
         !self.reference_only
@@ -1707,6 +1726,17 @@ pub const SOURCE_QUIRKS: &[SourceQuirkEntry] = &[
         flags: &[AlsaQuirkFlag::FORCE_IFACE_RESET, AlsaQuirkFlag::IFACE_DELAY],
         source_line: 2559,
     },
+    // NUX NAI-24. Pinned mainline snapshot 7cd8495c, quirks.c:2863-2864;
+    // not in v7.3.
+    SourceQuirkEntry {
+        vendor_id: 0x3703,
+        product_id: Some(0x2000),
+        bcd_device_min: None,
+        bcd_device_max: None,
+        reference_only: false,
+        flags: &[AlsaQuirkFlag::SWAP_RATES],
+        source_line: 2863,
+    },
     SourceQuirkEntry {
         vendor_id: 0x3c20,
         product_id: Some(0x3d21),
@@ -2111,7 +2141,7 @@ mod tests {
     use super::*;
     #[test]
     fn exact_rows_have_pinned_sources_and_vendor_rows_never_activate() {
-        assert_eq!(SOURCE_QUIRKS.len(), 200);
+        assert_eq!(SOURCE_QUIRKS.len(), 201);
         assert!(SOURCE_QUIRKS.iter().all(|row| row.source_line > 2200));
         assert!(resolve(0x046d, 0xffff, 0x0100).is_empty());
         assert!(resolve(0x05ac, 0x110b, 0x0100).is_empty()); // manufacturer disambiguation required
@@ -2151,6 +2181,25 @@ mod tests {
             assert_eq!(flag.behavior(), None);
             assert!(!flag.applicability().is_empty());
         }
+    }
+
+    // Pinned mainline quirks.c:2863-2864, usbaudio.h:261-264.
+    #[test]
+    fn nux_nai24_swaps_base_rates() {
+        assert_eq!(
+            AlsaQuirkFlag::SWAP_RATES.behavior(),
+            Some(Quirk::SwapBaseRate)
+        );
+        assert_eq!(resolve(0x3703, 0x2000, 0x0100), vec![Quirk::SwapBaseRate]);
+        assert!(resolve(0x3703, 0x2001, 0x0100).is_empty());
+        let row = SOURCE_QUIRKS
+            .iter()
+            .find(|row| row.vendor_id == 0x3703)
+            .unwrap();
+        assert_eq!(row.source_line, 2863);
+        assert!(row
+            .source_url()
+            .contains("7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2863"));
     }
 
     #[test]

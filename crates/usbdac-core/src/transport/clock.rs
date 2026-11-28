@@ -443,6 +443,39 @@ pub(super) fn read_audio_control_descriptors_from_raw_config(
     Some(descriptors)
 }
 
+/// The partner rate in the other base-rate family, Linux `swap_base_rate`
+/// (references/linux/sound/usb/clock.c:551-571).
+pub(super) fn swap_base_rate(rate: u32) -> u32 {
+    match rate {
+        44_100 => 48_000,
+        48_000 => 44_100,
+        88_200 => 96_000,
+        96_000 => 88_200,
+        176_400 => 192_000,
+        192_000 => 176_400,
+        other => other,
+    }
+}
+
+/// The SAM_FREQ CUR value for a rate on this device. QUIRK_FLAG_SWAP_RATES
+/// (usbaudio.h:261-264: "Send the partner rate in SET_CUR so that the device
+/// runs at the requested rate"; clock.c:612-613) swaps the value sent, and
+/// the same involution maps a GET_CUR reply back to the rate it means, so
+/// every caller (playback, capture, route probes and restores) compares and
+/// restores rates in one domain.
+pub(super) fn sam_freq_control_rate(rate: u32, swap: bool) -> u32 {
+    if swap {
+        swap_base_rate(rate)
+    } else {
+        rate
+    }
+}
+
+/// Exact fd identity under `QuirkPolicy::SourceBacked` only.
+fn swap_base_rates() -> bool {
+    settings().source_has(crate::Quirk::SwapBaseRate)
+}
+
 pub(super) fn set_sampling_frequency(
     handle: &DeviceHandle<Context>,
     interface_number: u8,
@@ -452,7 +485,16 @@ pub(super) fn set_sampling_frequency(
     let request_type = USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE;
     let value = UAC2_CLOCK_SOURCE_SAM_FREQ_CONTROL;
     let index = (interface_number as u16) | ((clock_id as u16) << 8);
-    let data = sample_rate.to_le_bytes();
+    let control_rate = sam_freq_control_rate(sample_rate, swap_base_rates());
+    if control_rate != sample_rate {
+        log_info!(
+            "[USB] SWAP_RATES: clock {} sends {} Hz for a requested {} Hz",
+            clock_id,
+            control_rate,
+            sample_rate
+        );
+    }
+    let data = control_rate.to_le_bytes();
     let transferred = itf_timed_write_control(
         handle,
         request_type,
@@ -918,7 +960,10 @@ pub(super) fn get_sampling_frequency(
             data.len()
         ));
     }
-    Ok(u32::from_le_bytes(data))
+    Ok(sam_freq_control_rate(
+        u32::from_le_bytes(data),
+        swap_base_rates(),
+    ))
 }
 
 /// UAC2 Clock Validity Control (CS_CLOCK_VALID_CONTROL = 0x02).
@@ -3908,6 +3953,20 @@ mod sampling_frequency_tests {
         );
         assert!(!terminal_links_source_directly(Some(&fallback)));
         assert!(!terminal_links_source_directly(None));
+    }
+
+    // Linux clock.c:551-571 (swap_base_rate), applied at 612-613.
+    #[test]
+    fn swap_rates_maps_each_base_rate_to_its_partner() {
+        for (rate, partner) in [(44_100, 48_000), (88_200, 96_000), (176_400, 192_000)] {
+            assert_eq!(swap_base_rate(rate), partner);
+            assert_eq!(swap_base_rate(partner), rate);
+            assert_eq!(sam_freq_control_rate(rate, true), partner);
+            assert_eq!(sam_freq_control_rate(rate, false), rate);
+        }
+        for other in [0, 8_000, 32_000, 352_800, 384_000] {
+            assert_eq!(swap_base_rate(other), other);
+        }
     }
 
     #[test]

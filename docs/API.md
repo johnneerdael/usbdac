@@ -314,9 +314,10 @@ implicit feedback keeps the configured depth.
 `PlaybackUrbFixup`, `SkipSampleRateReadback`, `SkipImplicitFeedback`,
 `MixerPlaybackMinMute`, `MixerPlaybackLinearVolume`, `RawDsd32Be`, `FixedRate`,
 `ImplicitSilenceOnEmpty`, `SkipClockSelectorWrites`,
-`IgnoreOptionalControlErrors`, `TxLengthPrefix` and `PlaybackFirst`. The last
-two act only from the scoped source-backed table: in a Rust `QuirkOverride` they
-have no effect, and the JSON config rejects them (section 11). `Quirk`
+`IgnoreOptionalControlErrors`, `TxLengthPrefix`, `PlaybackFirst` and
+`SwapBaseRate`. The last three act only from the scoped source-backed table: in
+a Rust `QuirkOverride` they have no effect, and the JSON config rejects them
+(section 11). `Quirk`
 is `#[non_exhaustive]`. Config fields set explicitly win over quirks. The built-in table has two entries (MOONDROP Dawn
 Pro; Fosi Audio DS2), both verified in the project this was extracted from.
 
@@ -1273,7 +1274,7 @@ The preflight response is `{ "configuration_id": 1, "interfaces": [2] }`.
 (which ignores the ceiling); a `startup_volume_max_db` alone means `attenuate`. Flag quirks:
 `skip_clock_validation`, `ignore_invalid_sample_rate`, `require_verified_rate`,
 `prefer_padded_24bit_transport`, `dsd_big_endian`, `dsd_bit_reverse`,
-`explicit_feedback_per_service_interval`, `set_interface_first`, `playback_urb_fixup`, `skip_sample_rate_readback`, `skip_implicit_feedback`, `mixer_playback_min_mute`, `mixer_playback_linear_volume`, `raw_dsd32_be`, `fixed_rate`, `implicit_silence_on_empty`, `skip_clock_selector_writes`, and `ignore_optional_control_errors`. Valued quirks are one-entry objects: `{"settle_delay_ms": n}`, `{"control_message_delay_us": n}`, `{"interface_delay_ms": n}`, and `{"dsd_subslot_size": n}`. Generic host overrides `tx_length_prefix` and `playback_first` are rejected; their scoped source-backed profiles have separate admission. Unknown quirks are rejected.
+`explicit_feedback_per_service_interval`, `set_interface_first`, `playback_urb_fixup`, `skip_sample_rate_readback`, `skip_implicit_feedback`, `mixer_playback_min_mute`, `mixer_playback_linear_volume`, `raw_dsd32_be`, `fixed_rate`, `implicit_silence_on_empty`, `skip_clock_selector_writes`, and `ignore_optional_control_errors`. Valued quirks are one-entry objects: `{"settle_delay_ms": n}`, `{"control_message_delay_us": n}`, `{"interface_delay_ms": n}`, and `{"dsd_subslot_size": n}`. Generic host overrides `tx_length_prefix`, `playback_first` and `swap_base_rate` are rejected; their scoped source-backed profiles have separate admission. Unknown quirks are rejected.
 
 **Stream request** (`dacNegotiate`):
 
