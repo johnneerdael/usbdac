@@ -2051,7 +2051,10 @@ applies) such a flush (`transport/iface_reset.rs`,
    (`require_verified_rate` off, or on with `SkipClockValidation`,
    `ALLOW_UNUSABLE_AFTER_SUCCESSFUL_SET` or the UAC1 `GET_SAMPLE_RATE` rule);
    DSD, DoP, a failed SET, any other device under `require_verified_rate` and
-   every stream of a device with the `RequireVerifiedRate` quirk fail;
+   every stream of a device with the `RequireVerifiedRate` quirk fail. When
+   the open had no read-back proof, a replayed SET that fails goes to the
+   same gate as a failed SET with no proof, so it fails the stream, as Linux
+   fails the prepare (`clock.c:485-492`, LIFE2-2);
 5. restarts the feedback polls with a fresh lease (the deadline measured from
    the restart, lock withheld until a new report), and lets the output loop
    retire the cancelled transfers and refill them.

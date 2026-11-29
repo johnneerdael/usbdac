@@ -214,6 +214,19 @@ pub(super) fn reset_interface(
     }
     let set_succeeded = set_result.is_ok();
     if !replay.read_back {
+        // The open admitted this rate on an acknowledged SET alone, so a
+        // failed replay leaves no rate evidence. Linux fails the prepare on
+        // it (references/linux/sound/usb/clock.c:485-492); hand it to the
+        // open's gate, which refuses a failed SET with no proof (LIFE2-2).
+        if let Err(error) = set_result {
+            return Ok(ResetOutcome::RateUnverified(LostRateProof {
+                reason: format!(
+                    "UAC1 rate SET_CUR failed after the interface reset and the open had no read-back proof: {error}"
+                ),
+                set_succeeded: false,
+                reported: None,
+            }));
+        }
         return Ok(ResetOutcome::Restored);
     }
     match bus.get_uac1_rate(plan.interface, replay.endpoint) {
@@ -500,6 +513,42 @@ mod tests {
         };
         assert_eq!(
             reset_interface(&uac1_plan(true), &mut device),
+            Ok(ResetOutcome::Restored)
+        );
+    }
+
+    // LIFE2-2: with no read-back proof from the open, a failed replayed SET
+    // leaves no rate evidence at all. Linux fails the prepare on it
+    // (references/linux/sound/usb/clock.c:485-492); the open's gate refuses
+    // the same evidence (`attempted && !succeeded`), so the reset must hand
+    // it to that gate instead of reporting the rate restored.
+    #[test]
+    fn a_failed_uac1_set_without_read_back_proof_is_not_restored() {
+        let mut device = FakeDevice {
+            set_rate_error: Some("Broken pipe (os error 32)".into()),
+            ..Default::default()
+        };
+        let outcome = reset_interface(&uac1_plan(false), &mut device);
+        let Ok(ResetOutcome::RateUnverified(proof)) = outcome else {
+            panic!("a failed SET without proof was reported {outcome:?}");
+        };
+        assert!(!proof.set_succeeded && proof.reported.is_none());
+        // No GET is sent: the open never had a read-back to repeat.
+        assert_eq!(
+            device.requests.last(),
+            Some(&Request::SetRate(0x01, 48_000))
+        );
+        let relaxed = crate::DacConfig {
+            require_verified_rate: false,
+            ..crate::DacConfig::default()
+        };
+        with_config(relaxed, || {
+            assert!(admit_unverified_after_reset(&proof, 48_000, false).is_err());
+        });
+        // An acknowledged SET without proof is restored as before.
+        let mut device = FakeDevice::default();
+        assert_eq!(
+            reset_interface(&uac1_plan(false), &mut device),
             Ok(ResetOutcome::Restored)
         );
     }
