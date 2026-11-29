@@ -2170,6 +2170,7 @@ pub(super) fn configure_capture_endpoint_guarded(
         // decides what an unusable read-back admits, as on playback.
         let usable = |read: Option<u32>| read.filter(|rate| *rate > 0);
         let multiplied = clock::has_multiplier(Some(&choice));
+        let pass_through = clock::has_pass_through_multiplier(Some(&choice));
         let original_source = usable(
             get_sampling_frequency(&claimed.handle, candidate.control, choice.source_id).ok(),
         );
@@ -2220,6 +2221,7 @@ pub(super) fn configure_capture_endpoint_guarded(
                 matches!(
                     hop.kind,
                     crate::clock_resolution::ClockHopKind::RateMultiplier { .. }
+                        | crate::clock_resolution::ClockHopKind::PassThroughMultiplier
                 )
             }) && !clock::stop_complete_capture_clock_function(claimed, candidate.interface)
                 .map_err(Error::Control)?
@@ -2267,8 +2269,14 @@ pub(super) fn configure_capture_endpoint_guarded(
         // failed read refuses (clock.c:279-287); a FALSE reading goes to the
         // gate with the read-back, as on playback (ruling 7).
         let valid = capture_validity_evidence(claimed, candidate, &choice, source, rate, reported)?;
-        let verified_before =
-            uac2_capture_rate_admission(rate, reported, attempted, !valid, multiplied)?;
+        let verified_before = uac2_capture_rate_admission(
+            rate,
+            reported,
+            attempted,
+            !valid,
+            multiplied,
+            pass_through,
+        )?;
         if !claimed
             .try_set_alternate_setting(candidate.interface, candidate.alternate)
             .map_err(|error| {
@@ -2301,8 +2309,14 @@ pub(super) fn configure_capture_endpoint_guarded(
         let reported = usable(get_wire_frequency(&claimed.handle, clock, Some(&choice)).ok());
         // The same rules after the switch (CLK2-1, CAP2-2).
         let valid = capture_validity_evidence(claimed, candidate, &choice, source, rate, reported)?;
-        let verified_after =
-            uac2_capture_rate_admission(rate, reported, attempted, !valid, multiplied)?;
+        let verified_after = uac2_capture_rate_admission(
+            rate,
+            reported,
+            attempted,
+            !valid,
+            multiplied,
+            pass_through,
+        )?;
         rate_verified = verified_before && verified_after;
         if !rate_verified {
             log_warn!(
@@ -2508,6 +2522,7 @@ pub(super) fn swap_capture_gate(requested: u32, multiplied: bool) -> Result<(), 
             requested,
             post_alt_mismatch: false,
             multiplied,
+            pass_through: false,
             dsd: false,
         },
         false,
@@ -2599,6 +2614,7 @@ pub(super) fn uac1_endpoint_rate_gate(
             requested,
             post_alt_mismatch: false,
             multiplied: false,
+            pass_through: false,
             dsd: false,
         },
         false,
@@ -2662,6 +2678,7 @@ pub(super) fn uac2_capture_rate_admission(
     attempted: bool,
     invalid: bool,
     multiplied: bool,
+    pass_through: bool,
 ) -> Result<bool, Error> {
     let reported = reported.filter(|rate| *rate > 0);
     let evidence = stream_open::ClockEvidence {
@@ -2674,6 +2691,7 @@ pub(super) fn uac2_capture_rate_admission(
         requested,
         post_alt_mismatch: false,
         multiplied,
+        pass_through,
         dsd: false,
     };
     let validity = if invalid {
@@ -7270,17 +7288,17 @@ mod uac1_capture_rate_tests {
     fn uac2_capture_follows_the_playback_rate_gate() {
         with_device(DacConfig::default(), 0x1209, 0x0001, || {
             assert_eq!(
-                uac2_capture_rate_admission(48_000, Some(48_000), true, false, false),
+                uac2_capture_rate_admission(48_000, Some(48_000), true, false, false, false),
                 Ok(true)
             );
             assert_eq!(
-                uac2_capture_rate_admission(48_000, Some(48_000), false, false, true),
+                uac2_capture_rate_admission(48_000, Some(48_000), false, false, true, false),
                 Ok(true)
             );
             for reported in [None, Some(0)] {
                 assert_eq!(
                     unverified(uac2_capture_rate_admission(
-                        48_000, reported, true, false, false
+                        48_000, reported, true, false, false, false
                     )),
                     Some(None)
                 );
@@ -7290,16 +7308,34 @@ mod uac1_capture_rate_tests {
                 Some(48_000),
                 true,
                 true,
+                false,
                 false
             ))
             .is_some());
             // A 48 kHz root under a 2:1 path is not 96 kHz wire timing.
-            assert!(uac2_capture_rate_admission(96_000, Some(48_000), true, false, true).is_err());
+            assert!(
+                uac2_capture_rate_admission(96_000, Some(48_000), true, false, true, false)
+                    .is_err()
+            );
+            // CLK-7: behind a pass-through multiplier even an exact read-back
+            // is not verification, and the default refuses it.
+            assert!(
+                uac2_capture_rate_admission(48_000, Some(48_000), true, false, true, true).is_err()
+            );
         });
         let relaxed = DacConfig {
             require_verified_rate: false,
             ..DacConfig::default()
         };
+        with_device(relaxed.clone(), 0x1209, 0x0001, || {
+            assert_eq!(
+                uac2_capture_rate_admission(48_000, Some(48_000), true, false, true, true),
+                Ok(false)
+            );
+            assert!(
+                uac2_capture_rate_admission(48_000, Some(44_100), true, false, true, true).is_err()
+            );
+        });
         let policy = DacConfig {
             clock_readback_policy:
                 crate::config::ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet,
@@ -7309,7 +7345,7 @@ mod uac1_capture_rate_tests {
             with_device(config, 0x1209, 0x0001, || {
                 for reported in [None, Some(0)] {
                     assert_eq!(
-                        uac2_capture_rate_admission(48_000, reported, true, false, false),
+                        uac2_capture_rate_admission(48_000, reported, true, false, false, false),
                         Ok(false)
                     );
                 }
@@ -7319,18 +7355,19 @@ mod uac1_capture_rate_tests {
                         Some(44_100),
                         true,
                         false,
+                        false,
                         false
                     )),
                     Some(Some(44_100))
                 );
                 assert!(unverified(uac2_capture_rate_admission(
-                    48_000, None, false, false, false
+                    48_000, None, false, false, false, false
                 ))
                 .is_some());
-                assert!(
-                    unverified(uac2_capture_rate_admission(48_000, None, true, false, true))
-                        .is_some()
-                );
+                assert!(unverified(uac2_capture_rate_admission(
+                    48_000, None, true, false, true, false
+                ))
+                .is_some());
                 assert!(clock::capture_unverified_rate_admitted(false));
                 assert!(!clock::capture_unverified_rate_admitted(true));
             });
@@ -7339,10 +7376,12 @@ mod uac1_capture_rate_tests {
         // false or SkipClockValidation admit it unverified (ruling 7).
         with_device(relaxed, 0x1209, 0x0001, || {
             assert_eq!(
-                uac2_capture_rate_admission(48_000, Some(48_000), true, true, false),
+                uac2_capture_rate_admission(48_000, Some(48_000), true, true, false, false),
                 Ok(false)
             );
-            assert!(uac2_capture_rate_admission(48_000, Some(48_000), true, true, true).is_err());
+            assert!(
+                uac2_capture_rate_admission(48_000, Some(48_000), true, true, true, false).is_err()
+            );
         });
         let skip = DacConfig {
             quirks: vec![crate::config::QuirkOverride {
@@ -7355,11 +7394,11 @@ mod uac1_capture_rate_tests {
         };
         with_device(skip, 0x1209, 0x0001, || {
             assert_eq!(
-                uac2_capture_rate_admission(48_000, Some(48_000), false, true, false),
+                uac2_capture_rate_admission(48_000, Some(48_000), false, true, false, false),
                 Ok(false)
             );
             assert_eq!(
-                uac2_capture_rate_admission(48_000, None, true, false, false),
+                uac2_capture_rate_admission(48_000, None, true, false, false, false),
                 Ok(false)
             );
         });
@@ -7375,10 +7414,13 @@ mod uac1_capture_rate_tests {
         };
         with_device(strict, 0x1209, 0x0001, || {
             assert!(unverified(uac2_capture_rate_admission(
-                48_000, None, true, false, false
+                48_000, None, true, false, false, false
             ))
             .is_some());
-            assert!(uac2_capture_rate_admission(48_000, Some(48_000), true, true, false).is_err());
+            assert!(
+                uac2_capture_rate_admission(48_000, Some(48_000), true, true, false, false)
+                    .is_err()
+            );
             assert!(!clock::capture_unverified_rate_admitted(false));
         });
     }

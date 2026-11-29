@@ -142,6 +142,9 @@ pub(super) struct ClockEvidence {
     pub(super) requested: u32,
     pub(super) post_alt_mismatch: bool,
     pub(super) multiplied: bool,
+    /// CLK-7: the clock path passes a multiplier with no ratio controls, so
+    /// the source was programmed 1:1 and no read-back proves the wire rate.
+    pub(super) pass_through: bool,
     pub(super) dsd: bool,
 }
 
@@ -158,6 +161,9 @@ pub(super) enum ClockGate {
 /// and DSD (native or DoP) still require exact live evidence.
 pub(super) fn rate_gate(evidence: &ClockEvidence, validity_downgraded: bool) -> ClockGate {
     let e = evidence;
+    if e.pass_through {
+        return pass_through_gate(e);
+    }
     if e.verified && !(e.clock_present && e.attempted && !e.succeeded) {
         return ClockGate::Verified;
     }
@@ -189,6 +195,36 @@ pub(super) fn rate_gate(evidence: &ClockEvidence, validity_downgraded: bool) -> 
         || (!unverified_tier && (e.clock_present || settings().require_verified_rate()))
         || e.multiplied
         || e.dsd
+    {
+        ClockGate::Refused
+    } else {
+        ClockGate::Unverified
+    }
+}
+
+/// CLK-7: a clock behind a Clock Multiplier with no ratio controls. Linux
+/// passes the rate through (references/linux/sound/usb/clock.c:434-439) and
+/// plays; the ratio is unknown (UAC2 §4.7.2.3 lets both controls be absent,
+/// uac2_audio20.txt:2622-2626), so no read-back proves the wire rate and the
+/// stream is never verified. Like any multiplied clock without exact
+/// evidence it is refused under the default `require_verified_rate = true`;
+/// the host's `require_verified_rate = false` admits it rate-unverified.
+/// A failed SET, no evidence at all (neither an acknowledged SET nor a
+/// read-back), a positive different source rate, DSD and
+/// `Quirk::RequireVerifiedRate` refuse. Clock Validity FALSE refuses only
+/// where the validity rule would (it is admitted by the same opt-out).
+fn pass_through_gate(e: &ClockEvidence) -> ClockGate {
+    let known_mismatch = e
+        .reported
+        .is_some_and(|rate| rate > 0 && rate != e.requested);
+    let evidence = (e.attempted && e.succeeded) || e.reported.is_some_and(|rate| rate > 0);
+    if !evidence
+        || known_mismatch
+        || e.post_alt_mismatch
+        || (e.attempted && !e.succeeded)
+        || e.dsd
+        || settings().has(crate::Quirk::RequireVerifiedRate)
+        || settings().config.require_verified_rate
     {
         ClockGate::Refused
     } else {
@@ -536,6 +572,9 @@ fn start_stream_inner_with_capture(
         clock_choice.as_ref().map(|(_, choice)| choice)
     };
     let multiplied_clock = has_multiplier(uac2_choice);
+    // CLK-7: a multiplier without ratio controls; the source is programmed
+    // 1:1 (`apply_wire_frequency`) and the stream is never rate-verified.
+    let pass_through_clock = has_pass_through_multiplier(uac2_choice);
     if let Err(error) = uac2_clock_ratio(uac2_choice) {
         duplex::cleanup_claimed(claimed_handle, attachment.as_ref(), None, lock_requested);
         return Err(Error::Transfer(error));
@@ -801,7 +840,10 @@ fn start_stream_inner_with_capture(
                     playback_format.sample_rate,
                     clock_settle_delay_ms,
                 );
-                clock_control_attempted = !(multiplied_clock
+                // A multiplied clock with a known ratio is only read; one
+                // behind a pass-through multiplier is programmed (CLK-7).
+                let read_only_multiplier = multiplied_clock && !pass_through_clock;
+                clock_control_attempted = !(read_only_multiplier
                     || clock_outcome.clock_ok && !clock_outcome.set_cur_succeeded);
                 clock_control_succeeded = clock_outcome.set_cur_succeeded;
                 reported_sample_rate = clock_outcome.reported_sample_rate;
@@ -1549,8 +1591,9 @@ fn start_stream_inner_with_capture(
         validity
     });
     // A SWAP_RATES read-back is never rate proof, on any clock path
-    // (references/linux/sound/usb/clock.c:672-677).
-    if clock.is_some() && swap_base_rates() {
+    // (references/linux/sound/usb/clock.c:672-677), nor is a source read-back
+    // behind a multiplier whose ratio is unknown (CLK-7, clock.c:434-439).
+    if clock.is_some() && (swap_base_rates() || pass_through_clock) {
         clock_verification_passed = false;
     }
     let (gate, downgrade_reason) = clock_admission(
@@ -1564,6 +1607,7 @@ fn start_stream_inner_with_capture(
             requested: playback_format.sample_rate,
             post_alt_mismatch,
             multiplied: multiplied_clock,
+            pass_through: pass_through_clock,
             dsd: playback_format.dsd_transport != DsdTransportMode::None,
         },
         post_switch_validity.as_ref(),
@@ -2202,6 +2246,7 @@ mod active_validity_tests {
             requested: 48_000,
             post_alt_mismatch: false,
             multiplied: false,
+            pass_through: false,
             dsd: false,
         }
     }
@@ -2209,6 +2254,111 @@ mod active_validity_tests {
     // A post-switch FALSE goes through the same gate as any unverified clock:
     // refused when a verified rate is required (the default), for DSD/DoP, a
     // multiplied clock or Quirk::RequireVerifiedRate; admitted otherwise.
+    #[test]
+    fn a_pass_through_multiplier_is_never_verified_and_needs_the_hosts_opt_out() {
+        // CLK-7: Linux passes the rate through a multiplier with no ratio
+        // controls (clock.c:434-439); an exact source read-back proves no
+        // wire rate, so it is refused by default, like any multiplied clock
+        // without exact evidence, and rate-unverified under
+        // require_verified_rate = false.
+        let pass_through = ClockEvidence {
+            multiplied: true,
+            pass_through: true,
+            ..verified_pcm()
+        };
+        with_config(DacConfig::default(), || {
+            assert_eq!(rate_gate(&pass_through, false), ClockGate::Refused);
+            assert_eq!(
+                clock_admission(pass_through, Some(&ProgrammedClockValidity::Valid)).0,
+                ClockGate::Refused
+            );
+        });
+        // An acknowledged SET alone (unusable read-back) is not admitted by
+        // AllowUnusableAfterSuccessfulSet or SkipClockValidation: those
+        // waive a read-back, not an unknown ratio.
+        let policy = DacConfig {
+            clock_readback_policy:
+                crate::config::ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet,
+            ..DacConfig::default()
+        };
+        with_config(policy, || {
+            let unread = ClockEvidence {
+                reported: None,
+                verified: false,
+                ..pass_through
+            };
+            assert_eq!(rate_gate(&unread, false), ClockGate::Refused);
+        });
+        let lenient = DacConfig {
+            require_verified_rate: false,
+            ..DacConfig::default()
+        };
+        with_config(lenient.clone(), || {
+            assert_eq!(rate_gate(&pass_through, false), ClockGate::Unverified);
+            let unread = ClockEvidence {
+                reported: None,
+                verified: false,
+                ..pass_through
+            };
+            assert_eq!(rate_gate(&unread, false), ClockGate::Unverified);
+            // A source already at the rate, read back, with no SET sent.
+            let unset = ClockEvidence {
+                attempted: false,
+                succeeded: false,
+                ..pass_through
+            };
+            assert_eq!(rate_gate(&unset, false), ClockGate::Unverified);
+            assert_eq!(
+                clock_admission(pass_through, Some(&ProgrammedClockValidity::Invalid)).0,
+                ClockGate::Unverified
+            );
+            for refused in [
+                ClockEvidence {
+                    succeeded: false,
+                    ..pass_through
+                },
+                ClockEvidence {
+                    reported: Some(44_100),
+                    verified: false,
+                    ..pass_through
+                },
+                ClockEvidence {
+                    post_alt_mismatch: true,
+                    ..pass_through
+                },
+                ClockEvidence {
+                    dsd: true,
+                    ..pass_through
+                },
+                ClockEvidence {
+                    attempted: false,
+                    succeeded: false,
+                    reported: None,
+                    verified: false,
+                    ..pass_through
+                },
+            ] {
+                assert_eq!(
+                    rate_gate(&refused, false),
+                    ClockGate::Refused,
+                    "{refused:?}"
+                );
+            }
+        });
+        let quirk = DacConfig {
+            quirks: vec![QuirkOverride {
+                vendor_id: 1,
+                product_id: 2,
+                name_contains: None,
+                quirks: vec![crate::Quirk::RequireVerifiedRate],
+            }],
+            ..lenient
+        };
+        with_config(quirk, || {
+            assert_eq!(rate_gate(&pass_through, false), ClockGate::Refused);
+        });
+    }
+
     #[test]
     fn invalid_after_switch_is_gated_like_any_unverified_clock() {
         let invalid = Some(&ProgrammedClockValidity::Invalid);
@@ -2359,6 +2509,7 @@ mod get_sample_rate_default_tests {
             requested: 44_100,
             post_alt_mismatch: false,
             multiplied: false,
+            pass_through: false,
             dsd: false,
         };
         assert_eq!(rate_gate(&skipped, false), ClockGate::Unverified);
@@ -2455,6 +2606,7 @@ mod get_sample_rate_default_tests {
                 requested: rate,
                 post_alt_mismatch: false,
                 multiplied: false,
+                pass_through: false,
                 dsd: false,
             },
             None,

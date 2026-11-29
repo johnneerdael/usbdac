@@ -1742,6 +1742,28 @@ clock hops before pairing an implicit feedback source. Independent
 duplex streams with different wire rates can share a root only if
 their requested rates resolve to the same source frequency.
 
+A multiplier that has neither control (bmControls `0x00`; UAC 2.0
+§4.7.2.3 lets both be absent, `references/usb-if/text/uac2_audio20.txt`
+2622-2626) has no ratio to read. Linux treats every multiplier as a
+pass-through (`references/linux/sound/usb/clock.c` 434-439, "FIXME:
+multipliers only act as pass-thru element") and programs the source at
+the terminal rate. usbdac now does the same for such a multiplier
+(CLK-7, `ClockHopKind::PassThroughMultiplier`): the route is planned
+and its source programmed 1:1 for playback, capture and duplex, with
+the usual SET, read-back and Clock Validity checks, but the rate is
+never reported verified, because no read-back proves the wire rate.
+Like any multiplied clock without exact evidence it is refused under
+the default `requireVerifiedRate = true`. With `requireVerifiedRate`
+off it plays or records rate-unverified (`CompatibilityFallback`
+`unverified_clock`, `rateVerified` false), never bit-perfect. A failed
+SET, a different positive source rate, DSD, a `RequireVerifiedRate`
+quirk and the fixed-clock fallback still refuse. The other read-back
+opt-outs (`ALLOW_UNUSABLE_AFTER_SUCCESSFUL_SET`, `SkipClockValidation`)
+waive a read-back, not an unknown ratio, so they do not admit it, and
+a capture source behind it must have a readable original. A
+multiplier with only one of its two controls stays refused. ADC3
+multipliers are unchanged.
+
 Acceptance needs a UAC2 device with a readable multiplier and a
 non-unit ratio. Trace the requested endpoint rate, the derived root
 SET_CUR, and the rate read back after alternate activation. Verify the

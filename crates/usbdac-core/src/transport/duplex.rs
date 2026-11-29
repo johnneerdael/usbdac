@@ -1124,6 +1124,7 @@ impl Attachment {
             // Its existing clock transaction has already selected the wire rate.
             let choice = input_clock(claimed, &self.endpoint);
             let multiplied = clock::has_multiplier(choice.as_ref());
+            let pass_through = clock::has_pass_through_multiplier(choice.as_ref());
             let reported = if let Some(route) = self.endpoint.adc3_route.as_ref() {
                 adc3::verify_adc3_rate_route(&claimed.handle, route).map_err(Error::Control)?;
                 if let Some(clock) = choice.as_ref() {
@@ -1172,6 +1173,7 @@ impl Attachment {
                     session::playback_clock_set_acknowledged(),
                     false,
                     multiplied,
+                    pass_through,
                 )?;
                 self.rate_verified.store(verified, Ordering::Release);
             } else if reported != Some(self.endpoint.format.sample_rate()) {
@@ -1472,6 +1474,7 @@ impl Attachment {
                         matches!(
                             hop.kind,
                             crate::clock_resolution::ClockHopKind::RateMultiplier { .. }
+                                | crate::clock_resolution::ClockHopKind::PassThroughMultiplier
                         )
                     }) && !clock::stop_complete_capture_clock_function(
                         claimed,
