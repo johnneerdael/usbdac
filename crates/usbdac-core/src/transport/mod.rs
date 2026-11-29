@@ -143,6 +143,7 @@ mod adc3;
 pub(crate) mod api;
 mod capture_rate;
 pub(crate) mod capture_stream;
+mod capture_sync;
 pub(crate) mod duplex;
 use adc3::*;
 mod alternate_controls;
