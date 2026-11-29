@@ -495,6 +495,16 @@ pub(super) fn set_clock_verification(
     }
 }
 
+/// Whether this session's playback open sent its clock an acknowledged rate
+/// SET (`set_clock_verification`). A duplex capture on the same clock counts
+/// that SET as the attempt its rate gate needs (CAP2-2).
+pub(super) fn playback_clock_set_acknowledged() -> bool {
+    SESSION_STATE
+        .lock()
+        .as_ref()
+        .is_some_and(|state| state.clock_control_attempted && state.clock_control_succeeded)
+}
+
 pub(super) fn invalidate_clock_verification() {
     if let Some(state) = SESSION_STATE.lock().as_mut() {
         state.clock_verification_passed = false;

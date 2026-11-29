@@ -297,6 +297,7 @@ pub(super) fn admit_unverified_after_reset(
         requested,
         post_alt_mismatch: false,
         multiplied: false,
+        pass_through: false,
         dsd,
     };
     match rate_gate(&evidence, false) {

@@ -937,6 +937,54 @@ pub(super) fn negotiate_playback_format(
                     clock.clock_id,
                     clock.interface_number,
                 );
+                if has_pass_through_multiplier(clock_choice.as_ref()) {
+                    // CLK-7: the source took the rate 1:1 through a multiplier
+                    // with no ratio controls, as Linux passes it
+                    // (references/linux/sound/usb/clock.c:434-439). No
+                    // read-back proves the wire rate: the open's gate admits
+                    // it rate-unverified only under require_verified_rate =
+                    // false, and never takes a fixed-clock fallback.
+                    if let Some(refusal) =
+                        programmed_clock_refusal(&clock_outcome, requested_format.sample_rate)
+                    {
+                        return Err(refusal);
+                    }
+                    let gate = super::stream_open::rate_gate(
+                        &super::stream_open::ClockEvidence {
+                            is_uac1: false,
+                            clock_present: true,
+                            attempted: clock_outcome.write_attempted
+                                || clock_outcome.set_cur_succeeded,
+                            succeeded: clock_outcome.set_cur_succeeded,
+                            verified: false,
+                            reported: clock_outcome.reported_sample_rate,
+                            requested: requested_format.sample_rate,
+                            post_alt_mismatch: false,
+                            multiplied: true,
+                            pass_through: true,
+                            dsd: requested_format.dsd_transport != DsdTransportMode::None,
+                        },
+                        false,
+                    );
+                    if gate != super::stream_open::ClockGate::Unverified {
+                        return Err(Error::ClockUnverified {
+                            requested_hz: requested_format.sample_rate,
+                            reported_hz: clock_outcome
+                                .reported_sample_rate
+                                .filter(|rate| *rate > 0),
+                        });
+                    }
+                    dac_mode = DacMode::FullControl;
+                    set_effective_playback_format(requested_format);
+                    set_dac_mode(dac_mode);
+                    set_clock_verification(
+                        true,
+                        clock_outcome.set_cur_succeeded,
+                        false,
+                        clock_outcome.reported_sample_rate.filter(|rate| *rate > 0),
+                    );
+                    return Ok(requested_format);
+                }
                 let unusable_after_set = clock_outcome.set_cur_succeeded
                     && clock_outcome
                         .reported_sample_rate
@@ -1059,7 +1107,11 @@ pub(super) fn negotiate_playback_format(
                 });
             }
 
-            if has_multiplier(clock_choice.as_ref()) && current_rate.is_none() {
+            // CLK-7: with an unknown ratio no current rate proves the wire
+            // cadence, so a pass-through route has no fixed-clock fallback.
+            if has_pass_through_multiplier(clock_choice.as_ref())
+                || has_multiplier(clock_choice.as_ref()) && current_rate.is_none()
+            {
                 return Err(Error::ClockUnverified {
                     requested_hz: requested_format.sample_rate,
                     reported_hz: reported_rate,

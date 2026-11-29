@@ -525,12 +525,16 @@ The first CS_ENDPOINT descriptor found decides.
   default. Linux plays it at whatever rate the device runs.
 - **Capture (CAP-6).** A record found after the other endpoint or before the
   endpoints is used as the data endpoint's own, so the activation proof
-  reads it. Capture keeps its stricter rules: a multi-rate alternate with
-  no record at all, or with a record that is not exactly 7 bytes, is
-  still not offered.
-- **UAC1 duplex.** The playback endpoint's record is still proved from the
-  bytes after that endpoint, so a duplex stream on a device whose playback
-  record is misplaced or oversized is refused.
+  reads it. A record of 7 bytes or more is read. Capture keeps its
+  stricter rules: a multi-rate alternate with no record at all, or with a
+  record shorter than 7 bytes, is still not offered.
+- **UAC1 duplex.** The playback endpoint's record is found and read as for
+  playback: searched in the same three places, 7 bytes or more, and none
+  (or a short one, or another subtype) means no rate control. The
+  playback AS_GENERAL, here and in the playback rate profile, is read at 7
+  bytes or more, as Linux reads it (`stream.c` 744), not exactly 7. A
+  found record with reserved bmAttributes bits or a bLockDelayUnits above
+  2 is still refused, as on capture.
 
 ### Host-paced UAC1 capture without a rate control
 
@@ -564,14 +568,16 @@ proof before delivering audio. If timing or frame-count proof is lost,
 suppress capture until it recovers or the bounded deadline expires.
 A single packet with an error status, or one that is not whole frames,
 does not lose the proof: it is left out of the measurement (no frames
-and no service time). An error-status packet's frames are dropped and
-counted in `failed_packets`; a packet that ends in a partial frame keeps
-its whole frames, as Linux trims it (`pcm.c` 1364-1366), and is counted
-in `malformed_packets`. Linux logs such a packet and keeps streaming
-(`retire_capture_urb`, `references/linux/sound/usb/pcm.c` 1335-1339);
-unlike Linux, which still copies an error-status packet's bytes, usbdac
-drops them, because a CRC or protocol error leaves no trustworthy
-payload (ruling 28). A packet whose submitted
+and no service time). Both keep their whole frames, as Linux trims a
+packet to whole frames (`pcm.c` 1364-1366) and only logs an error status
+before copying its bytes (`retire_capture_urb`,
+`references/linux/sound/usb/pcm.c` 1335-1373). An error-status packet
+is counted in `failed_packets`, a packet that ends in a partial frame
+in `malformed_packets`, and their delivered frames in `captured_frames`.
+A packet longer than its request is still dropped (`pcm.c` 1340-1345).
+Ruling 28 ("drop only the bad packet's frames") first dropped an
+error-status packet's bytes; CAP-4 now keeps them, as Linux does, so
+the only loss is a trailing partial frame. A packet whose submitted
 length differs from the endpoint's is a geometry change and still
 restarts the proof.
 Exercise two rates on one adaptive alternate during final hardware
@@ -725,6 +731,14 @@ sample frames. Playback primes the endpoint with silence in its wire
 format while keeping application audio queued. Capture retires the
 initial IN transfers without delivering their payload, and waits for
 its existing feedforward timing proof before counting the lock delay.
+The delay is read from the EP_GENERAL Linux finds for the endpoint
+(`stream.c` 595-610, as for the UAC1 rate control and Pitch Control):
+the first CS_ENDPOINT descriptor after the endpoint, else after the
+other endpoint, else among the interface's descriptors, at 7, 8 or 10
+bytes or more by protocol. An alternate with an unknown protocol byte
+is read as UAC1 (DESC-12). A short record, or one of another subtype,
+promises no delay; it no longer fails the open, and a later record no
+longer counts as a conflict.
 [USB-IF UAC1 §4.6.1.2](https://www.usb.org/sites/default/files/audio10.pdf),
 [USB-IF UAC2 §4.10.1.2](https://www.usb.org/sites/default/files/Audio2_with_Errata_and_ECN_through_Sep_14_2026.pdf),
 [USB-IF ADC3 §4.8.1.2 via IEC](https://webstore.iec.ch/en/publication/63921)
@@ -1727,6 +1741,28 @@ alternate activation. Compare effective ratios and overlapping raw
 clock hops before pairing an implicit feedback source. Independent
 duplex streams with different wire rates can share a root only if
 their requested rates resolve to the same source frequency.
+
+A multiplier that has neither control (bmControls `0x00`; UAC 2.0
+§4.7.2.3 lets both be absent, `references/usb-if/text/uac2_audio20.txt`
+2622-2626) has no ratio to read. Linux treats every multiplier as a
+pass-through (`references/linux/sound/usb/clock.c` 434-439, "FIXME:
+multipliers only act as pass-thru element") and programs the source at
+the terminal rate. usbdac now does the same for such a multiplier
+(CLK-7, `ClockHopKind::PassThroughMultiplier`): the route is planned
+and its source programmed 1:1 for playback, capture and duplex, with
+the usual SET, read-back and Clock Validity checks, but the rate is
+never reported verified, because no read-back proves the wire rate.
+Like any multiplied clock without exact evidence it is refused under
+the default `requireVerifiedRate = true`. With `requireVerifiedRate`
+off it plays or records rate-unverified (`CompatibilityFallback`
+`unverified_clock`, `rateVerified` false), never bit-perfect. A failed
+SET, a different positive source rate, DSD, a `RequireVerifiedRate`
+quirk and the fixed-clock fallback still refuse. The other read-back
+opt-outs (`ALLOW_UNUSABLE_AFTER_SUCCESSFUL_SET`, `SkipClockValidation`)
+waive a read-back, not an unknown ratio, so they do not admit it, and
+a capture source behind it must have a readable original. A
+multiplier with only one of its two controls stays refused. ADC3
+multipliers are unchanged.
 
 Acceptance needs a UAC2 device with a readable multiplier and a
 non-unit ratio. Trace the requested endpoint rate, the derived root
