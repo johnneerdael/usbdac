@@ -30,7 +30,7 @@ pub(super) fn descriptor_revision(raw: &libusb1_sys::libusb_device_descriptor) -
 
 /// The raw bcdDevice of `device` (LIFE-7), read through libusb's cached
 /// device descriptor rather than rusb's decimal `Version`.
-pub(super) fn device_revision<T: rusb::UsbContext>(device: &rusb::Device<T>) -> u16 {
+pub(crate) fn device_revision<T: rusb::UsbContext>(device: &rusb::Device<T>) -> u16 {
     let mut raw = std::mem::MaybeUninit::<libusb1_sys::libusb_device_descriptor>::uninit();
     // SAFETY: `device` keeps its libusb_device referenced for this borrow, and
     // libusb_get_device_descriptor only copies the cached descriptor into
