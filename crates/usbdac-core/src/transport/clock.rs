@@ -250,6 +250,7 @@ pub(super) fn apply_wire_frequency(
         write_attempted: false,
         uncertain_write_seen: false,
         clock_invalid: false,
+        validity_unestablished: false,
         message,
     })
 }
@@ -277,7 +278,8 @@ pub(super) fn withhold_swap_rates_verification(outcome: ClockApplyOutcome) -> Cl
 }
 
 /// A programmed-clock result no rate fallback may soften: the clock was
-/// neither written nor proven, or it reports itself invalid at the rate.
+/// neither written nor proven, it reports itself invalid at the rate, or its
+/// validity could not be established once the rate read back.
 pub(super) fn programmed_clock_refusal(
     outcome: &ClockApplyOutcome,
     requested_hz: u32,
@@ -286,12 +288,16 @@ pub(super) fn programmed_clock_refusal(
     // which would report the readback as verified: ALSA returns -ENXIO
     // (references/linux/sound/usb/clock.c:692-694); UAC2 §5.2.5.1.2
     // (uac2_audio20.txt:5328-5329) defines FALSE as "clock invalid".
-    (!outcome.set_cur_succeeded && !outcome.clock_ok || outcome.clock_invalid).then(|| {
-        Error::ClockUnverified {
+    // CLK2-2: nor may a clock whose advertised validity read fails, which
+    // Linux also refuses with -ENXIO (clock.c:279-287 then 692-694; UAC2
+    // §5.2.5.1.2, uac2_audio20.txt:5327-5332, allows only TRUE or FALSE).
+    (!outcome.set_cur_succeeded && !outcome.clock_ok
+        || outcome.clock_invalid
+        || outcome.validity_unestablished)
+        .then(|| Error::ClockUnverified {
             requested_hz,
             reported_hz: outcome.reported_sample_rate.filter(|rate| *rate > 0),
-        }
-    })
+        })
 }
 
 /// Resolve and prove the stream's current AudioControl clock and cadence.
@@ -1680,8 +1686,11 @@ struct ValidityFailure {
 
 /// Clock Validity after the rate is in place. An advertised control must read
 /// TRUE (or meet ALSA's single-rate exception). An unreported one is accepted
-/// on an exact frequency readback when RANGE answered, or in the
-/// malformed-descriptor fallback.
+/// on the exact frequency readback the caller already has, as ALSA assumes a
+/// source without a readable control valid (clock.c:271-274). CLK2-2: this
+/// once also required an answered RANGE, a guard the FixedClock fallback
+/// bypassed with the same readback; whether RANGE answered says nothing
+/// about validity.
 fn programmed_validity_established(
     io: &mut impl SamplingFrequencyIo,
     source: Option<Uac2ClockSource>,
@@ -1705,7 +1714,7 @@ fn programmed_validity_established(
             );
             Ok(())
         }
-        ProgrammedClockValidity::Unreported if source.is_none() || ranges.is_some() => {
+        ProgrammedClockValidity::Unreported => {
             log_info!(
                 "[USB] Clock {}: validity unreported; exact {} Hz frequency verified",
                 clock_id,
@@ -1745,6 +1754,7 @@ fn read_only_sampling_frequency(
         write_attempted: false,
         uncertain_write_seen: false,
         clock_invalid: false,
+        validity_unestablished: false,
         message: Some(message),
     };
     let current = match io.read_rate() {
@@ -1778,6 +1788,7 @@ fn read_only_sampling_frequency(
     ) {
         return ClockApplyOutcome {
             clock_invalid: failure.invalid,
+            validity_unestablished: !failure.invalid,
             ..refused(Some(current), failure.message)
         };
     }
@@ -1795,6 +1806,7 @@ fn read_only_sampling_frequency(
         write_attempted: false,
         uncertain_write_seen: false,
         clock_invalid: false,
+        validity_unestablished: false,
         message: Some("read-only sampling frequency verified by readback; no SET sent".into()),
     }
 }
@@ -1860,6 +1872,7 @@ fn program_sampling_frequency(
                 write_attempted: false,
                 uncertain_write_seen: false,
                 clock_invalid: false,
+                validity_unestablished: false,
                 message: Some(format!(
                     "Requested {} Hz is not supported by clock {} on interface {}; supported rates: {}",
                     sample_rate,
@@ -1932,6 +1945,7 @@ fn program_sampling_frequency(
                         write_attempted: false,
                         uncertain_write_seen: false,
                         clock_invalid: false,
+                        validity_unestablished: false,
                         message: Some(
                             "fixed descriptor and live clock proof; no SET required".into(),
                         ),
@@ -1966,10 +1980,14 @@ fn program_sampling_frequency(
     // Set only by the last attempt: its rate read back exact (or, on a
     // SWAP_RATES device, SET succeeded) and Clock Validity then read FALSE.
     let mut clock_invalid = false;
+    // Set only by the last attempt: its rate read back exact and Clock
+    // Validity could not be read (CLK2-2).
+    let mut validity_unestablished = false;
     let swap = swap_base_rates();
 
     for attempt in 1..=attempts {
         clock_invalid = false;
+        validity_unestablished = false;
         log::info!(
             "[USB] SET_CUR attempt {}/3: clock {} interface {} rate {}Hz",
             attempt,
@@ -2031,6 +2049,7 @@ fn program_sampling_frequency(
                 write_attempted: true,
                 uncertain_write_seen,
                 clock_invalid: false,
+                validity_unestablished: false,
                 message: Some(format!(
                     "SWAP_RATES: partner rate sent for {sample_rate} Hz; read-back {raw:?} is not rate proof, clock unverified"
                 )),
@@ -2060,6 +2079,7 @@ fn program_sampling_frequency(
                         sample_rate,
                     ) {
                         clock_invalid = failure.invalid;
+                        validity_unestablished = !failure.invalid;
                         last_readback_error = Some(failure.message);
                         continue;
                     }
@@ -2079,6 +2099,7 @@ fn program_sampling_frequency(
                         write_attempted: true,
                         uncertain_write_seen,
                         clock_invalid: false,
+                        validity_unestablished: false,
                         message: None,
                     };
                 }
@@ -2115,6 +2136,7 @@ fn program_sampling_frequency(
             // ALSA fails the open here: references/linux/sound/usb/clock.c:692-694
             // (set_sample_rate_v2v3 `validation:` returns -ENXIO).
             clock_invalid,
+            validity_unestablished,
             message: Some(match last_readback_error {
                 Some(error) if reported_sample_rate == sample_rate => error,
                 _ => format!(
@@ -2134,6 +2156,7 @@ fn program_sampling_frequency(
         write_attempted: true,
         uncertain_write_seen,
         clock_invalid,
+        validity_unestablished,
         message: Some(format!(
             "Failed to set USB clock {} on interface {} to {} Hz{}{}",
             clock_id,
@@ -4260,6 +4283,10 @@ mod sampling_frequency_tests {
         /// The rate GET_CUR reports after a SET, when not the one written.
         pub after_set: Option<u32>,
         pub writes: Vec<u32>,
+        /// CLOCK_VALID GET_CUR fails with this error.
+        pub validity_error: Option<String>,
+        /// GET_RANGE fails.
+        pub ranges_error: bool,
     }
     impl FakeSource {
         pub fn new(controls: u32, rates: &[u32], rate: u32) -> Self {
@@ -4279,6 +4306,8 @@ mod sampling_frequency_tests {
                 stall_set: false,
                 after_set: None,
                 writes: Vec::new(),
+                validity_error: None,
+                ranges_error: false,
             }
         }
     }
@@ -4290,6 +4319,9 @@ mod sampling_frequency_tests {
             })
         }
         fn read_ranges(&mut self) -> Result<Vec<SamplingFrequencySubrange>, String> {
+            if self.ranges_error {
+                return Err("Failed to read sampling-frequency range: Pipe error".into());
+            }
             Ok(self.ranges.clone())
         }
         fn read_rate(&mut self) -> Result<u32, String> {
@@ -4304,7 +4336,10 @@ mod sampling_frequency_tests {
             Ok(())
         }
         fn read_validity(&mut self) -> Result<bool, String> {
-            Ok(self.valid)
+            match &self.validity_error {
+                Some(error) => Err(error.clone()),
+                None => Ok(self.valid),
+            }
         }
         fn settle(&mut self, _: u64) {}
     }
@@ -4372,6 +4407,47 @@ mod sampling_frequency_tests {
                 reported_hz: Some(48_000)
             })
         ));
+    }
+
+    // CLK2-2: an exact read-back whose Clock Validity cannot be established
+    // must not reach the FixedClock fallback, which would report it verified.
+    // Linux returns -ENXIO when the advertised read fails
+    // (references/linux/sound/usb/clock.c:279-287, 692-694; UAC2 5.2.5.1.2,
+    // uac2_audio20.txt:5327-5332).
+    #[test]
+    fn programmed_clock_whose_validity_cannot_be_established_is_refused() {
+        // CLOCK_VALID advertised (0b01) but its GET_CUR stalls.
+        let mut stalled = FakeSource::new(0x07, &[44_100, 48_000], 44_100);
+        stalled.validity_error = Some("Clock Validity GET_CUR failed: Pipe error".into());
+        // CLOCK_VALID in the reserved encoding 0b10.
+        let reserved = FakeSource::new(0x0b, &[44_100, 48_000], 44_100);
+        for mut source in [stalled, reserved] {
+            let outcome = apply(&mut source, 48_000);
+            assert_eq!(source.writes.first(), Some(&48_000));
+            assert!(outcome.set_cur_succeeded && !outcome.rate_verified);
+            assert!(!outcome.clock_invalid, "{outcome:?}");
+            assert!(
+                matches!(
+                    programmed_clock_refusal(&outcome, 48_000),
+                    Some(Error::ClockUnverified {
+                        requested_hz: 48_000,
+                        reported_hz: Some(48_000)
+                    })
+                ),
+                "{outcome:?}"
+            );
+        }
+        // CLOCK_VALID not present (0b00) is assumed valid on the exact
+        // read-back (clock.c:271-274), whether or not GET_RANGE answered, on
+        // a programmable and on a read-only clock alike.
+        for (controls, ranges_error) in [(0x03, false), (0x03, true), (0x01, true)] {
+            let mut unreported = FakeSource::new(controls, &[44_100, 48_000], 48_000);
+            unreported.ranges_error = ranges_error;
+            let outcome = apply(&mut unreported, 48_000);
+            assert!(outcome.clock_ok && outcome.rate_verified, "{outcome:?}");
+            assert!(!outcome.validity_unestablished);
+            assert!(programmed_clock_refusal(&outcome, 48_000).is_none());
+        }
     }
 
     #[test]
@@ -4694,6 +4770,7 @@ mod sampling_frequency_tests {
             write_attempted: false,
             uncertain_write_seen: false,
             clock_invalid: false,
+            validity_unestablished: false,
             message: None,
         };
         let withheld = withhold_swap_rates_verification(verified);

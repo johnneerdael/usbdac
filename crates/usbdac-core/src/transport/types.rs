@@ -156,6 +156,11 @@ pub(super) struct ClockApplyOutcome {
     /// Clock Validity read FALSE once the rate was in place. ALSA fails the
     /// open (clock.c:692-694, -ENXIO); no fallback may soften it.
     pub(super) clock_invalid: bool,
+    /// The rate read back exact once programmed, but Clock Validity could
+    /// not be established: the advertised control did not answer or uses a
+    /// reserved encoding. ALSA fails the open on it (clock.c:279-287,
+    /// 692-694) (CLK2-2).
+    pub(super) validity_unestablished: bool,
     pub(super) message: Option<String>,
 }
 

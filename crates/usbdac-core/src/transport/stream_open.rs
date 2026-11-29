@@ -830,11 +830,22 @@ fn start_stream_inner_with_capture(
                 // ALSA fails prepare when the programmed clock is invalid
                 // (references/linux/sound/usb/clock.c:692-694, -ENXIO); do not
                 // activate the alternate on it.
-                if clock_outcome.clock_invalid {
-                    let refusal = format!(
-                        "USB direct refused: clock {} reports Clock Validity FALSE at {}Hz",
-                        clock.clock_id, playback_format.sample_rate
-                    );
+                // CLK2-2: likewise when its validity could not be established
+                // (clock.c:279-287, then 692-694).
+                if clock_outcome.clock_invalid || clock_outcome.validity_unestablished {
+                    let refusal = if clock_outcome.clock_invalid {
+                        format!(
+                            "USB direct refused: clock {} reports Clock Validity FALSE at {}Hz",
+                            clock.clock_id, playback_format.sample_rate
+                        )
+                    } else {
+                        format!(
+                            "USB direct refused: clock {} validity could not be established at {}Hz ({})",
+                            clock.clock_id,
+                            playback_format.sample_rate,
+                            clock_outcome.message.as_deref().unwrap_or("no reading"),
+                        )
+                    };
                     set_last_error(Some(refusal.clone()));
                     set_direct_mode_refusal_reason(Some(refusal.clone()));
                     set_engine_state(EngineState::Error, Some(refusal));
