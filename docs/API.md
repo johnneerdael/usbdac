@@ -1090,9 +1090,14 @@ volume.hand_back() -> Result<bool>
   the record. With `HandBack::RestoreOriginal` this happens at close; with
   `Keep` the record survives in the process so a later `open` of the same device
   still knows the true original.
-- `VolumeChanged` events are sent for changes made through this library, not
-  for a physical knob; call `get()` to poll (it sends the event if the level
-  differs from the last one it saw).
+- `VolumeChanged` events are sent for changes made through this library and,
+  while a stream is open, for a change the DAC reports on its AudioControl
+  status interrupt endpoint for a unit of the route (a knob or button; VOL-10,
+  `mixer.c` 3737-3828): the library reads the route again and sends the event
+  when the level differs, or clears the cached level when that read fails. A
+  knob on a DAC that reports nothing, or turned while no stream is open, is
+  not seen; call `get()` to poll (it sends the event if the level differs from
+  the last one it saw).
 
 ### Start-up volume protection
 
