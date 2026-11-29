@@ -408,7 +408,7 @@
         <section id="playback">
           <div class="section-head">
             <h2>Playback checks</h2>
-            <span>Exact delivery, admission and converted playback</span>
+            <span>Exact delivery, admission, converted playback and Passage Profiles</span>
           </div>
           <div class="tools">
             <label class="sr" for="case-search">Search playback checks</label
@@ -421,6 +421,7 @@
               <option value="all">All checks</option>
               <option value="pass">Passed</option>
               <option value="fail">Failed or incomplete</option>
+              <option value="profiles">Passage Profiles</option>
             </select>
           </div>
           <div id="cases" class="card rows"></div>
@@ -431,6 +432,13 @@
             <span>Per-playback transport evidence</span>
           </div>
           <div id="clock-rows" class="card rows"></div>
+        </section>
+        <section id="probes">
+          <div class="section-head">
+            <h2>Device probes after failures</h2>
+            <span>What the DAC answered when asked directly</span>
+          </div>
+          <div id="probe-rows" class="card rows"></div>
         </section>
         <section id="cleanup">
           <div class="section-head">
@@ -738,6 +746,48 @@
           id: "fallback-" + i,
         }),
       );
+      const profileNames = {
+        eq_apply: "Passage Profiles · EQ applied",
+        live_change: "Passage Profiles · profile changes while playing",
+        bypass: "Passage Profiles · switched off returns bit-perfect",
+        all: "Passage Profiles",
+      };
+      function profileSummary(v) {
+        const dsp = obj(v.dsp), parts = [];
+        if (v.status === "not_applicable") return "Not applicable · " + (v.reason || "");
+        if (v.error) parts.push(v.error);
+        if (v.case === "eq_apply") {
+          const g = obj(v.gain_at_tone_db);
+          if (typeof g.measured === "number" && typeof g.designed === "number")
+            parts.push("tone " + g.measured.toFixed(3) + " dB, design " + g.designed.toFixed(3) + " dB");
+        }
+        if (v.case === "live_change") {
+          if (typeof v.handovers === "number") parts.push(v.handovers + " hand-overs, " + v.bands + " bands");
+          if (typeof v.worst_excess_db === "number")
+            parts.push("worst " + v.worst_excess_db.toFixed(1) + " dB above settled, above 2 kHz");
+          const handover = arr(v.handover_chunk_us);
+          if (handover.length) parts.push("slowest hand-over chunk " + Math.max(...handover) + " µs");
+        }
+        if (v.case === "bypass" && typeof v.bit_exact_frames_after_fade === "number")
+          parts.push(v.bit_exact_frames_after_fade + " frames bit-exact after the fade");
+        if (typeof dsp.load === "number") parts.push("DSP load " + (dsp.load * 100).toFixed(1) + "%");
+        const failed = Object.entries(obj(v.checks)).filter(([, ok]) => ok !== true).map(([k]) => k);
+        if (failed.length) parts.push("failed: " + failed.join(", "));
+        return parts.join(" · ");
+      }
+      arr(report.profile_results)
+        .map(obj)
+        .forEach((v, i) =>
+          items.push({
+            kind: "profiles",
+            title: (profileNames[v.case] || "Passage Profiles") + (v.request ? " · " + requestLabel(v.request) : ""),
+            search: "passage profiles " + String(v.case || "") + " " + String(v.request || ""),
+            sub: profileSummary(v),
+            v,
+            verdict: v.status === "passed_usb" ? "PASS" : v.status === "not_applicable" ? "N/A" : "FAIL",
+            id: "profiles-" + i,
+          }),
+        );
       let unmatched = 0;
       for (const item of items.filter(
         (x) => x.kind === "admission" && x.verdict === "PASS",
@@ -788,7 +838,8 @@
           }),
         );
       const pass = items.filter((x) => x.verdict === "PASS").length,
-        incomplete = items.length - pass;
+        notApplicable = items.filter((x) => x.verdict === "N/A").length,
+        incomplete = items.length - pass - notApplicable;
       const timeline = arr(data.timeline)
           .map((v) => ({ source: "timeline", v }))
           .concat(
@@ -1207,6 +1258,33 @@
         $("cleanup-rows").append(
           el("div", "No teardown record was captured.", "empty"),
         );
+      function probePart(label, value, show) {
+        const v = obj(value);
+        if (!Object.keys(v).length) return null;
+        const time = typeof v.elapsed_us === "number" ? " in " + (v.elapsed_us / 1000).toFixed(1) + " ms" : "";
+        return "error" in v ? label + " failed" + time + " (" + v.error + ")" : label + " " + show(v.ok) + time;
+      }
+      const probes = arr(report.failure_probes).map(obj);
+      for (const p of probes) {
+        const pr = obj(p.probe);
+        const parts = pr.probe_error
+          ? ["probe refused: " + pr.probe_error]
+          : [
+              probePart("USB status", pr.device_status, (s) => "0x" + Number(s).toString(16)),
+              probePart("descriptor", pr.device_descriptor_hex, () => "read"),
+              probePart("clock", pr.clock_sample_rate_hz, (r) => r + " Hz"),
+              probePart("clock valid", pr.clock_valid, (b) => (b ? "yes" : "no")),
+            ].filter(Boolean);
+        row(
+          $("probe-rows"),
+          "After " + (p.phase || "a failure") + " · " + requestLabel(p.request || ""),
+          parts.join(" · "),
+          p,
+          null,
+        );
+      }
+      if (!probes.length)
+        $("probe-rows").append(el("div", "No failure needed a device probe.", "empty"));
       let limit = 100;
       function renderLogs() {
         const q = $("log-search").value.toLowerCase(),

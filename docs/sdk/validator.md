@@ -49,8 +49,9 @@ baseline.
    unprivileged.
 2. Attach the DAC when the app asks. On Android, approve the system USB
    permission dialog if it appears.
-3. Let the exact-format matrix finish. The app then runs the admission probes
-   and, where an exact request is refused, the converted-fallback probes.
+3. Let the exact-format matrix finish. The app then runs the Passage Profiles
+   checks on the formats that passed, the admission probes, and the
+   converted-fallback probes where an exact request is refused.
 4. Choose **Save diagnostics** (macOS) or **Save** (Android) and keep the ZIP.
    The app can save a partial report after a cancellation, a device loss or a
    handled error.
@@ -77,10 +78,33 @@ the DAC.
 | Admission probes | Standard exact requests outside the advertised set | A typed rejection or, if unexpectedly admitted, a recorded discrepancy and a direct test |
 | Converted fallback | Production-driver conversion to an admitted target after a typed refusal | The target transport separately from the source fidelity; a converted leg is not source bit-perfect |
 
+| Passage Profiles | The EQ, live profile changes and bypass on PCM formats that already passed; see below | What the host sent and USB delivered with the EQ in the loop; no analog or acoustic result |
+
 The validator keeps admission results, exact playback verdicts and converted
 fallbacks separate on purpose. A rejected exact request is not a failed DAC. A
 converted leg that plays is not a bit-perfect source result. The detailed
 acceptance rules are in the [validator design](https://github.com/johnneerdael/usbdac/blob/main/docs/design/dac-validator.md).
+
+## Passage Profiles checks {#profiles}
+
+Right after the exact matrix, before the admission and fallback phases, the
+validator runs [Passage Profiles](passage-profiles.md) on the device: on the PCM formats the matrix verified (mono or stereo, 8, 16, 24
+or 32 bits), with the processor where `ProfileOutput` puts it, in front of the
+stream. The driver's transport checks then cover exactly the processed bytes.
+The signal stays at the validator's -40 dBFS, and nothing needs listening.
+
+| Case | Runs on | Passes when |
+|---|---|---|
+| `eq_apply` | Each verified rate, deepest format | A catalogue headphone correction plus an imported Room EQ Wizard file play with clean USB delivery, the test tone's measured gain matches the designed response on this host (within 0.02 dB, 0.1 dB at 16 bits), and nothing clips |
+| `live_change` | The highest verified rate | Two 32-band EQs swapped every 250 ms, each built on another thread, play with clean USB delivery; every hand-over is made; around each one, the signal above 2 kHz stays within 6 dB of settled playback (no click) |
+| `bypass` | The lowest verified rate | An EQ switched off during playback: after the 20 ms crossfade, the bytes sent equal the input bit for bit |
+
+Each case records the DSP load (processing time against audio time), the
+slowest chunk and, for `live_change`, the time of each hand-over chunk, so a
+host that is too slow for a profile at a high rate shows up as a number before
+it shows up as an underrun. A failed case makes the run "completed with
+findings"; it does not hide the matrix results. These checks prove what the
+host sent and what USB delivered, not what the DAC's analogue output did.
 
 ## What is in the ZIP {#report}
 
@@ -91,6 +115,10 @@ The archive is written locally. A typical report contains:
 | Run header | UTC start, monotonic elapsed time, app and driver version, host OS and architecture, quirk policy, start-up volume setting |
 | Device | VID:PID, product and manufacturer, firmware revision where available, link speed, active configuration, descriptors, permission and claim outcomes |
 | Plan | Ordered exact, admission and fallback cases, including cases not reached |
+| Passage Profiles | Each profile case: format, stages, measured and designed gain, hand-overs, click windows, DSP load, checks and transport counters |
+| Failure probes | After a failed case (up to eight per run): whether the DAC still answers USB (GET_STATUS, device descriptor) and its clock's current rate and validity, each timed, with the format that was playing |
+| Settle times | For every stream, the milliseconds since the previous one closed |
+| macOS host files | `attachments/macos-ioreg-start.txt` and `-end.txt` (the USB IORegistry when the DAC attached and after the run, which shows a re-enumeration) and `attachments/macos-usb-log.txt` (the kernel's USB host log, and coreaudiod's USB messages, for the run window: resets, timeouts, transaction errors, disconnects). Android does not let an app read the kernel log, so Android reports have the probes and settle times but not these files |
 | Legs | Request, negotiated format, interface and alternate, subslot, valid bits, endpoint, pacing, service interval, frames, counters, payload SHA-256, close outcome |
 | Diagnostics | Driver log, feedback trace, host timing samples, conversion evidence and any bounded truncation |
 | Status | `passed_usb`, expected rejection, unsupported, no fallback, inconclusive, cancelled or device loss |

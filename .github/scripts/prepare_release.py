@@ -14,7 +14,7 @@ STABLE_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 WORKSPACE_VERSION = re.compile(r'(?m)(^\[workspace\.package\]\n(?:[^\[\n][^\n]*\n)*?^version = ")([^"\n]+)(")')
 GRADLE_VERSION = re.compile(r"(?m)(^VERSION_NAME=)([^\n]+)()")
 LOCK_VERSION = re.compile(r'(?m)(^name = "usbdac-(?:core|jni|profiles|validator)"\nversion = ")([^"\n]+)(")')
-WORKER_LOCK_VERSION = re.compile(r'(?m)(^name = "usbdac-(?:core|validator|validator-worker)"\nversion = ")([^"\n]+)(")')
+WORKER_LOCK_VERSION = re.compile(r'(?m)(^name = "usbdac-(?:core|profiles|validator|validator-worker)"\nversion = ")([^"\n]+)(")')
 WORKER_VERSION = re.compile(r'(?m)(^version = ")([^"\n]+)(")')
 VERSION_FILES = {
     Path("Cargo.toml"): (WORKSPACE_VERSION, 1),
@@ -48,7 +48,11 @@ def version_files(has_validator):
     files[Path("Cargo.lock")] = (LOCK_VERSION, 2 + has_profiles + has_validator)
     if has_validator:
         files[Path("macos/validator/worker/Cargo.toml")] = (WORKER_VERSION, 1)
-        files[Path("macos/validator/worker/Cargo.lock")] = (WORKER_LOCK_VERSION, 3)
+        # The worker links usbdac-profiles through usbdac-validator once the
+        # validator runs the Passage Profiles cases.
+        validator_toml = Path("crates/usbdac-validator/Cargo.toml")
+        validator_profiles = validator_toml.exists() and 'usbdac-profiles' in validator_toml.read_text()
+        files[Path("macos/validator/worker/Cargo.lock")] = (WORKER_LOCK_VERSION, 3 + validator_profiles)
     return files
 
 

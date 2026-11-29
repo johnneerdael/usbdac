@@ -418,6 +418,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "usbdac-profiles"
+version = "0.2.2"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "usbdac-validator"
 version = "0.2.2"
 dependencies = [
@@ -425,6 +433,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "usbdac-core",
+ "usbdac-profiles",
  "zip",
 ]
 

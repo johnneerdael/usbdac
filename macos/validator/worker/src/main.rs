@@ -216,7 +216,19 @@ fn main() {
     });
     capture.record("host", json!({"libusb_version":libusb_version, "os":"macos", "arch":env::consts::ARCH, "app_version":env!("CARGO_PKG_VERSION"), "driver_version":driver_version(), "driver_version_source":"workspace package version", "os_version":Command::new("/usr/bin/sw_vers").output().ok().map(|v| String::from_utf8_lossy(&v.stdout).into_owned()), "effective_uid":unsafe { libc::geteuid() }, "allow_device_capture":allow_capture}));
     let device_lost = AtomicBool::new(false);
+    // macOS's view of the run: the unified log is read from here at the end.
+    let log_start = local_time();
     let result = run(&capture, &cancel, allow_capture, policy, &device_lost);
+    emit(json!({"type":"status", "message":"Saving macOS USB diagnostics"}));
+    host_snapshot(&capture, "macos-ioreg-end.txt", "/usr/sbin/ioreg", &["-p", "IOUSB", "-l", "-w0"]);
+    if let Some(start) = log_start {
+        host_snapshot(
+            &capture,
+            "macos-usb-log.txt",
+            "/usr/bin/log",
+            &["show", "--style", "compact", "--start", &start, "--predicate", USB_LOG_PREDICATE],
+        );
+    }
     capture.record("terminal", json!({"scope": if result.is_ok() {"run"} else {"host_or_driver"}, "result":match &result { Ok(()) => "completed".to_string(), Err(e) => e.clone() }, "cancelled":cancel.load(Ordering::Relaxed), "termination_reason":if device_lost.load(Ordering::Acquire) { Some("device_lost") } else if cancel.load(Ordering::Relaxed) { Some("cancelled") } else { None }}));
     let zip = dir.join("diagnostics.zip");
     match capture.export_zip(&zip) {
@@ -239,6 +251,70 @@ fn main() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+/// The kernel's USB host messages, USB transport messages from coreaudiod
+/// (whether macOS's own audio driver touched the device), and kernel lines
+/// mentioning USB, without the USB-C port moisture checks that fill them.
+const USB_LOG_PREDICATE: &str = "(senderImagePath CONTAINS[c] \"IOUSBHost\") \
+    OR (subsystem BEGINSWITH \"com.apple.iokit.IOUSB\") \
+    OR (process == \"coreaudiod\" AND eventMessage CONTAINS[c] \"usb\") \
+    OR (process == \"kernel\" AND eventMessage CONTAINS[c] \"usb\" \
+        AND NOT senderImagePath CONTAINS[c] \"IOAccessoryManager\")";
+
+/// Local time as `log show --start` takes it.
+fn local_time() -> Option<String> {
+    let output = Command::new("/bin/date").arg("+%Y-%m-%d %H:%M:%S").output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Runs a macOS diagnostic command for at most 60 s and adds its output to
+/// the capture's attachments. Failures are recorded, never fatal.
+fn host_snapshot(c: &Capture, name: &str, program: &str, args: &[&str]) {
+    let started = Instant::now();
+    let child = Command::new(program)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(error) => {
+            c.record("host_snapshot", json!({"name": name, "error": error.to_string()}));
+            return;
+        }
+    };
+    let mut stdout = child.stdout.take();
+    let reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(out) = stdout.as_mut() {
+            let _ = out.read_to_end(&mut bytes);
+        }
+        bytes
+    });
+    let deadline = started + Duration::from_secs(60);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let bytes = reader.join().unwrap_or_default();
+    c.add_attachment(name, &bytes);
+    c.record(
+        "host_snapshot",
+        json!({"name": name, "program": program, "bytes": bytes.len(),
+               "elapsed_ms": started.elapsed().as_millis() as u64,
+               "exit": status.map(|s| s.code()), "timed_out": status.is_none()}),
+    );
+}
+
 fn run(
     c: &Capture,
     cancel: &AtomicBool,
@@ -301,6 +377,7 @@ fn run(
         thread::sleep(Duration::from_millis(300));
     };
     c.record("attachment", json!(attachment.evidence));
+    host_snapshot(c, "macos-ioreg-start.txt", "/usr/sbin/ioreg", &["-p", "IOUSB", "-l", "-w0"]);
     emit(json!({"type":"status", "message":"Reading USB descriptors"}));
     for record in darwin_discovery::descriptor_evidence(&attachment) {
         c.record(record.kind, record.value);
