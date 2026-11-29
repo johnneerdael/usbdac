@@ -103,34 +103,51 @@ internal fun planCaptureClaims(interfaces: List<InterfaceInfo>, controls: List<I
     return ClaimPlan(controls, inputs)
 }
 
+/** What a standalone capture does with one interface of its audio function (CAP2-1). */
+internal sealed interface FunctionClaimStep {
+    val id: Int
+
+    /** `claimInterface(force = [force])`: forced only to take it from the torn-down snd-usb-audio card. */
+    data class Claim(override val id: Int, val force: Boolean) : FunctionClaimStep
+
+    /** Left alone and logged, with [reason]. */
+    data class Skip(override val id: Int, val reason: String) : FunctionClaimStep
+}
+
 /**
  * The native preflight's `function_interfaces` a standalone capture session also claims (CAP2-1):
  * the other AudioStreaming and MIDI interfaces of the UAC2 audio function that owns its input.
  * The native session changes a clock shared with the output side only when it owns the whole
  * function, as Linux programs a capture-only clock no other open endpoint holds
  * (`references/linux/sound/usb/endpoint.c:1335-1355`, `:1438-1460`). Claiming AudioControl
- * already tore down the kernel card, these interfaces included
- * (`references/linux/sound/usb/card.c:1112-1119`), so they take nothing more from Android; a
- * playback session claims its streaming interfaces the same way. Only card secondaries in
- * [interfaces] are taken, never one already in [alreadyClaimed], and never one [driverOf] reports
- * held by another driver or by another usbfs connection (`usbfs`), which may be another app's.
- * One bound to snd-usb-audio (the torn-down card), with no driver, or whose driver cannot be read
- * is claimed, as playback claims its interfaces without asking. Each is optional: one left
- * unclaimed only keeps the clock at its current rate, and a capture at another rate is refused
- * with that reason. The LIFE-2 hand-back resets and releases them with the session's other
- * interfaces, before AudioControl ([planHandBack]).
+ * already tore down the kernel card (`references/linux/sound/usb/card.c:1112-1119`), but left
+ * these interfaces bound to the torn-down instance (`card.c:1137-1138`). Only card secondaries in
+ * [interfaces] are considered, never one already in [alreadyClaimed].
+ *
+ * Android's force claim sends `USBDEVFS_DISCONNECT` after `EBUSY` whatever driver holds the
+ * interface, another app's usbfs claim included, so the force is used only where [driverOf] names
+ * `snd-usb-audio`, the stale binding, as the hand-back does ([planHandBack]). One with no driver
+ * is claimed without force, which cannot disconnect anyone. One held by `usbfs` (another
+ * connection) or any other driver, and one whose driver cannot be read (the request failed, was
+ * refused or threw), is skipped. Each is optional: one left unclaimed only keeps a shared clock
+ * at its current rate, and a capture at another rate is refused because it needs the whole audio
+ * function. The LIFE-2 hand-back resets and releases claimed ones with the session's other
+ * interfaces, before AudioControl.
  */
 internal fun planCaptureFunctionClaims(
     interfaces: List<InterfaceInfo>,
     functionIds: List<Int>,
     alreadyClaimed: List<Int>,
     driverOf: (Int) -> InterfaceDriver,
-): List<Int> = functionIds.distinct().filter { id ->
-    id !in alreadyClaimed && interfaces.any { it.id == id && it.isCardSecondary() } &&
-        when (val driver = runCatching { driverOf(id) }.getOrElse { InterfaceDriver.Unknown(it.toString()) }) {
-            is InterfaceDriver.Bound -> driver.name == SND_USB_AUDIO
-            InterfaceDriver.Unbound, is InterfaceDriver.Unknown -> true
-        }
+): List<FunctionClaimStep> = functionIds.distinct().filter { id ->
+    id !in alreadyClaimed && interfaces.any { it.id == id && it.isCardSecondary() }
+}.map { id ->
+    when (val driver = runCatching { driverOf(id) }.getOrElse { InterfaceDriver.Unknown(it.toString()) }) {
+        InterfaceDriver.Bound(SND_USB_AUDIO) -> FunctionClaimStep.Claim(id, force = true)
+        is InterfaceDriver.Bound -> FunctionClaimStep.Skip(id, "held by ${driver.name}")
+        InterfaceDriver.Unbound -> FunctionClaimStep.Claim(id, force = false)
+        is InterfaceDriver.Unknown -> FunctionClaimStep.Skip(id, "driver unknown: ${driver.reason}")
+    }
 }
 
 /**
@@ -236,18 +253,21 @@ internal class ClaimedInterfaces private constructor(
     }
 
     /**
-     * Claim [ids] ([planCaptureFunctionClaims]) independently, alternate setting 0 first; returns
-     * the ones that could not be claimed. Each claimed one is handed back like any other claim.
+     * Run the [FunctionClaimStep.Claim]s of [steps] ([planCaptureFunctionClaims]) independently,
+     * alternate setting 0 first, each with its own force; returns the ids that could not be
+     * claimed. Each claimed one is handed back like any other claim.
      */
-    fun claimFunctionInterfaces(interfaces: List<UsbInterface>, ids: List<Int>): List<Int> =
-        claimOptionalSources(ids, this.ids) { id ->
+    fun claimFunctionInterfaces(interfaces: List<UsbInterface>, steps: List<FunctionClaimStep>): List<Int> {
+        val force = steps.filterIsInstance<FunctionClaimStep.Claim>().associate { it.id to it.force }
+        return claimOptionalSources(force.keys.toList(), ids) { id ->
             val candidates = interfaces.filter { it.id == id }
             val target = candidates.firstOrNull { it.alternateSetting == 0 } ?: candidates.firstOrNull()
-            if (target != null && runCatching { connection.claimInterface(target, true) }.getOrDefault(false)) {
+            if (target != null && runCatching { connection.claimInterface(target, force.getValue(id)) }.getOrDefault(false)) {
                 claimed += target
                 true
             } else false
         }
+    }
 
     /** Give every claim back once; failures cannot be reported here, so they are logged. */
     fun release() {

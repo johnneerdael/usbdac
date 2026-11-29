@@ -62,23 +62,47 @@ class UsbHandBackTest {
 
     // CAP2-1: a standalone capture also claims the rest of its audio function, so it may change a
     // clock the function shares with playback; the AudioControl claim already took them from Android.
+    private fun take(id: Int, force: Boolean) = FunctionClaimStep.Claim(id, force)
+    private fun leave(id: Int, reason: String) = FunctionClaimStep.Skip(id, reason)
+
     @Test
     fun aCaptureSessionClaimsTheRestOfItsAudioFunction() {
         val plan = planCaptureClaims(headset, listOf(0), listOf(2))!!
-        // The native preflight names the function's playback and MIDI interfaces.
-        assertEquals(listOf(1, 3), planCaptureFunctionClaims(headset, listOf(1, 3), plan.allIds, alsa))
+        // The native preflight names the function's playback and MIDI interfaces; both are still
+        // bound to the torn-down card, so they are taken from it (force).
+        assertEquals(listOf(take(1, true), take(3, true)), planCaptureFunctionClaims(headset, listOf(1, 3), plan.allIds, alsa))
         // Never a non-audio interface, one already claimed, or one Android does not list.
-        assertEquals(listOf(1), planCaptureFunctionClaims(headset, listOf(4, 2, 1, 1, 9), plan.allIds, alsa))
-        // Never one held by another connection or driver; one with no driver or an unreadable one is taken.
+        assertEquals(listOf(take(1, true)), planCaptureFunctionClaims(headset, listOf(4, 2, 1, 1, 9), plan.allIds, alsa))
+        // An older native library sends no list: the claim set is the one before CAP2-1.
+        assertEquals(emptyList<FunctionClaimStep>(), planCaptureFunctionClaims(headset, emptyList(), plan.allIds, alsa))
+    }
+
+    @Test
+    fun aCaptureSessionForcesOnlyTheStaleSndUsbAudioBinding() {
+        val plan = planCaptureClaims(headset, listOf(0), listOf(2))!!
+        // Held by another usbfs connection (possibly another app's) or another driver: left alone.
         val drivers = mapOf(
             1 to InterfaceDriver.Bound("usbfs"),
             3 to InterfaceDriver.Bound("snd-usb-midi"),
         )
-        assertEquals(emptyList<Int>(), planCaptureFunctionClaims(headset, listOf(1, 3), plan.allIds) { drivers.getValue(it) })
-        assertEquals(listOf(1, 3), planCaptureFunctionClaims(headset, listOf(1, 3), plan.allIds) { InterfaceDriver.Unbound })
-        assertEquals(listOf(1, 3), planCaptureFunctionClaims(headset, listOf(1, 3), plan.allIds) { error("GETDRIVER refused") })
-        // An older native library sends no list: the claim set is the one before CAP2-1.
-        assertEquals(emptyList<Int>(), planCaptureFunctionClaims(headset, emptyList(), plan.allIds, alsa))
+        assertEquals(
+            listOf(leave(1, "held by usbfs"), leave(3, "held by snd-usb-midi")),
+            planCaptureFunctionClaims(headset, listOf(1, 3), plan.allIds) { drivers.getValue(it) },
+        )
+        // No driver bound: claimed without force, which cannot disconnect anyone.
+        assertEquals(
+            listOf(take(1, false), take(3, false)),
+            planCaptureFunctionClaims(headset, listOf(1, 3), plan.allIds) { InterfaceDriver.Unbound },
+        )
+        // The driver cannot be read (a build that refuses USBDEVFS_GETDRIVER, or the call threw):
+        // skipped, since a force claim would disconnect whatever holds it.
+        assertEquals(
+            listOf(leave(1, "driver unknown: refused"), leave(3, "driver unknown: refused")),
+            planCaptureFunctionClaims(headset, listOf(1, 3), plan.allIds) { InterfaceDriver.Unknown("refused") },
+        )
+        val thrown = planCaptureFunctionClaims(headset, listOf(1), plan.allIds) { error("GETDRIVER refused") }
+        assertEquals(1, thrown.size)
+        assertTrue(thrown.single() is FunctionClaimStep.Skip)
     }
 
     @Test

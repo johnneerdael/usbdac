@@ -10,6 +10,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import dev.usbdac.internal.ClaimedInterfaces
+import dev.usbdac.internal.FunctionClaimStep
 import dev.usbdac.internal.Native
 import dev.usbdac.internal.UsbConfigurationSelection
 import dev.usbdac.internal.selectConfiguration
@@ -290,7 +291,11 @@ public object UsbDac {
             val functionClaims = planCaptureFunctionClaims(interfaces.map { it.toInfo() }, functionIds, owned.ids) { id ->
                 parseInterfaceDriver(Native.usbInterfaceDriver(fd, id))
             }
-            val unclaimed = owned.claimFunctionInterfaces(interfaces, functionClaims) + (functionIds - functionClaims.toSet() - owned.ids.toSet())
+            functionClaims.filterIsInstance<FunctionClaimStep.Skip>().forEach {
+                logWarning("capture left USB interface ${it.id} of its audio function alone: ${it.reason}")
+            }
+            owned.claimFunctionInterfaces(interfaces, functionClaims)
+            val unclaimed = functionIds.distinct() - owned.ids.toSet()
             if (unclaimed.isNotEmpty()) {
                 logWarning("capture left USB interfaces $unclaimed of its audio function unclaimed; its clock keeps its current rate")
             }
