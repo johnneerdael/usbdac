@@ -158,6 +158,11 @@ fn pioneer_model(vendor: u16, product: u16) -> Option<PioneerModel> {
         (0x2b73, 0x0034) => Some((12, 12, 0x01, 0x82, &[44_100, 48_000, 96_000][..])), // DJM-V10
         (0x08e4, 0x017f | 0x0163) => Some((8, 8, 0x05, 0x86, &[44_100, 48_000, 96_000][..])), // DJM-750 / DJM-850
         (0x2b73, 0x0013) => Some((8, 8, 0x01, 0x82, &[48_000][..])), // DJM-450
+        // CAP-V2: DDJ-SZ, 10 out / 10 in S24_3LE at 44.1 kHz on vendor
+        // interface 0 alt 1 (quirks-table.h:3818-3859); Linux sends it the DJM
+        // rate request on endpoint 0x82 after its arm sequence
+        // (quirks.c:2122-2125, [`arm_requests`]).
+        (0x08e4, 0x0191) => Some((10, 10, 0x01, 0x82, &[44_100][..])),
         _ => None,
     };
     if let Some((outputs, inputs, output_address, input_address, rates)) = djm {
@@ -600,6 +605,29 @@ fn validate_candidate(profile: VendorPcm, candidate: &IsoStreamCandidate) -> Res
     Ok(())
 }
 
+/// The DDJ-SZ arm sequence (`references/linux/sound/usb/quirks.c:1899-1937`,
+/// `ddj_sz_arm_quirk`), replayed from the Windows driver: each vendor OUT
+/// request (type 0x40, request 3, no data) to the device is followed by the
+/// status read (type 0xc0, request 0, value 0) it sends. Without it capture
+/// delivers a hard zero on every channel. `(wValue, wIndex, read length)`.
+const DDJ_SZ_ARM: &[(u16, u16, usize)] = &[
+    (0x0100, 0x8002, 6),
+    (0x0200, 0x8002, 6),
+    (0x0303, 0x8002, 6),
+    (0x0403, 0x8002, 6),
+    (0x050a, 0x8002, 6),
+    (0x0000, 0x8003, 2),
+];
+
+/// The vendor requests a model needs before its rate request, which Linux
+/// sends on every format setup (`quirks.c:2122-2125`).
+fn arm_requests(profile: &VendorPcm) -> &'static [(u16, u16, usize)] {
+    match (profile.vendor_id, profile.product_id) {
+        (0x08e4, 0x0191) => DDJ_SZ_ARM,
+        _ => &[],
+    }
+}
+
 /// The ALSA DJM endpoint sampling-frequency request, restricted to the write allowlist.
 fn rate_request(profile: &VendorPcm, rate: u32) -> Result<(u8, u8, u16, u16, [u8; 3]), Error> {
     let permitted = pioneer_model(profile.vendor_id, profile.product_id).is_some_and(|model| {
@@ -624,7 +652,7 @@ fn rate_request(profile: &VendorPcm, rate: u32) -> Result<(u8, u8, u16, u16, [u8
     ))
 }
 
-/// Program only the five source-proven DJM clocks after their active stream is owned.
+/// Program only the six source-proven DJM-protocol clocks after their active stream is owned.
 /// Successful programming is not clock verification: the caller must observe IN cadence.
 pub(super) fn program_rate(
     claimed: &ClaimedHandle,
@@ -661,6 +689,32 @@ pub(super) fn program_rate(
             profile.input_alt_setting
         };
         capture_stream::verify_vendor_interface_alternate(claimed, interface, expected)?;
+    }
+    let usb_error = |step: usize, e: rusb::Error| match e {
+        rusb::Error::NoDevice => Error::DeviceLost,
+        // Linux only warns here ("capture may be silent"); a stream that
+        // would record silence is refused instead.
+        _ => Error::Control(format!(
+            "vendor PCM arm step {step} failed ({e}); capture would be silent"
+        )),
+    };
+    for (step, &(value, index, read_length)) in arm_requests(profile).iter().enumerate() {
+        claimed
+            .handle
+            .write_control(0x40, 3, value, index, &[], Duration::from_millis(500))
+            .map_err(|e| usb_error(step, e))?;
+        let mut status = [0; 6];
+        claimed
+            .handle
+            .read_control(
+                0xc0,
+                0,
+                0,
+                index,
+                &mut status[..read_length],
+                Duration::from_millis(500),
+            )
+            .map_err(|e| usb_error(step, e))?;
     }
     let written = claimed
         .handle
@@ -749,6 +803,49 @@ mod tests {
             assert!(rate_request(&p, 88_200).is_err());
             assert!(validate_candidate(p, &p.candidate(1)).is_ok());
         }
+    }
+
+    // CAP-V2: DDJ-SZ (quirks-table.h:3818-3859; quirks.c:1899-1937, 2122-2125).
+    #[test]
+    fn ddj_sz_is_a_programmed_44k1_controller_with_its_arm_sequence() {
+        let mut alts = controller_geometry(10, 10, 3, 1, 0x82);
+        alts[1].endpoints[0].packet = 10 * 3 * 13;
+        alts[1].endpoints[1].packet = 10 * 3 * 13;
+        let p = prove(0x08e4, 0x0191, Speed::High, &alts).unwrap().unwrap();
+        assert_eq!(p.sample_rates(), vec![44_100]);
+        assert_eq!(
+            (p.output.channels, p.input.channels, p.output.subslot_bytes),
+            (10, 10, 3)
+        );
+        assert!(p.rate_control && p.input_carries_pcm);
+        assert_eq!(p.claimed_interfaces(), vec![0]);
+        let bytes = 44_100u32.to_le_bytes();
+        assert_eq!(
+            rate_request(&p, 44_100).unwrap(),
+            (0x22, 1, 0x0100, 0x82, [bytes[0], bytes[1], bytes[2]])
+        );
+        assert!(rate_request(&p, 48_000).is_err());
+        assert_eq!(
+            arm_requests(&p),
+            &[
+                (0x0100, 0x8002, 6),
+                (0x0200, 0x8002, 6),
+                (0x0303, 0x8002, 6),
+                (0x0403, 0x8002, 6),
+                (0x050a, 0x8002, 6),
+                (0x0000, 0x8003, 2),
+            ]
+        );
+        // No other model is armed.
+        let djm = prove(0x08e4, 0x017f, Speed::High, &{
+            let mut alts = controller_geometry(8, 8, 3, 5, 0x86);
+            alts[1].endpoints[0].packet = 8 * 3 * 13;
+            alts[1].endpoints[1].packet = 8 * 3 * 13;
+            alts
+        })
+        .unwrap()
+        .unwrap();
+        assert!(arm_requests(&djm).is_empty());
     }
 
     #[test]

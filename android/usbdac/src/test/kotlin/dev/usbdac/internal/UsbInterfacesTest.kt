@@ -12,7 +12,7 @@ class UsbInterfacesTest {
         val idle = InterfaceInfo(0, 0, 0xff, 0, false)
         val active = InterfaceInfo(0, 1, 0xff, 0, true, true)
         for ((vendor, product) in listOf(0x2b73 to 0x000a, 0x2b73 to 0x0034,
-            0x08e4 to 0x017f, 0x08e4 to 0x0163, 0x2b73 to 0x0013)) {
+            0x08e4 to 0x017f, 0x08e4 to 0x0163, 0x2b73 to 0x0013, 0x08e4 to 0x0191)) {
             assertTrue(isVendorPcmCandidate(vendor, product))
             assertTrue(isVendorPcmCaptureCandidate(vendor, product))
             fun plan(values: List<InterfaceInfo>, ids: List<Int> = listOf(0)) =

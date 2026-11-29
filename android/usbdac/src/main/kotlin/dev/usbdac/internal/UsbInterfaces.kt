@@ -56,7 +56,7 @@ private fun isPioneerController(vendorId: Int, productId: Int): Boolean =
 
 private fun isProgrammedPioneerMixer(vendorId: Int, productId: Int): Boolean =
     (vendorId == 0x2b73 && productId in listOf(0x000a, 0x0034, 0x0013)) ||
-        (vendorId == 0x08e4 && productId in listOf(0x017f, 0x0163))
+        (vendorId == 0x08e4 && productId in listOf(0x017f, 0x0163, 0x0191)) // 0x0191: DDJ-SZ (CAP-V2)
 
 private fun vendorPcmInterfaceIds(vendorId: Int, productId: Int): List<Int>? = when {
     vendorId == 0x2b73 && productId in listOf(0x0017, 0x001b) || isPioneerController(vendorId, productId) || isProgrammedPioneerMixer(vendorId, productId) -> listOf(0)
