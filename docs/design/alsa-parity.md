@@ -249,8 +249,21 @@ AudioControl interfaces are included because the probe refuses a device
 whose old card is still held by one of them (`card.c:963-968`, "USB device
 is in the shutdown state"). A failed detach is skipped and is not an
 error. A detached interface that cannot be released is reported like any
-other release failure. Interfaces of other classes are never touched, and
-a session that claimed no AudioControl gives back only its own claims.
+other release failure. Interfaces of other classes are never touched.
+
+A vendor PCM session (Pioneer, Roland; fenced in this release) claims no
+AudioControl but tears the card down all the same (LIFE2-4): its vendor
+interface matches a `USB_DEVICE_VENDOR_SPEC` row of the quirks table
+(`quirks-table.h:20-26`, in `usb_audio_ids` at `card.c:1303-1304`), so the
+probe bound it as a card primary, and the force claim ran
+`usb_audio_disconnect` on it (`card.c:1132-1141`). Another interface of the
+same chip would then keep it in the shutdown state and the reprobe of the
+vendor interface would be refused (`card.c:964-968`). Such a session runs
+the same GETDRIVER-gated detach, over AudioControl, card secondaries and
+the other vendor-class interfaces, and releases its vendor interfaces
+last. A session that claimed neither AudioControl nor a vendor PCM
+interface gives back only its own claims. The topology of the affected
+controllers is not verified on hardware.
 
 The kernel side is read in the pinned source. The usbfs and AOSP side is
 not in `references/`. AOSP's `android_hardware_UsbDeviceConnection.cpp`

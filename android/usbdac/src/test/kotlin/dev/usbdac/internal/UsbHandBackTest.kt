@@ -166,9 +166,50 @@ class UsbHandBackTest {
     }
 
     @Test
-    fun withoutAnAudioControlClaimNothingElseIsTouched() {
+    fun withoutAnAudioControlOrVendorPcmClaimNothingElseIsTouched() {
         val pioneer = listOf(InterfaceInfo(0, 0, vendor, 0, false), InterfaceInfo(0, 1, vendor, 0, true, true), midi(1))
         assertEquals(listOf(reset(0), release(0)), planHandBack(listOf(pioneer[0]), pioneer, alsa))
+    }
+
+    // LIFE2-4: snd-usb-audio's quirks table binds a USB_DEVICE_VENDOR_SPEC interface as a card
+    // primary (card.c:1303-1304, quirks-table.h:20-26), so force-claiming the vendor PCM interface
+    // tears the card down just as an AudioControl claim does.
+    private val pioneerWithMidi = listOf(
+        InterfaceInfo(0, 0, vendor, 0, false), InterfaceInfo(0, 1, vendor, 0, true, true),
+        control(1), midi(2), InterfaceInfo(3, 0, vendor, 0, false), hid(4),
+    )
+
+    @Test
+    fun aVendorPcmSessionGivesBackTheRestOfTheCardBeforeItsVendorInterface() {
+        val plan = planVendorPcmClaims(pioneerWithMidi, 0x2b73, 0x001e)!!
+        assertEquals(setOf(0), plan.vendorPrimaryIds)
+        val steps = planHandBack(listOf(pioneerWithMidi[0]), pioneerWithMidi, plan.vendorPrimaryIds, alsa)
+        // The MIDI secondary is freed first, then the other primaries (AudioControl and the
+        // second vendor interface), and the session's own vendor interface goes last.
+        assertEquals(
+            listOf(detach(1), detach(2), detach(3), releaseDetached(2), releaseDetached(1), releaseDetached(3),
+                reset(0), release(0)),
+            steps,
+        )
+    }
+
+    @Test
+    fun aVendorPcmSessionTakesOnlyWhatSndUsbAudioHolds() {
+        val drivers = mapOf(
+            1 to InterfaceDriver.Bound("snd-usb-audio"),
+            2 to InterfaceDriver.Bound("usbfs"),
+            3 to InterfaceDriver.Unbound,
+        )
+        assertEquals(
+            listOf(detach(1), skip(2, "held by usbfs"), skip(3, "no driver bound"), releaseDetached(1),
+                reset(0), release(0)),
+            planHandBack(listOf(pioneerWithMidi[0]), pioneerWithMidi, setOf(0)) { drivers.getValue(it) },
+        )
+    }
+
+    @Test
+    fun aStandardPlanHasNoVendorPrimaries() {
+        assertEquals(emptySet<Int>(), planClaims(headset)!!.vendorPrimaryIds)
     }
 
     @Test
