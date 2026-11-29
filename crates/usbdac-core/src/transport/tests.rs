@@ -7915,7 +7915,7 @@ mod volume_notification_tests {
         assert_eq!(delay, Duration::from_millis(20));
         dac.set_levels(-30 * DB, -30 * DB);
         dac.dac.lock().unwrap().requests.clear();
-        let gap = &super::class_gap::DEVICE_CLASS_GAP;
+        let gap = super::class_gap::device_class_gap();
         // The monitor's request for the same notice is in flight.
         while !gap.monitor_claim(Instant::now()) {
             thread::sleep(Duration::from_millis(1));

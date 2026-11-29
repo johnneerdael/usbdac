@@ -60,9 +60,15 @@ pub(super) struct ClassGap {
     state: Mutex<State>,
 }
 
-/// The one record of a process: the delay comes from the session's device
-/// row, and the device's class requests share it.
-pub(super) static DEVICE_CLASS_GAP: ClassGap = ClassGap::new();
+/// The record of the device the calling thread's session owns. Linux's gap
+/// follows a request to one device (`snd_usb_ctl_msg_quirk` sleeps after
+/// that device's request, `quirks.c:2221-2236`), and the delay comes from
+/// that device's row, so each attachment keeps its own record in its
+/// [`super::context::SessionContext`]: two delay-row devices never pace
+/// each other.
+pub(super) fn device_class_gap() -> std::sync::Arc<ClassGap> {
+    super::context::current().class_gap.clone()
+}
 
 /// A blocking request's turn; dropping it records the gap after the reply.
 pub(super) struct ClassTurn<'a> {

@@ -1443,6 +1443,9 @@ checks the same notice, waits until no request is in flight, the gap after
 the last one has passed and the monitor is not waiting for its own turn, and
 the monitor waits for the gap after the volume request's reply. The monitor
 goes first, since it has a verification budget and the volume paths do not.
+The record is per attachment (each session context holds its own), as
+Linux sleeps after a request to that device only (`quirks.c` 2221-2236), so
+two delay-row devices open at once never pace each other.
 Linux sends no request at all on these notifications, so the monitor still
 sends more than Linux does.
 

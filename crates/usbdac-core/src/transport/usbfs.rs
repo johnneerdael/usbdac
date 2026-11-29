@@ -489,20 +489,18 @@ impl UsbDevice {
         } else {
             Duration::ZERO
         };
-        let turn = if class_delay.is_zero() {
-            None
-        } else {
+        // This attachment's record: another device's requests do not hold it.
+        let gap = (!class_delay.is_zero()).then(super::class_gap::device_class_gap);
+        let turn = if let Some(gap) = &gap {
             let limit = bounded_delay.then(|| started + timeout);
-            Some(
-                super::class_gap::DEVICE_CLASS_GAP
-                    .acquire(class_delay, limit)
-                    .ok_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "routing deadline while waiting for the control delay",
-                        )
-                    })?,
-            )
+            Some(gap.acquire(class_delay, limit).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "routing deadline while waiting for the control delay",
+                )
+            })?)
+        } else {
+            None
         };
         #[cfg(test)]
         {
