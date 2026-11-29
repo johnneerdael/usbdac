@@ -285,7 +285,10 @@ struct ImplicitSourceCandidate {
 /// - "Firmware writers cannot count to three": when no IAD holds the
 ///   AudioControl interface, Linux takes the IAD of the next interface if it
 ///   is class AUDIO, protocol 0x20 (the NuForce UDH-100, `card.c:402-415`),
-///   and the function is the control interface plus that IAD's range.
+///   and the function is the control interface plus that IAD's range. That
+///   is the IAD the USB core gave the next interface: the first in
+///   descriptor order holding it (`find_iad`), and only if the interface
+///   exists.
 /// - An IAD of class AUDIO, subclass 0, protocol 0x20 that holds no UAC2
 ///   control interface is kept with its first interface as the control, as
 ///   before; callers still check that it is one.
@@ -294,6 +297,7 @@ struct ImplicitSourceCandidate {
 pub(super) fn audio_functions(raw: &[u8]) -> Vec<(u8, Vec<u8>)> {
     let mut iads = Vec::new();
     let mut controls = Vec::new();
+    let mut interfaces = Vec::new();
     let mut offset = 0;
     while offset + 2 <= raw.len() {
         let len = usize::from(raw[offset]);
@@ -306,7 +310,10 @@ pub(super) fn audio_functions(raw: &[u8]) -> Vec<(u8, Vec<u8>)> {
             if count > 0 && u16::from(first) + u16::from(count) <= 256 {
                 iads.push((first, count, [d[4], d[5], d[6]]));
             }
-        } else if d[1] == 4
+        } else if d[1] == 4 && len >= 9 {
+            interfaces.push(d[2]);
+        }
+        if d[1] == 4
             && len >= 9
             && d[3] == 0
             && d[5] == USB_CLASS_AUDIO
@@ -320,8 +327,14 @@ pub(super) fn audio_functions(raw: &[u8]) -> Vec<(u8, Vec<u8>)> {
     let holds = |first: u8, count: u8, interface: u8| {
         interface >= first && u16::from(interface) < u16::from(first) + u16::from(count)
     };
+    // The IAD the USB core gives an interface: the first in descriptor order
+    // whose range holds it (message.c find_iad).
+    let iad_of = |interface: u8| {
+        iads.iter()
+            .position(|&(first, count, _)| holds(first, count, interface))
+    };
     let mut result = Vec::new();
-    for &(first, count, function) in &iads {
+    for (index, &(first, count, function)) in iads.iter().enumerate() {
         let ids: Vec<u8> = (0..count).map(|n| first + n).collect();
         let held: Vec<u8> = controls
             .iter()
@@ -342,7 +355,13 @@ pub(super) fn audio_functions(raw: &[u8]) -> Vec<(u8, Vec<u8>)> {
             && function[2] == 0x20
             && first > 0
             && controls.contains(&(first - 1))
-            && !iads.iter().any(|&(f, c, _)| holds(f, c, first - 1))
+            // card.c:399-412: the control interface has no IAD of its own,
+            // interface ctrlif+1 exists (usb_ifnum_to_if), and this IAD is
+            // the one the USB core gave it. An IAD holding ctrlif+1 but not
+            // ctrlif starts at ctrlif+1, as an IAD's range is contiguous.
+            && iad_of(first - 1).is_none()
+            && interfaces.contains(&first)
+            && iad_of(first) == Some(index)
         {
             dev_eprintln!(
                 "[USB] IAD {first}+{count} starts one past AudioControl interface {}; associating them, as Linux does for the NuForce UDH-100",
@@ -4243,6 +4262,43 @@ mod implicit_discovery_tests {
         let mut owned = vec![8, 0x0b, 0, 1, 1, 0, 0x20, 0];
         owned.extend(raw);
         assert_eq!(audio_functions(&owned), vec![(0, vec![0]), (1, vec![1, 2])]);
+    }
+
+    // Whole-Low-wave review: Linux takes `intf_assoc` of interface ctrlif+1
+    // (card.c:401-412), which the USB core sets to the first IAD in
+    // descriptor order whose range holds that interface (message.c find_iad,
+    // outside the snapshot), and only when interface ctrlif+1 exists
+    // (usb_ifnum_to_if). Its class and protocol are checked on that IAD; a
+    // later IAD holding the interface is never looked at.
+    #[test]
+    fn the_nuforce_fallback_takes_the_iad_the_usb_core_gives_the_next_interface() {
+        let streaming = || {
+            let mut raw = interface(1, 2, 0x20).to_vec();
+            raw.extend(interface(2, 2, 0x20));
+            raw
+        };
+        // The first IAD holding interface 1 is not audio: no association,
+        // although an audio IAD holding it follows.
+        let mut raw = interface(0, 1, 0x20).to_vec();
+        raw.extend([8, 0x0b, 1, 1, 0xff, 0, 0, 0]);
+        raw.extend([8, 0x0b, 1, 2, 1, 0, 0x20, 0]);
+        raw.extend(streaming());
+        // (The audio IAD is still kept with its first interface as the
+        // control, which callers check.)
+        assert_eq!(audio_functions(&raw), vec![(1, vec![1, 2])]);
+        // The audio IAD first: associated.
+        let mut raw = interface(0, 1, 0x20).to_vec();
+        raw.extend([8, 0x0b, 1, 2, 1, 0, 0x20, 0]);
+        raw.extend([8, 0x0b, 1, 1, 0xff, 0, 0, 0]);
+        raw.extend(streaming());
+        assert_eq!(audio_functions(&raw), vec![(0, vec![0, 1, 2])]);
+        // No interface 1: usb_ifnum_to_if finds nothing.
+        let mut raw = interface(0, 1, 0x20).to_vec();
+        raw.extend([8, 0x0b, 1, 2, 1, 0, 0x20, 0]);
+        raw.extend(interface(2, 2, 0x20));
+        assert!(audio_functions(&raw)
+            .iter()
+            .all(|(control, _)| *control != 0));
     }
 }
 
