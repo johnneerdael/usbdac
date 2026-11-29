@@ -5,6 +5,8 @@
 
 All 30 Critical, High and Medium findings are fixed: 1 Critical, 8 High and 21 Medium rows. Each fix follows the pinned ALSA source (`references/linux/`, mainline `7cd8495c0f16`) or the USB-IF spec text (`references/usb-if/`). Each was test-first, then reviewed for spec compliance and code quality, and taken through fix rounds until approved. A final whole-branch review and one fix wave followed, then the two follow-ups F1 and F2 that the last re-review found, then four of the residual items (R1-R4 below), one follow-up to R1 (`1fb799a`) and four minor follow-ups (M1-M4 below). The branch was then validated on one physical DAC (iBasso DC04 Ultra on macOS) and in the Linux USB/IP lifecycle harness; see [On-device and kernel-level validation](#on-device-and-kernel-level-validation). The other device classes listed under follow-ups are still untested on hardware.
 
+The second grounding pass's fixes, its integration with `origin/main` and the Low and Info wave followed on `pass2-integration` (see [Pass-2 fixes](#pass-2-fixes) and [Low and Info fixes](#low-and-info-fixes)); the [Low-wave verification](#low-wave-verification-at-9a206d8) below is the latest run.
+
 ## Verification at head `4258a7b`
 
 | Check | Result |
@@ -18,6 +20,28 @@ All 30 Critical, High and Medium findings are fixed: 1 Critical, 8 High and 21 M
 The fmt, clippy and test rows were run in a clean worktree of `4258a7b`, because the main working tree held another session's uncommitted edits.
 
 At `bbe1c65` (the USB/IP grounding modes and the FMT-1 cancel-order fix `a9ed290`, below), again in a clean worktree: `cargo fmt --all -- --check` clean, `cargo +1.91.1 clippy --workspace --all-targets --locked -- -D warnings` clean, `cargo test --workspace --locked` 1401 passed, 0 failed.
+
+### Low-wave verification at `9a206d8`
+
+The Low and Info wave, the whole-Low-wave review minors A1-A8 and the follow-ups B and C, run in the clean integration worktree at `9a206d8` (the code head is `1e33ea2`; `9a206d8` regenerates `docs/sdk/status.md` only):
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | clean |
+| `cargo +1.91.1 clippy --workspace --all-targets --locked -- -D warnings` | clean |
+| Linux glibc clippy (`rustup run 1.91.1 cargo clippy --locked -p usbdac-core --all-targets --target x86_64-unknown-linux-gnu --features libusb1-sys/vendored -- -D warnings`, zig cc) | clean |
+| `cargo test --workspace --locked` | 1553 passed, 0 failed, 0 ignored (usbdac-core lib 1378) |
+| `./gradlew --offline :usbdac:assembleRelease :usbdac:testDebugUnitTest :sample:assembleDebug :usbdac-media3:testDebugUnitTest :usbdac-media3:assembleRelease :media3-example:assembleDebug :media3-example:testDebugUnitTest` | success; `usbdac` 399 run, 0 failed, 2 skipped; `usbdac-media3` 33 passed; `media3-example` 1 passed |
+| `./gradlew --offline :validator:compileDebugKotlin -Pusbdac.skipNative=true` | success |
+| `check_docs_snippets.py` | 66 excerpts checked, 7 marked uncompiled, 0 failures |
+| `generate_evidence.py --check` | clean after regenerating `docs/sdk/status.md` (`9a206d8`) |
+| `generate_descriptor_quirks.py --check` | clean |
+| `pin_release_adapter.py --check` | pinned (no workflow change) |
+| Release-script unit tests (repository root and their directory) | 31 + 31 passed |
+| `build_site.py` + `check_site_links.py` (stub Dokka directories) | 33 pages, 3233 relative links, 0 problems |
+| USB/IP lifecycle harness, full list (`run.sh build`, `run.sh run`) | all 42 modes print `USBIP_MODE_PASS`, `USBIP_AGGREGATE failures=0`, guest poweroff after 169 s. Manifest `source_sha` `1e33ea2`, `source_diff_sha256` the empty digest. `serial.log` SHA-256 `09ea6db51e822ace12ebd9e70ed0b46de3a9293ac77b64fb1a97032475642be9` |
+
+USB/IP modes in that run: `normal`, `bad-cur`, `stale-cur`, `badd`, `full-uac3`, `duplex`, `retire`, `jni-retire`, `full-uac3-clock`, `reconfigure`, `selector`, `zero-res`, `full-uac3-clock-bad`, `full-uac3-clock-stale`, `full-uac3-volatile`, `refuse-set`, `full-uac3-nearest`, `dop-carrier32`, `dop-stereo24`, `dop-no-carrier`, the eight grounding modes (`fs-uac1-async-fb3`, `uac2-fixed-clock`, `pcm2702-volume`, `fanout-volume`, `bare-listener-volume`, `uac1-capture-no-rate-get`, `dop-seek`, `maudio-be`), the full-UAC3 clock faults and opt-outs (`full-uac3-clock-zero`, `full-uac3-clock-bad-optout`, `full-uac3-clock-bad-allowset`, `full-uac3-clock-bad-skipval`, `full-uac3-clock-stale-optout`, `full-uac3-clock-zero-optout`), and the eight new full-UAC3 capture modes (`full-uac3-capture`, `full-uac3-capture-bad`, `full-uac3-capture-zero`, `full-uac3-capture-bad-optout`, `full-uac3-capture-zero-optout`, `full-uac3-capture-stale-optout`, `full-uac3-duplex`, `full-uac3-capture-unread`). The `retire` and `jni-retire` modes print main's forwarded `libusb: warning [handle_timeout] async cancel failed -5` lines (12 in all), as at `f2309eb`.
 
 ## On-device and kernel-level validation
 
@@ -150,6 +174,102 @@ Findings of the [second grounding pass](grounding-pass2-2026-11-28.md) fixed on 
 | CLK2-1 | Medium | UAC2 capture and duplex input take ALSA's single-rate Clock Validity exception, as playback does since CLK-11: a FALSE reading on an internal source with one discrete rate that the terminal names directly is valid (`clock.c` 197-207; capture runs the same `uac_clock_source_is_valid`, 320-326, 692-694). `clock::capture_clock_validity` reuses the playback predicate in the capture route transaction (plain and `SWAP_RATES` frequency steps) and the capture activation before and after the alternate switch; RANGE is read only after a FALSE reading, and a failed read still refuses. | `d1dec12` | UAC3 stays strict (`clock.c` 194). The multiplied current-route proof keeps the strict check, which is equivalent because a multiplied path is never a direct link. Playback selector-route probes (`probe_clock_source`) are not changed. |
 | CAP2-1 | Medium | A standalone capture session also claims the other AudioStreaming and MIDIStreaming interfaces of each UAC2 audio function that owns its input (additive `Dac::capture_function_preflight`, `function_interfaces` in the preflight JSON), so the route transaction may change a clock the function shares with its output, as Linux programs a capture-only clock no other open endpoint holds (`endpoint.c` 1335-1355, 1438-1460). The AudioControl claim had already taken them from Android (`card.c` 1112-1119). Kotlin claims them as optional, gated on `USBDEVFS_GETDRIVER` as LIFE-2 is (ruling 29): force only when the answer is `snd-usb-audio`, a plain claim when no driver is bound, and a logged skip for `usbfs`, another driver or an unreadable answer; the LIFE-2 hand-back resets and releases them before AudioControl. When the function is still not owned, the refusal now says so. | `0b07eff`, `eaed68a` (force gate) | An interface of the function held by another connection, or one whose driver cannot be read, keeps the clock at its current rate (and refuses `SWAP_RATES` capture). A Rust host that claims only `capture_preflight`'s set keeps the old behaviour with the new reason. Duplex claim sets are unchanged. Not checked on hardware (NAI-24 capture, R1, still listed below). |
 
+## Low and Info fixes
+
+The Low and Info findings of both passes, fixed on `pass2-integration` after the pass-2 integration (`f2309eb`) and reviewed as one wave (the "whole-Low-wave review"). Its minors (A1-A8 below) and two follow-ups (B: UAC3 capture on the virtual device; C: the UAC3 unreadable-original residual) close the wave. Commit SHAs are on `pass2-integration`; merges of the parallel worktrees are not listed.
+
+### Pass 1 Lows
+
+| ID | Status | Change | Commits |
+|---|---|---|---|
+| CLK-6 | fixed | The MOTU `07fd:0004/0005` Clock Validity re-read after programming runs in production, in the default tier; it only acts on a FALSE reading (ruling 40). | `65a990c` |
+| CLK-7 | fixed | A Clock Multiplier with neither ratio control is a `PassThroughMultiplier` on UAC2 and ADC3: the source is programmed 1:1, never verified, admitted only with `require_verified_rate = false` (ruling 42); a shared-clock proof needs the same pass-throughs on both paths; the stream raises `unverified_clock`. | `9c8313e` `25627e1` `939095f` `68fbeea` `d31fb2a` `9702740` |
+| CLK-8 | fixed | An advertised endpoint Pitch Control is enabled after the alternate and replayed after `FORCE_IFACE_RESET` (`transport/endpoint_pitch.rs`); a refused UAC1 request fails the open (A3, ruling 45). | `056896c` `367c840` `0f183b2` |
+| DESC-10 / ISO-6 | fixed | UAC1 MaxPacketsOnly is honoured as Linux's `fill_max`, `SourceBacked` (`transport/max_packets_only.rs`); the feedback deadline is a diagnostic while it applies; UAC2 Type I ignores D7 per the spec. | `056896c` `d6f7b9c` `95b0019` `8abd926` |
+| CLK-9 | fixed | UAC1 rate requests go to the endpoint only (`clock.c` 477-481, 503-506). | `35a1a8c` |
+| CLK-10 | fixed | Covered by DESC2-3 (Linux's fixed 48 kHz table). | `cf9e716` |
+| DESC-3 | documented limit | usbfs schedules from the kernel's `bInterval`; the refusal now says so. | `d7254d1` |
+| DESC-6 | fixed | Invalid RANGE subranges and zero UAC1 rates are dropped; a long RANGE reply is read whole. | `7885da3` |
+| DESC-7 / FMT-7 | fixed | A `PCM\|IEEE_FLOAT` 4/32 alternate plays as signed PCM. | `3a19e17` |
+| DESC-8 | fixed | Audio IADs give function membership whatever their own codes; the NuForce fallback takes the IAD the USB core gives the next interface (A8). | `3f4ad10` `ba19b66` |
+| DESC-9 / CAP-5 | fixed | Capture descriptors are read at Linux's minimum lengths, any terminal type, channel mask truncated; the duplex and rate-profile records too. | `c704786` `90f5f38` `896b9fb` |
+| DESC-11 | fixed | The public AudioStreaming parsers decode UAC1 and UAC2 by `bLength`; the deprecations are additive (see Public API changes). | `d633dbe` |
+| DESC-12 | fixed | An unknown AudioStreaming protocol byte is read as UAC1 (`stream.c` 1178-1184), as is an unknown AudioControl protocol, and the status monitor reads it as the open does. | `d6ee33f` `7e14f0c` `c8ee56c` `2e5a7a0` |
+| FMT-5 | fixed | An over-populated channel map is truncated as ALSA does. | `ba6d970` |
+| FMT-6 | fixed | A U8 `PLAYBACK_FIRST` bootstrap is 0x80 silence. | `b11ac69` |
+| LIFE-7 | fixed | `bcdDevice` is read raw (usbfs and the macOS discovery record). | `2cb0784` `0823ce3` |
+| VOL-9 | fixed | A failed UAC1 GET and any failed SET is retried up to 10 times, as ALSA does; a timeout is never retried. | `6ba1c7a` |
+| VOL-10 | fixed | A Feature Unit change notice is re-read and published as `VolumeChanged`; a re-read that fails sends the level-unknown signal (A1). | `44dfca3` `7aa95c0` `e558ce2` `990518e` |
+| VOL-11 | fixed | AudioControl parsing is tolerant; an invalid unit on a path in use refuses the route. | `3cfb804` `890b1c2` |
+| VOL-12 | fixed | A CUR below MIN or in a sub-range gap is clamped for position and reported at its real level. | `ed658b3` |
+| CAP-4 | fixed | Ragged and error-status capture packets keep their whole frames (ruling 41). | `70032f1` `c5ae0d7` `e5afbf0` |
+| CAP-6 | fixed | The UAC1 capture EP_GENERAL is searched where Linux searches, in descriptor order (A6). | `c1e6c08` `90f5f38` `6a490c3` |
+| CAP-U2 | fixed | BADD FU 2 and per-channel units are sized from the unit, not the stream. | `f7bc1dd` `5dcf137` |
+| CAP-U3 | fixed | Optional or off-path ADC3 descriptors no longer refuse a stream. | `5f62dab` |
+| CAP-V1 | fixed (latent) | A Scarlett/FCP request is retried after `EPROTO`; short notifications are skipped. | `0f10559` |
+| CAP-V2 | DDJ-SZ fixed; DJM-S11 documented limit | The DDJ-SZ is modelled behind the vendor PCM fence. The DJM-S11 needs its `lsusb -v` dump, and adding it to the public `DjmModel` enum would not be additive. | `df29eee` `b49373c` |
+
+### Pass 2 Lows and Infos
+
+| ID | Status | Change | Commits |
+|---|---|---|---|
+| CAP2-2 | fixed | UAC2 and UAC3 capture and duplex honour the read-back opt-outs through the shared gate; a UAC3 original that cannot be read is admitted the same way (C). | `b0424d5` `285c6d8` `d31fb2a` `c44a98d` `d570353` |
+| CAP2-3 | fixed | The FCA1616 silent companion OUT stream, `SourceBacked`; its alternate must carry the capture rate (A5). | `af40237` `c1b69b0` `214af44` |
+| FMT2-3 / DESC2-6 | fixed | UAC3 format 0, a bit resolution larger than the slot and non-standard resolutions. | `954e289` |
+| FMT2-4 / ISO2-3 | fixed | A DoP refill held before the flush is handled. | `59a9ac8` |
+| DESC2-4 | fixed | The per-alternate rate rule applies on an empty RANGE and on the implicit-feedback grid. | `f72609a` |
+| DESC2-5 | fixed | Linux's UAC1 rate-table corrections, `SourceBacked`. | `52c9e96` |
+| ISO2-4 | fixed | The high-speed -1 feedback shift is adopted except at 250 µs (ruling 39). | `bf39d67` |
+| ISO2-5 | fixed | Interrupt feedback requests exactly `wMaxPacketSize`. | `fa740b2` |
+| VOL2-3 | fixed | Alignment keeps a safe state below a unit's floor. | `161d962` |
+| VOL2-4 | fixed | The Kotlin `DacVolume` follows the route each stream installs; `knownState`. | `c257cfe` `71d50b8` `b4cfe60` `01fcbdb` |
+| CLK2-2 | fixed | Clock validity that cannot be established after programming refuses. | `2df1ac2` |
+| CLK2-3 | fixed | The UAC1 EP_GENERAL is searched where Linux searches; none found is no rate control and, without a read-back, no verification (A2, ruling 46). | `c1e6c08` `896b9fb` `1538894` |
+| LIFE2-2 | fixed | A failed UAC1 rate replay after an interface reset refuses when the open had no read-back. | `3c0ddb4` |
+| LIFE2-3 | fixed | Per-device delays on status-monitor requests (`ClassPacer`, per-attachment `ClassGap`). | `fcc07e1` `2ae77f1` `7674939` |
+| LIFE2-4 | fixed | The vendor PCM hand-back runs the LIFE-2 detach, gated on `GETDRIVER`; the comments name the Roland `USB_DEVICE` rows (A7). | `b211f8d` `60faa6a` `0c87a67` |
+| VOL2-5 (Info) | fixed | The doc reason is corrected; the C400/C600 range is ported, `SourceBacked`. | `2cd8d71` `b8ff7ff` |
+| LIFE2-5 (Info) | fixed | Ruling 22's text now names the errors the code retries (below). | this record |
+| LIFE2-6 (Info) | fixed | The descriptor quirk JSON is regenerated from the pinned snapshot and checked in CI. | `37085f1` `75496ff` `3460bb9` |
+
+### Newly found during the Low wave (also fixed)
+
+| Item | Change | Commits |
+|---|---|---|
+| Per-channel units | A UAC1/UAC2/UAC3 unit without a master volume is driven on its own cluster's channels, not the stream's (ruling 43). | `5dcf137` |
+| CI and test fakes | The Rust-guide docs snippet; the media3 test fake's `VolumeBackend.control`. | `81db137` `5c70209` `1bee60e` |
+| Linux glibc clippy | The `GETDRIVER` ioctl cast that is redundant only on glibc. | `bed51e9` |
+| Unknown AudioControl protocol | Read as UAC1. | `2e5a7a0` |
+| Exact-7 records | The UAC1 duplex and rate-profile records at Linux's minimum length; the lock delay from the EP_GENERAL Linux finds. | `896b9fb` `11540d9` |
+| Shared clock through a pass-through | Proven only when both paths pass the same pass-throughs. | `939095f` `68fbeea` |
+| MaxPacketsOnly trace | The filled frames are traced as the applied rate. | `95b0019` |
+| Python bytecode cache | Removed and ignored. | `9d4c8b0` `01fcbdb` |
+
+### UAC3 rate gate
+
+Linux programs a UAC3 clock (all but BADD) through UAC2's `set_sample_rate_v2v3` (`clock.c` 698-720), so full UAC3 playback, capture and duplex now take their read-backs through the same gate as UAC2 (`adc3_reading_admission` → `stream_open::source_reading_gate`, ruling 44), and an ADC3 multiplier without ratio controls is a pass-through (CLK-7). The USB/IP harness gained the full-UAC3 clock fault and opt-out modes for playback. Commits: `d31fb2a` (gate and ADC3 pass-through), `6ba954f` (USB/IP opt-out modes), `6200c7f` (docs), `9702740` (`unverified_clock` behind a pass-through). B and C below extend it to capture.
+
+### Whole-Low-wave review minors
+
+| Item | Change | RED → GREEN | Commit |
+|---|---|---|---|
+| A1 (VOL-10) | A change notice whose re-read fails sends `DacEvent::VolumeLevelUnknown` with the route's upper bound (range maximum, fraction 1.0, mute unknown), JNI event type 10; the Kotlin session sets `DacVolume.state` to that bound and `knownState` to `null`, and does not publish it on `events` (ruling 47). | Rust event test timed out with no event; JNI encoded -1; Kotlin test did not compile → pass | `990518e` |
+| A2 (CLK2-3) | A UAC1 endpoint without an explicit EP_GENERAL is never verified without an exact read-back: refused under the default `require_verified_rate`, rate-unverified with its own `unverified_clock` reason under the opt-out; an explicit EP_GENERAL with D0 = 0 keeps descriptor verification (ruling 46). | `uac1_rate_profile` tests did not compile (`ep_general`) → pass | `1538894` |
+| A3 (CLK-8) | A refused UAC1 Pitch Control fails the open, the companion OUT activation and a reset replay, as Linux fails the prepare (`endpoint.c` 1521-1523; the cited `stream.c` 1264 is the probe path, which ignores it); a refused UAC2 request stays tolerated, a recorded deviation, because Linux's UAC2 request differs (wIndex 0) (ruling 45). | UAC1 refusal returned `Ok(false)` → `Error::Control` | `0f183b2` |
+| A4 | Migration note: a per-channel unit needs a writable volume on every channel; a wide unit with volume-less upper channels fed by stereo now gets `VOLUME_UNAVAILABLE` by default. | docs only | `efeac0c` |
+| A5 (CAP2-3) | The companion OUT alternate must carry the capture rate: its rate rule and any format-descriptor table veto it, as `match_endpoint_audioformats` does (`implicit.c` 419-429). | test did not compile (`rate_rule`) → pass | `214af44` |
+| A6 | Every EP_GENERAL reader (UAC1 rate profile, Pitch Control, MaxPacketsOnly, lock delay, capture discovery) searches `endpoint[0]`, `endpoint[1]`, then the interface in descriptor order, through one helper (`clock::ep_general_places`); capture records the record Linux finds in place of the data endpoint's own. | sync endpoint first: data endpoint's record returned → Linux's | `6a490c3` `a64736c` |
+| A7 (LIFE2-4) | The `planVendorPcmClaims` / `planHandBack` comments name the Roland OCTA-CAPTURE `0582:0120` and QUAD-CAPTURE `0582:012f` `USB_DEVICE` rows (`quirks-table.h` 1245, 1392). | comments only | `60faa6a` `0c87a67` |
+| A8 (DESC-8) | The NuForce fallback takes the first IAD in descriptor order holding ctrlif+1 (`find_iad`), and only when that interface exists; an IAD holding ctrlif+1 but not ctrlif starts at ctrlif+1, so this is the first-IAD rule and the existence check. | a later audio IAD behind a non-audio one was associated → not | `ba19b66` |
+
+### UAC3 capture on the virtual device (B) and the UAC3 residual (C)
+
+**B.** The USB/IP fixture's `full-uac3-capture` daemon mode serves its own third configuration: the full-UAC3 clock function plus ADC3 capture interface 2 (microphone IT 4 → USB streaming OT 5 on clock 9, synchronous IN `0x82`, stereo S16 up to 96 kHz), so the `full-uac3-clock` playback modes are unchanged. Eight modes (`.github/usb-lifecycle/README.md`, "Full-UAC3 capture, duplex and an unreadable original"): `full-uac3-capture` opens verified; `-bad` and `-zero` refuse by default; `-bad-optout` and `-zero-optout` open with `rate_verified` false and deliver frames; `-stale-optout` still refuses, reporting 48 kHz; `full-uac3-duplex` plays and records on the shared clock, verified; `full-uac3-capture-unread` is C's case. Commit `1e33ea2`. The modes found two driver bugs, fixed first:
+- **`d570353`.** Standalone UAC3 capture programs the clock during selection, so the activation's read-only check after the switch saw no acknowledged SET and the opt-outs could never admit an unusable read-back there. The selection's SET now counts as the attempt, as UAC2 counts its route owner's (ruling 49). Reverting it fails `full-uac3-capture-bad-optout` with `ClockUnverified`.
+- **`bb6457a`.** A different positive rate at a read-only ADC3 check (capture after its switch, a read-only source) was a control error; it is now `ClockUnverified` with the rate, as playback, UAC2 capture and CLK-1 report it (ruling 50).
+
+**C.** ADC3 negotiation and standalone capture selection read the source before programming it, for the hand-back, and failed (or skipped the route) when that read stalled or returned 0, whatever the configuration. Under the host's opt-outs they now run without an original, as UAC2 capture does since CAP2-2: no hand-back of an unknown original, no drift check, and the read-back after the SET decides (`adc3_original_frequency`). Without the opt-outs they refuse as before. Selector transactions keep their readable-original rule (ruling 48). Commit `c44a98d`; checked end to end by `full-uac3-capture-unread`.
+
 ## Behaviour that changes under the default configuration
 
 Release notes should call these out:
@@ -169,6 +289,12 @@ Release notes should call these out:
 13. **Single-rate capture clocks (pass 2, CLK2-1):** UAC 2.0 capture and duplex input now open on an internal clock with one discrete rate, named directly by the terminal, that reads invalid, as playback has since CLK-11.
 14. **Usage-00 feedback endpoints (pass 2, ISO2-2):** an asynchronous playback alternate with no `bSynchAddress` and no usage-01 endpoint now uses its second endpoint, if it is an isochronous IN endpoint, as explicit feedback, where the alternate used to be refused as unsynchronized.
 15. **Split channels (pass 2, VOL2-1):** a one-unit volume route whose channels end at different levels no longer fails the snapshot, so `step()`, `get()` and the next stream open keep working; the level reported is the loudest channel's.
+16. **Volume (Low wave):** a per-channel Feature Unit is driven on all of its own channels and is used only when each has a writable volume, so a wide unit with volume-less upper channels fed by stereo now gets `VOLUME_UNAVAILABLE` (A4, ruling 43). A failed UAC1 GET or any failed SET is retried up to 10 times (VOL-9); a CUR outside the range is clamped for position (VOL-12); an invalid unit off the path no longer costs the route (VOL-11). A knob change the DAC reports is read back and published; a failed read-back shows the route's upper bound with `knownState` `null` (VOL-10, A1).
+17. **Clock (Low wave):** UAC1 rate requests go to the endpoint only (CLK-9). The MOTU `07fd:0004/0005` validity wait runs by default (CLK-6). A UAC1 endpoint without an EP_GENERAL record is rate-unverified, so it is refused under the default `requireVerifiedRate` (A2). Clock validity that cannot be established after programming refuses (CLK2-2). A failed UAC1 rate replay after an interface reset refuses without an earlier read-back (LIFE2-2). A clock multiplier without ratio controls is no longer refused outright; it plays rate-unverified only with `requireVerifiedRate = false` (CLK-7).
+18. **Read-back opt-outs (Low wave):** `requireVerifiedRate = false`, `ALLOW_UNUSABLE_AFTER_SUCCESSFUL_SET` and `SkipClockValidation` now also admit an unusable read-back on UAC2 and UAC3 capture and duplex and on full UAC3 playback, and a UAC3 source whose rate cannot be read before programming (CAP2-2, C). With the defaults nothing changes there, except that a UAC3 read-back failure before the switch is `CLOCK_UNVERIFIED` and a different positive UAC3 rate is `CLOCK_UNVERIFIED` with the rate where it used to be a control or transfer error.
+19. **Endpoint attributes (Low wave):** an advertised Pitch Control is enabled; a UAC1 device that refuses it fails the open, as on Linux (CLK-8, A3). EP_GENERAL is found where Linux finds it, in descriptor order (CLK2-3, CAP-6, A6).
+20. **Descriptors (Low wave):** an unknown AudioStreaming or AudioControl protocol byte is read as UAC1 (DESC-12); a `PCM|IEEE_FLOAT` 4/32 alternate plays as PCM (DESC-7); invalid RANGE subranges are skipped (DESC-6); over-populated channel maps are truncated (FMT-5); capture descriptors are read at Linux's minimum lengths (DESC-9); audio IADs decide function membership (DESC-8, A8).
+21. **Feedback and capture (Low wave):** the high-speed -1 feedback shift is adopted except at 250 µs (ISO2-4, ruling 39); 3-byte interrupt feedback requests exactly `wMaxPacketSize` (ISO2-5); ragged and error-status capture packets keep their whole frames (CAP-4); a U8 `PLAYBACK_FIRST` bootstrap is 0x80 silence (FMT-6); class-request delays also follow the status monitor's requests (LIFE2-3).
 
 ## Public API changes
 
@@ -177,6 +303,10 @@ Release notes should call these out:
   - Rust: `DacCaptureStream::rate_verified()`, `AlsaQuirkFlag::applies_under`, `AlsaQuirkFlag::SWAP_RATES`, `Quirk::SwapBaseRate`, `Quirk::ForceInterfaceReset` and `usbfs_interface_driver`.
   - JSON: `captureFormat.rate_verified`.
   - Kotlin: `DacCaptureStream.rateVerified`.
+  - Pass 2 and the Low wave:
+    - Rust: `Dac::capture_function_preflight` and `function_interfaces` in the capture preflight JSON (CAP2-1); `ClockHopKind::PassThroughMultiplier` (CLK-7; the enum is `#[non_exhaustive]`); `DacEvent::VolumeLevelUnknown(VolumeState)` (A1; `DacEvent` is `#[non_exhaustive]`), JNI event type 10; `descriptors::parse_uac1_as_general`, `parse_uac2_as_general` and `Uac2AsGeneral` (DESC-11).
+    - Rust deprecations (DESC-11): the AS_GENERAL decoders that return `AsInterfaceGeneralV2` (`parse_as_interface_general`, `parse_as_general_descriptor`, `AudioStreamingParser::parse_as_general`) and `EndpointSpecific.b_endpoint_address`, `pitch_control()`, `data_overrun_control()` and `data_underrun_control()`. Behaviour fix: `parse_format_type_i`, `parse_format_type_ii`, `parse_format_type_iii` and `parse_endpoint_specific` now decode UAC1 and UAC2 by `bLength`, where they decoded neither layout correctly.
+    - Kotlin: `VolumeControlInfo`, `DacVolume.control`, `DacVolume.available` and `DacVolume.knownState` (VOL2-4); the `DacVolume` constructor keeps its positional shape. `DacSession.volume` may become non-null after a stream opens, when the stream's own discovery finds a route. `DacEvent.VolumeChanged` also fires when the DAC reports a change on its status endpoint and the re-read shows another level (VOL-10).
 - **Data:**
   - The contents of `SOURCE_QUIRKS` now come from the pinned snapshot, and the published JSON was renamed.
   - `VerifiedOnly` now applies the delay and `GET_SAMPLE_RATE` tiers.
@@ -222,7 +352,8 @@ Validated against synthetic devices over USB/IP; physical confirmation still rec
 - a fan-out device such as KTMicro, and a unit-free headphone path (VOL-2);
 - one `GET_SAMPLE_RATE` row (LIFE-1), as a webcam capture (CAP-1);
 - a DoP DAC seek with explicit or no feedback (FMT-1);
-- an M-Audio big-endian alternate (FMT-2).
+- an M-Audio big-endian alternate (FMT-2);
+- full UAC3 playback with an unusable or stale read-back under the opt-outs (`6ba954f`), and full UAC3 capture and duplex, their read-back faults and opt-outs, and a source unreadable before programming (B, C; the `full-uac3-capture` modes).
 
 Hardware validation still needed:
 - one TEAC/Denon delay row (LIFE-1; the delays are not observable over USB/IP);
@@ -232,7 +363,15 @@ Hardware validation still needed:
 - a standalone UAC2 capture at a rate other than the one the clock runs at, on an input+output interface, with logcat showing the function interfaces claimed and handed back (CAP2-1);
 - a Denon DJ controller (or any single-rate internal clock that reads invalid) recording (CLK2-1);
 - a Focusrite or PreSonus Studio capture at a rate one alternate excludes, under `SourceBacked` (R2);
-- an Active Alternate interrupt from a device that stalls the re-read (R4).
+- an Active Alternate interrupt from a device that stalls the re-read (R4);
+- a MOTU `07fd:0004` or `0005` open, with the validity wait (CLK-6);
+- a DAC that advertises an endpoint Pitch Control, UAC1 and UAC2 (CLK-8, A3);
+- a UAC1 DAC that sets MaxPacketsOnly, under `SourceBacked` (ISO-6 / DESC-10);
+- a DAC that reports a knob change on its status endpoint (VOL-10, A1);
+- a Behringer FCA1616 standalone capture under `SourceBacked` (CAP2-3);
+- a Scarlett/FCP device that answers `EPROTO` (CAP-V1) and a Pioneer DDJ-SZ (CAP-V2);
+- a Roland OCTA-CAPTURE or QUAD-CAPTURE vendor PCM hand-back on Android (LIFE2-4, A7);
+- a physical full UAC3 device recording (B; the USB/IP modes are synthetic).
 
 ## Rulings made during implementation
 
@@ -259,7 +398,7 @@ Decisions the implementation needed and the plan did not settle, in the order th
 19. **DESC-1 and RAW_DATA.** RAW_DATA alternates never become PCM (consistent with main's D10 change).
 20. **FMT-1 residuals.** Accepted: a repeated marker after a partly sent transfer and a short refill gap. The implicit DoP seek xrun was not accepted and was fixed.
 21. **LIFE-3.** The alternate setting controls are advisory, and the diagnostic reads are gone.
-22. **LIFE-4.** Retry only on `LIBUSB_ERROR_IO`, with backoff of 5/10/20/40/80 ms.
+22. **LIFE-4.** Retry SET_INTERFACE only on a protocol error, at most five times, with backoff of 5/10/20/40/80 ms (`endpoint.c:937-947`): usbfs `EPROTO` on Android/Linux, and `rusb::Error::Io` (`LIBUSB_ERROR_IO`) on the Darwin libusb source (`transport/usbfs.rs` `send_set_interface`). Every other error, `ENODEV` included, returns at once.
 23. **LIFE-5.** Not applied to implicit, duplex, playback-first or vendor-PCM streams on flagged rows. Cost: a little old audio after a seek on those streams. The clock is not re-read after the reset (ALSA parity).
 24. **Discarded music on a reset flush.** Counted as diagnostics, not as loss.
 25. **LIFE-1 default tier.** Pure delays and `GET_SAMPLE_RATE` only. Cost: those devices play unverified by default, as on Linux, with a 20 ms delay on 58 rows.
@@ -276,3 +415,18 @@ Decisions the implementation needed and the plan did not settle, in the order th
 36. **Active Alternate re-read (R4).** Advisory: a short reply is no information; only a reply of exactly one byte with another value stops the stream. Cost: a device that drops to alt 0 and also stalls the read keeps a stream that may carry no data until the data path fails.
 37. **FORCE_IFACE_RESET default tier (LIFE2-1).** Ruling 25 stands for the reset itself, which stays `SourceBacked` because it can end a stream (a Valid Alternate refusal, a UAC1 read-back mismatch). Under the default policy the row maps to play-out instead: it sends no request and never stops the endpoint, which is what `cancel_in_flight_on_flush = false` already ships, so it meets ruling 25's criterion (it cannot make a working device fail). Cost: a seek on those devices hears up to `bus_queue_ms` of the old position.
 38. **DESC2-3 tier.** SourceBacked, not default. The table adds a rate the device never reported, and a one-rate table lets an internal clock count as always valid (`clock.c` 197-207); neither is a pure delay or a removal, and no listed device has been tested. Cost: these devices get no published rate, so no planner offers PCM by default; an exact 48 kHz `negotiate` still works as before.
+39. **ISO2-4 widens ruling 2.** The high-speed -1 feedback shift is adopted at any interval except 250 µs, where the same value can mean per-service units. Cost: a 250 µs device that sends the full-speed value still needs the read-back proof.
+40. **CLK-6 tier.** The MOTU validity wait (`clock.c` 209-244: a re-read every 100 ms, up to 50 times) is in the default tier: it only acts on a FALSE reading that would otherwise refuse the open, and sends no new kind of request. Cost: up to 5 s on a MOTU open whose clock is slow to settle.
+41. **CAP-4 error-status packets.** Their data is kept, as ALSA copies it (supersedes ruling 28 for capture data). Cost: a device that sends garbage with an error status delivers it; the packet is still counted in `failedPackets`.
+42. **Pass-through multipliers.** Admitted only with `require_verified_rate = false`; the other opt-outs do not admit them. Cost: a device behind such a multiplier needs that option.
+43. **Per-channel units.** A per-channel unit needs a writable volume on every one of its channels, otherwise it is not used (hearing safety). Cost: `VOLUME_UNAVAILABLE` where ALSA would control a subset of the channels.
+44. **UAC3 rate evidence.** It goes through the same gate as UAC2; UAC3 gets no single-rate validity exception, which Linux applies to UAC2 only (`clock.c` 195-207). Cost: a UAC3 single-rate clock that reads invalid is treated as invalid.
+45. **Pitch Control refusal (A3).** A refused UAC1 Pitch Control fails the open, the companion OUT activation and a reset replay, as Linux fails the prepare (`endpoint.c` 1521-1523); its request is Linux's own. A refused UAC2 one is logged and the stream continues, a recorded deviation: Linux's UAC2 request puts 0 in wIndex (`pcm.c` 219-230) where this one names the endpoint, so a device that refuses this request may be one Linux plays. Matching Linux on UAC1 was chosen because a device that refuses it already fails on Linux, so the risk to devices that work today is small; they did work here before CLK-8, which sent no request. Cost: such a UAC1 device no longer plays; a UAC2 device that refuses pitch plays without rate tracking.
+46. **No EP_GENERAL (A2).** A missing, short or other-subtype record is "no rate control" (no SET, as Linux), but not evidence of the rate: without an exact read-back the stream is rate-unverified, refused under the default `require_verified_rate = true`, admitted with the opt-out under its own `unverified_clock` reason. An explicit EP_GENERAL with D0 = 0 keeps descriptor verification. Cost: such a malformed UAC1 DAC needs `requireVerifiedRate = false`, where Linux plays it.
+47. **Failed notice re-read (A1).** A new additive `DacEvent::VolumeLevelUnknown` carries the route's upper bound; the Kotlin session applies it to `DacVolume` (state at the bound, `knownState` `null`) and does not publish it on `DacSession.events`, since no level was read and adding a public sealed `DacEvent` subtype would break exhaustive `when`s. Cost: a Kotlin app that tracks the level only through events misses it; `DacVolume.state` and `knownState` are the documented source.
+48. **Unknown UAC3 original (C).** Admitted only by the host's opt-outs, as UAC2 capture since CAP2-2: nothing is handed back and no drift is checked. Selector transactions keep their readable-original rule, since they hand back every affected source. Cost: under the opt-outs the DAC keeps the stream's rate after close; a UAC3 route that needs a selector change still refuses an unreadable source.
+49. **ADC3 capture attempt (B).** The acknowledged SET of the standalone capture selection counts as the attempt for the activation's read-only check after the switch, as UAC2 counts its route owner's SET. A selector transaction reports no attempt. Cost: none known; it is the SET Linux sends.
+50. **ADC3 known mismatch (B).** A different positive rate at a read-only ADC3 check, or on a read-only source, is `ClockUnverified` with the rate (wire units), as playback, UAC2 capture and CLK-1 report it, where it was a control or transfer error. Cost: none; it refuses as before.
+51. **EP_GENERAL search order (A6).** Every reader searches `endpoint[0]`, `endpoint[1]`, then the interface, in descriptor order (`stream.c` 595-607). Cost: on a device whose first-listed endpoint is a sync endpoint carrying a CS_ENDPOINT record, that record's attributes now apply to the data endpoint, as on Linux.
+52. **Companion OUT rate (A5).** The alternate's rate rule and any table in its format descriptor veto it; its clock RANGE is the capture's, which the capture selection already matched. Cost: none known.
+53. **NuForce fallback (A8).** The IAD is the first in descriptor order holding ctrlif+1, and the interface must exist (`find_iad`, `usb_ifnum_to_if`). Cost: none known; overlapping IADs are a USB core error.
