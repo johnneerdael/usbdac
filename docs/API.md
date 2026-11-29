@@ -2169,8 +2169,9 @@ both are present; the stages share one preamp:
   `bandwidthOctaves` (not shelves) gives the width. `gainDb` is required for
   peaking and shelves and absent otherwise. `cornerFrequency` marks an Equalizer
   APO `LS`/`HS` corner frequency.
-- At most 32 bands; `preampDb` in `[-60, 30]`. The processor never applies more
-  than `preampDb` and lowers it to keep the cascade's peak below 0 dBFS.
+- At most 32 enabled and 64 stored bands; `preampDb` in `[-60, 30]`. The
+  processor never applies more than `preampDb` and lowers it to keep the
+  cascade's peak, found anywhere from DC to Nyquist, below 0 dBFS.
 - The coefficients are Equalizer APO's RBJ cookbook equations, in `f64`, for
   the stream's rate; at or above Nyquist each type takes PipeWire's limit. The
   sources and generated test vectors are in `references/dsp/`.

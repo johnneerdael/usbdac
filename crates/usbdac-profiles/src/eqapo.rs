@@ -23,24 +23,52 @@
 //!   `LS`/`HS` corner-frequency rule, comma decimals and Room EQ Wizard's
 //!   thousands separator taken from `BiQuadFilterFactory.cpp`.
 //!
+//! * A command no factory claims is ignored (`FilterEngine.cpp`), for example
+//!   Room EQ Wizard's `Dated:`, `Notes:` and `Equaliser:` header lines.
+//!
 //! Where Equalizer APO is silent or lenient, the import is explicit:
 //!
 //! * Keywords and filter types are matched without regard to case.
 //! * `OFF` bands are kept as disabled bands so a stored EQ can show and
-//!   re-enable them; Equalizer APO skips them.
+//!   re-enable them; Equalizer APO skips them. An `OFF` line that would not
+//!   build a filter is skipped, as Equalizer APO skips every `OFF` line.
 //! * A band Equalizer APO would drop (no frequency, no gain, no Q for a
-//!   peaking filter) or an unknown type is an error naming the line, instead
-//!   of an EQ that silently plays fewer bands than the file lists.
-//! * Commands that change the sound in ways a stereo parametric EQ cannot
-//!   represent (`GraphicEQ`, `Convolution`, `Delay`, `Copy`, `Include`,
-//!   channel selection other than all channels, conditionals) are refused by
-//!   name. `Device:` only selects a Windows device and is ignored.
+//!   peaking filter), an unknown type, or a field whose number does not parse
+//!   (where Equalizer APO's `wcstod` would read 0) is an error naming the
+//!   line, instead of an EQ that silently plays something other than the file.
+//! * Equalizer APO commands that change the sound in ways a stereo parametric
+//!   EQ cannot represent (`GraphicEQ`, `Convolution`, `Delay`, `Copy`,
+//!   `Include`, conditionals and expressions, plug-ins, per-channel
+//!   `Channel:` sections) are refused by name.
 
 use crate::biquad::{Filter, FilterKind, Width};
 
-/// The most bands an imported EQ may have. PipeWire's `param_eq` allows 64
-/// (`PARAM_EQ_MAX`); 32 bands at 768 kHz stay well inside a phone's budget.
+/// The most enabled bands an imported EQ may have. PipeWire's `param_eq`
+/// allows 64 (`PARAM_EQ_MAX`); 32 bands at 768 kHz stay well inside a phone's
+/// budget.
 pub const MAX_EQ_BANDS: usize = 32;
+
+/// The most bands, enabled or not, a stored EQ may keep.
+pub const MAX_STORED_BANDS: usize = 64;
+
+/// Equalizer APO commands that change the sound and that a stereo parametric
+/// EQ cannot represent. Any other unknown command is ignored, as Equalizer APO
+/// ignores it.
+const REFUSED_COMMANDS: [&str; 13] = [
+    "graphiceq",
+    "convolution",
+    "delay",
+    "copy",
+    "include",
+    "eval",
+    "if",
+    "elseif",
+    "else",
+    "endif",
+    "stage",
+    "loudnesscorrection",
+    "vstplugin",
+];
 
 /// One band of an imported EQ.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,14 +109,17 @@ pub fn parse(text: &str) -> std::result::Result<EqualizerApo, String> {
                 parse_filter(parameters).map_err(|e| format!("line {number}: {e}"))?
             {
                 bands.push(band);
-                if bands.len() > MAX_EQ_BANDS {
+                if bands.iter().filter(|band| band.enabled).count() > MAX_EQ_BANDS {
                     return Err(format!(
-                        "line {number}: more than {MAX_EQ_BANDS} filter bands"
+                        "line {number}: more than {MAX_EQ_BANDS} enabled filter bands"
+                    ));
+                }
+                if bands.len() > MAX_STORED_BANDS {
+                    return Err(format!(
+                        "line {number}: more than {MAX_STORED_BANDS} filter bands"
                     ));
                 }
             }
-        } else if lowered == "device" {
-            // Selects a Windows output device; nothing to apply.
         } else if lowered == "channel" {
             let value = parameters.trim().to_ascii_lowercase();
             let names: Vec<&str> = value.split_whitespace().collect();
@@ -101,12 +132,14 @@ pub fn parse(text: &str) -> std::result::Result<EqualizerApo, String> {
                     parameters.trim()
                 ));
             }
-        } else {
+        } else if REFUSED_COMMANDS.contains(&lowered.as_str()) {
             return Err(format!(
                 "line {number}: the Equalizer APO command `{command}` is not supported; \
                  only Preamp and Filter lines can be imported"
             ));
         }
+        // Anything else (Device:, REW's Dated: and Equaliser:) is not an
+        // Equalizer APO filter and is ignored, as FilterEngine.cpp ignores it.
     }
     if !preamp_db.is_finite() {
         return Err("the preamp is not a finite number".to_string());
@@ -143,6 +176,19 @@ fn filter_kind(name: &str) -> Option<FilterKind> {
 /// `BiQuadFilterFactory::createFilter`, field for field. Returns `None` for a
 /// `None` filter, which Equalizer APO accepts as an empty band.
 fn parse_filter(parameters: &str) -> std::result::Result<Option<EqBand>, String> {
+    let enabled = parameters
+        .trim_start()
+        .get(..2)
+        .is_some_and(|state| state.eq_ignore_ascii_case("ON"));
+    match parse_band(parameters) {
+        // Equalizer APO never reads an OFF line, so one that would not build
+        // a filter is skipped rather than failing the import.
+        Err(_) if !enabled => Ok(None),
+        result => result,
+    }
+}
+
+fn parse_band(parameters: &str) -> std::result::Result<Option<EqBand>, String> {
     // "Conversion to period as decimal mark, if needed"
     let parameters = parameters.replace(',', ".");
     // regexType: ^\s*ON\s+([A-Za-z]+). OFF is read the same way and kept.
@@ -170,8 +216,9 @@ fn parse_filter(parameters: &str) -> std::result::Result<Option<EqBand>, String>
     let suffix = &rest[type_end..];
 
     let freq_hz = field(suffix, &["FC"], &["HZ"], true)
+        .transpose()?
         .ok_or_else(|| "no frequency (Fc … Hz)".to_string())?;
-    let gain = field(suffix, &["GAIN"], &["DB"], false);
+    let gain = field(suffix, &["GAIN"], &["DB"], false).transpose()?;
     let gain_db = if kind.uses_gain() {
         gain.ok_or_else(|| format!("a {} filter needs a gain (Gain … dB)", kind.code()))?
     } else {
@@ -179,15 +226,19 @@ fn parse_filter(parameters: &str) -> std::result::Result<Option<EqBand>, String>
         // its equations do not use it).
         0.0
     };
-    let q = field(suffix, &["Q"], &[], false);
+    let q = field(suffix, &["Q"], &[], false).transpose()?;
     let octaves = if kind.is_shelf() {
         // "Ignoring bandwidth for filter of type" a shelf.
         None
     } else {
-        field(suffix, &["BW", "OCT"], &[], false)
+        field(suffix, &["BW", "OCT"], &[], false).transpose()?
     };
     // regexSlope: ^\s*([-+0-9.eE]+)\s*dB, right after the type.
-    let slope_db = if kind.is_shelf() { slope(suffix) } else { None };
+    let slope_db = if kind.is_shelf() {
+        slope(suffix).transpose()?
+    } else {
+        None
+    };
 
     // Later fields win, as each regex_search overwrites bandwidthOrQOrS.
     let mut width = q.map(Width::Q);
@@ -240,8 +291,15 @@ fn split_word(text: &str) -> (&str, &str) {
 /// Finds `\s+K1\s+K2…\s*<number>\s*U1\s*U2…` anywhere in `text`, without
 /// regard to case, and returns the number, as `regex_search` with
 /// regexFreq, regexGain, regexQ or regexBW does. For `Fc`, the number may
-/// contain no-break spaces and follows `getFreq`'s thousands rule.
-fn field(text: &str, keywords: &[&str], units: &[&str], frequency: bool) -> Option<f64> {
+/// contain no-break spaces and follows `getFreq`'s thousands rule. A match
+/// whose number does not parse is an error (Equalizer APO's `wcstod` would
+/// read 0).
+fn field(
+    text: &str,
+    keywords: &[&str],
+    units: &[&str],
+    frequency: bool,
+) -> Option<std::result::Result<f64, String>> {
     let upper = text.to_ascii_uppercase();
     let bytes = upper.as_bytes();
     let mut search = 0;
@@ -294,18 +352,21 @@ fn field(text: &str, keywords: &[&str], units: &[&str], frequency: bool) -> Opti
             continue;
         }
         let captured = &text[position..number_end];
-        return if frequency {
+        let value = if frequency {
             frequency_value(captured)
         } else {
             leading_number(captured).map(|(value, _)| value)
         };
+        return Some(
+            value.ok_or_else(|| format!("`{} {captured}` is not a number", keywords.join(" "))),
+        );
     }
     None
 }
 
 /// The slope form: a number and `dB` at the very start of the text after
 /// the type, for example `LS 6dB Fc …`.
-fn slope(text: &str) -> Option<f64> {
+fn slope(text: &str) -> Option<std::result::Result<f64, String>> {
     let trimmed = text.trim_start();
     let offset = text.len() - trimmed.len();
     let end = number_span(trimmed, false);
@@ -316,7 +377,12 @@ fn slope(text: &str) -> Option<f64> {
     if !text[after..].to_ascii_uppercase().starts_with("DB") {
         return None;
     }
-    leading_number(&trimmed[..end]).map(|(value, _)| value)
+    let captured = &trimmed[..end];
+    Some(
+        leading_number(captured)
+            .map(|(value, _)| value)
+            .ok_or_else(|| format!("slope `{captured} dB` is not a number")),
+    )
 }
 
 fn skip_space(text: &str, from: usize) -> usize {
@@ -485,10 +551,47 @@ mod tests {
     }
 
     #[test]
+    fn room_eq_wizard_exports_import() {
+        let parsed = parse(
+            "Filter Settings file\n\nRoom EQ V5.20\nDated: Jan 1, 2026 10:00:00 AM\n\n\
+             Notes:\n\nEqualiser: Generic\nAverage 1\n\
+             Filter  1: ON  PK       Fc   63.0 Hz  Gain  -5.0 dB  Q  4.00\n\
+             Filter  2: ON  PK       Fc   1.500 Hz  Gain  2.0 dB  Q 12.0\n\
+             Filter  3: OFF None\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.bands.len(), 2);
+        assert_eq!(parsed.bands[0].filter, Filter::peaking(63.0, -5.0, 4.0));
+        assert_eq!(parsed.bands[1].filter.freq_hz, 1500.0);
+    }
+
+    #[test]
+    fn malformed_off_lines_are_skipped_and_bad_numbers_refused() {
+        assert!(parse("Filter: OFF PK Fc 0 Hz Gain 0 dB Q 0")
+            .unwrap()
+            .bands
+            .is_empty());
+        assert!(parse("Filter: ON PK Fc 1000 Hz Gain --3 dB Q 1")
+            .unwrap_err()
+            .contains("not a number"));
+        assert!(parse("Filter: ON PK Fc 1000 Hz Gain 3 dB Q 2 BW Oct -")
+            .unwrap_err()
+            .contains("not a number"));
+    }
+
+    #[test]
     fn band_limit_is_enforced() {
         let text: String = (1..=MAX_EQ_BANDS + 1)
             .map(|index| format!("Filter {index}: ON PK Fc 1000 Hz Gain 1 dB Q 1\n"))
             .collect();
         assert!(parse(&text).unwrap_err().contains("more than"));
+        // Disabled bands do not count toward the processing limit.
+        let mixed: String = (1..=MAX_EQ_BANDS + 1)
+            .map(|index| {
+                let state = if index % 2 == 0 { "OFF" } else { "ON" };
+                format!("Filter {index}: {state} PK Fc 1000 Hz Gain 1 dB Q 1\n")
+            })
+            .collect();
+        assert!(parse(&mixed).is_ok());
     }
 }

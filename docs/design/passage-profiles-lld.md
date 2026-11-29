@@ -854,8 +854,14 @@ test. Intersample peaks and transients can still exceed full scale; the
 processor saturates (never wraps) and counts every clipped sample. The app can
 show "clipping: lower headroom" and offer `extraHeadroomDb` down to -24 dB.
 
-`max_gain_at_rate` is recomputed from the **final** bands: the catalogue fit,
-the two boost shelves and the max-gain clamp. A +6 dB bass boost therefore
+`max_gain_at_rate` is the cascade's peak anywhere from DC to Nyquist: a
+2,048-point log grid from 1 Hz, DC and Nyquist themselves, every band's design
+frequency, and a golden-section refinement around each local maximum
+(`biquad.rs` `cascade_peak_db`). A coarse audible-band grid missed a Q 10
+room-EQ peak by 0.3 dB and ignored boosts below 20 Hz and above 20 kHz, which
+an imported file can contain; `tests/equalizer.rs` plays a full-scale sine at
+each such peak without clipping. It is recomputed from the **final** bands: the
+catalogue fit, the two boost shelves, the max-gain clamp and any imported EQ. A +6 dB bass boost therefore
 lowers the preamp by roughly 6 dB, keeping the same peak; the boost is relative
 to the rest of the curve, not an increase in absolute level.
 
@@ -960,7 +966,11 @@ It is stricter where Equalizer APO is silent: a band it would drop (no
 frequency, gain or width) or an unknown type is an error naming the line, and so
 are commands a stereo parametric EQ cannot represent (`GraphicEQ`,
 `Convolution`, `Delay`, `Copy`, `Include`, per-channel `Channel:` sections).
-`OFF` bands are kept, disabled. Keywords are read without regard to case.
+`OFF` bands are kept, disabled; an `OFF` line that would not build a filter is
+skipped. Any other unknown command is ignored as Equalizer APO ignores it, so
+Room EQ Wizard's export headers (`Dated:`, `Notes:`, `Equaliser:`) import.
+Keywords are read without regard to case. A number Equalizer APO's `wcstod`
+would read as 0 (`Gain --3 dB`) is refused rather than taken as 0.
 
 `scripts/reference/generate_reference_vectors.py` compiles Equalizer APO's own
 factory and `BiQuad`, and PipeWire's `biquad.c`, runs AutoEq's `peq.py`

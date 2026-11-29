@@ -176,6 +176,10 @@ public class ProfileProcessor internal constructor(
     /** The stages applied, in order. */
     public val stages: List<ProfileStageInfo> get() = stats().stages
 
+    /** A profile handed over by [crossfadeTo] is fading in, or waiting for a running fade. */
+    public val isCrossfading: Boolean
+        get() = profileCall { JSONObject(PassageProfiles.backend.processorStats(handle)).optBoolean("crossfading", false) }
+
     public val effectivePreampDb: Float get() = stats().effectivePreampDb
     public val peakGainDb: Float get() = stats().peakGainDb
     public val clippedSamples: Long get() = stats().clippedSamples
@@ -252,7 +256,6 @@ private fun parseStats(value: JSONObject): ProfileStats {
         clippedSamples = value.optLong("clippedSamples", 0L),
         invalidSamples = value.optLong("invalidSamples", 0L),
         addedLatencyFrames = value.optInt("addedLatencyFrames", 0),
-        crossfading = value.optBoolean("crossfading", false),
         stages = List(stages.length()) { index ->
             val stage = stages.getJSONObject(index)
             ProfileStageInfo(

@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::biquad::{Filter, FilterKind, Width};
-use crate::eqapo::{self, EqBand, MAX_EQ_BANDS};
+use crate::eqapo::{self, EqBand, MAX_EQ_BANDS, MAX_STORED_BANDS};
 use crate::{Error, Result};
 
 /// The only profile schema this build understands.
@@ -257,10 +257,16 @@ impl ParametricEq {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.bands.len() > MAX_EQ_BANDS {
+        if self.bands.len() > MAX_STORED_BANDS {
             return Err(Error::InvalidConfig(format!(
-                "parametricEq may contain at most {MAX_EQ_BANDS} bands, found {}",
+                "parametricEq may store at most {MAX_STORED_BANDS} bands, found {}",
                 self.bands.len()
+            )));
+        }
+        let enabled = self.bands.iter().filter(|band| band.enabled).count();
+        if enabled > MAX_EQ_BANDS {
+            return Err(Error::InvalidConfig(format!(
+                "parametricEq may enable at most {MAX_EQ_BANDS} bands, found {enabled}"
             )));
         }
         if !self.preamp_db.is_finite()

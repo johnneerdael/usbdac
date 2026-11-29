@@ -526,17 +526,20 @@ pub fn profiles_processor_crossfade<'l>(
         }
         let id = u64::try_from(next).map_err(|_| bad("profile handle is not open"))?;
         drop(incoming);
-        let removed = PROCESSORS
-            .lock()
-            .remove(&id)
-            .ok_or_else(|| bad(format!("profile handle {next} is not open")))?;
-        let next_processor = match Arc::try_unwrap(removed) {
-            Ok(processor) => processor.into_inner(),
-            Err(shared) => {
-                // Another call is using it: put it back and refuse.
-                PROCESSORS.lock().insert(id, shared);
+        let next_processor = {
+            // Under the registry lock nobody can take a new reference, so the
+            // count decides: remove only a processor no call is using.
+            let mut registry = PROCESSORS.lock();
+            let entry = registry
+                .get(&id)
+                .ok_or_else(|| bad(format!("profile handle {next} is not open")))?;
+            if Arc::strong_count(entry) > 1 {
                 return Err(bad(format!("profile handle {next} is in use")));
             }
+            let removed = registry.remove(&id).expect("checked above");
+            Arc::try_unwrap(removed)
+                .map_err(|_| bad(format!("profile handle {next} is in use")))?
+                .into_inner()
         };
         let mut target = target.lock();
         let frames =

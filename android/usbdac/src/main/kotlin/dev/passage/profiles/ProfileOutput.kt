@@ -58,6 +58,10 @@ public class ProfileOutput internal constructor(
     /** Live counters; null when the profile is disabled or the output is closed. */
     public fun stats(): ProfileStats? = if (closed.get()) null else processor?.stats()
 
+    /** A profile from [updateProfile] is waiting for the next write or fading in. */
+    public val isCrossfading: Boolean
+        get() = update.get() != null || (!closed.get() && processor?.isCrossfading == true)
+
     public val effectivePreampDb: Float get() = stats()?.effectivePreampDb ?: 0f
     public val peakGainDb: Float get() = stats()?.peakGainDb ?: 0f
     public val clippedSamples: Long get() = stats()?.clippedSamples ?: 0L

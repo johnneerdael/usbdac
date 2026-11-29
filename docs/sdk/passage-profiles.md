@@ -277,20 +277,26 @@ What the import reads, following Equalizer APO's own parser:
 | `LP`, `HP`, `LPQ`, `HPQ`, `BP` | Second-order low/high/band-pass; Q 0.707 when none is given. |
 | `NO`, `AP` | Notch (Q 30 when none is given) and all-pass. |
 | `OFF` | Kept as a disabled band, so the listener can switch it back on. |
-| Blank lines, `#` comments, `Device:` | Ignored. |
+| Blank lines, `#` comments, `Device:`, Room EQ Wizard's `Dated:`/`Notes:`/`Equaliser:` headers | Ignored, as Equalizer APO ignores every command it does not know. |
 
 Keywords and filter types are read without regard to case, a comma works as the
-decimal mark, and `Fc 1.500 Hz` is 1,500 Hz as in Room EQ Wizard exports. The
-import refuses, with the line number, anything it cannot apply exactly instead
-of playing fewer bands than the file lists: a band without a frequency, gain or
-width, an unknown type, more than 32 bands, per-channel `Channel:` sections,
-`GraphicEQ`, `Convolution`, `Delay`, `Copy` and `Include`. The error is
-`INVALID_PROFILE`; show its message.
+decimal mark, and `Fc 1.500 Hz` is 1,500 Hz as in Room EQ Wizard exports (a
+period followed by exactly three digits is a thousands separator, as in
+Equalizer APO). The import refuses, with the line number, anything it cannot
+apply exactly instead of playing something other than the file: a band without
+a frequency, gain or width, a number that does not parse, an unknown type, more
+than 32 enabled bands (64 in all), per-channel `Channel:` sections, `GraphicEQ`,
+`Convolution`, `Delay`, `Copy`, `Include`, conditionals and plug-ins. An `OFF`
+line that would not build a filter is skipped. The error is `INVALID_PROFILE`;
+show its message.
 
 The file's preamp is applied as written when it is quiet enough. If the bands
-would push a full-scale signal over 0 dBFS at the stream's rate, the processor
-lowers the preamp further, as it does for a catalogue correction, and reports
-the value it used in `effectivePreampDb`.
+would push a full-scale signal over 0 dBFS anywhere from DC to Nyquist at the
+stream's rate, including inside a narrow room-EQ peak or above 20 kHz, the
+processor lowers the preamp further, as it does for a catalogue correction, and
+reports the value it used in `effectivePreampDb`. A band that has no finite
+design at the stream's rate (an extreme bandwidth just below Nyquist) is refused
+when the processor is built.
 
 ## How the EQ matches its references
 

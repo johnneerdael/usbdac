@@ -78,6 +78,7 @@ class ProfilesHostJniTest {
         try {
             Native.profilesProcessorCrossfade(handle, next, -1)
             assertTrue(Native.profilesProcessorStats(handle).contains("\"crossfading\":true"))
+            assertTrue(runCatching { Native.profilesProcessorCrossfade(handle, handle, -1) }.isFailure)
             val buffer = ByteBuffer.allocateDirect(48_000 * 6 / 10) // 100 ms
             buffer.put(ByteArray(buffer.capacity()))
             buffer.flip()

@@ -260,3 +260,85 @@ fn a_disabled_profile_passes_bytes_through_untouched() {
     off.process(&mut data);
     assert_eq!(data, input, "out-of-range floats are left as they were");
 }
+
+fn peak_after(processor: &mut ProfileProcessor, freq: f64, rate: u32) -> (f64, u64) {
+    let input = sine(freq, rate, rate as usize, 0.999, 0);
+    let output = run(processor, &input);
+    let peak = output.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    (peak, processor.clipped_samples())
+}
+
+/// Narrow room-EQ peaks between the points of a coarse grid, boosts below
+/// 20 Hz and above 20 kHz, and a resonant low-pass above 20 kHz: a full-scale
+/// sine at the peak frequency must not clip.
+#[test]
+fn the_clipping_guard_finds_narrow_and_out_of_band_peaks() {
+    for (text, freq, rate) in [
+        // The first two sit between two points of a 481-point grid. (Written
+        // `995.188`, the frequency would read as 995,188 Hz: Room EQ Wizard's
+        // thousands separator.)
+        (
+            "Filter: ON PK Fc 995.19 Hz Gain 12 dB Q 10\n",
+            995.19,
+            48_000,
+        ),
+        (
+            "Filter: ON PK Fc 995.19 Hz Gain 12 dB Q 60\n",
+            995.19,
+            48_000,
+        ),
+        ("Filter: ON PK Fc 10 Hz Gain 20 dB Q 4\n", 10.0, 48_000),
+        (
+            "Filter: ON PK Fc 30000 Hz Gain 20 dB Q 4\n",
+            30_000.0,
+            96_000,
+        ),
+        (
+            "Preamp: 20 dB\nFilter: ON HP Fc 20000 Hz\n",
+            40_000.0,
+            96_000,
+        ),
+    ] {
+        let mut eq = processor(text, float_format(rate, 1));
+        assert!(
+            eq.effective_preamp_db() <= -(eq.max_gain_db() + 0.2) + 1e-9,
+            "{text}: preamp {} dB, peak {} dB",
+            eq.effective_preamp_db(),
+            eq.max_gain_db()
+        );
+        let (peak, clipped) = peak_after(&mut eq, freq, rate);
+        assert_eq!(clipped, 0, "{text}: peak {peak}");
+        assert!(peak < 1.0, "{text}: peak {peak}");
+    }
+    // The resonance of a high-Q low-pass sits just below its cutoff.
+    let mut lp = processor("Filter: ON LP Fc 21500 Hz Q 8\n", float_format(48_000, 1));
+    let peak_freq = (1..2_400)
+        .map(|step| 20_000.0 + f64::from(step))
+        .max_by(|a, b| lp.response_db(*a).total_cmp(&lp.response_db(*b)))
+        .unwrap();
+    let (peak, clipped) = peak_after(&mut lp, peak_freq, 48_000);
+    assert_eq!(clipped, 0, "low-pass peak {peak} at {peak_freq} Hz");
+}
+
+#[test]
+fn a_band_without_a_finite_design_is_refused_at_the_rate() {
+    let profile = eq_profile("Filter: ON PK Fc 23990 Hz Gain 3 dB BW Oct 2\n");
+    let error =
+        ProfileProcessor::new(Catalog::embedded(), &profile, float_format(48_000, 2)).unwrap_err();
+    assert!(error.to_string().contains("no finite design"), "{error}");
+    // The same band is fine where it is far from Nyquist.
+    assert!(ProfileProcessor::new(Catalog::embedded(), &profile, float_format(192_000, 2)).is_ok());
+}
+
+#[test]
+fn a_hand_over_to_a_disabled_profile_still_silences_invalid_floats() {
+    let format = float_format(48_000, 1);
+    let mut live = processor("Filter: ON PK Fc 1000 Hz Gain -6 dB Q 1\n", format);
+    let off =
+        ProfileProcessor::new(Catalog::embedded(), &PassageProfile::default(), format).unwrap();
+    live.crossfade_to(off, 0).unwrap();
+    let mut data = bytes(&[0.25, f32::NAN, f32::INFINITY, -0.5]);
+    live.process(&mut data);
+    assert_eq!(samples(&data), [0.25, 0.0, 0.0, -0.5]);
+    assert_eq!(live.invalid_samples(), 2);
+}

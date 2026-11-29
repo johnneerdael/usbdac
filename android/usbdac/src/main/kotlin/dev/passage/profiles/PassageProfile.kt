@@ -45,8 +45,11 @@ public data class HeadphoneCorrection(
     override val kind: String get() = "headphone_correction"
 }
 
-/** The most bands a [ParametricEq] may have. */
+/** The most enabled bands a [ParametricEq] may have. */
 public const val MAX_EQ_BANDS: Int = 32
+
+/** The most bands, enabled or not, a [ParametricEq] may store. */
+public const val MAX_STORED_EQ_BANDS: Int = 64
 
 /** The quietest and loudest preamp a [ParametricEq] may ask for, in dB. */
 public const val MIN_EQ_PREAMP_DB: Double = -60.0
@@ -327,7 +330,9 @@ internal fun parametricEqFromJson(value: JSONObject): ParametricEq {
  */
 internal fun ParametricEq.validate() {
     fun invalid(message: String): Nothing = throw ProfileException(ProfileErrorCode.INVALID_PROFILE, message)
-    if (bands.size > MAX_EQ_BANDS) invalid("parametricEq may contain at most $MAX_EQ_BANDS bands, found ${bands.size}")
+    if (bands.size > MAX_STORED_EQ_BANDS) invalid("parametricEq may store at most $MAX_STORED_EQ_BANDS bands, found ${bands.size}")
+    val enabled = bands.count { it.enabled }
+    if (enabled > MAX_EQ_BANDS) invalid("parametricEq may enable at most $MAX_EQ_BANDS bands, found $enabled")
     if (!preampDb.isFinite() || preampDb !in MIN_EQ_PREAMP_DB..MAX_EQ_PREAMP_DB) {
         invalid("parametricEq.preampDb must be between $MIN_EQ_PREAMP_DB and $MAX_EQ_PREAMP_DB dB, found $preampDb")
     }

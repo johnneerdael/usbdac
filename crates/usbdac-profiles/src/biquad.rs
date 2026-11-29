@@ -249,10 +249,83 @@ fn corner_slope(width: Width, a: f64) -> f64 {
     }
 }
 
-/// The largest boost of a cascade at `sample_rate_hz`, over the audible band.
+/// The largest gain of a cascade anywhere from DC to Nyquist at
+/// `sample_rate_hz`, in dB: the value the processor's clipping guard uses.
 ///
-/// The catalogue stores the value at its design rate; the processor recomputes
-/// it at the rate actually in use, after any bass/treble/max-gain customisation.
+/// A fixed grid can step over a narrow peak (a Q 30 room-EQ notch-boost is
+/// 0.05 octave wide), and content outside 20 Hz to 20 kHz still reaches the
+/// DAC, so the search covers the whole band: a dense log grid from 1 Hz, DC
+/// and Nyquist themselves, and every band's design frequency, then a golden-
+/// section refinement around each local maximum.
+pub(crate) fn cascade_peak_db(coefficients: &[Coefficients], sample_rate_hz: f64) -> f64 {
+    if coefficients.is_empty() {
+        return 0.0;
+    }
+    let nyquist = sample_rate_hz / 2.0;
+    let response = |freq: f64| -> f64 {
+        coefficients
+            .iter()
+            .map(|c| c.magnitude_db(sample_rate_hz, freq))
+            .sum::<f64>()
+    };
+    const STEPS: usize = 2_048;
+    let mut grid: Vec<f64> = Vec::with_capacity(STEPS + 3 + coefficients.len());
+    grid.push(0.0);
+    for index in 0..=STEPS {
+        grid.push(nyquist.powf(index as f64 / STEPS as f64));
+    }
+    grid.push(nyquist);
+    grid.sort_by(f64::total_cmp);
+    grid.dedup();
+    let values: Vec<f64> = grid.iter().map(|&freq| response(freq)).collect();
+    let mut peak = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    for index in 0..values.len() {
+        let left = index.saturating_sub(1);
+        let right = (index + 1).min(values.len() - 1);
+        if values[index] < values[left] || values[index] < values[right] {
+            continue;
+        }
+        // Golden-section search for the maximum between the neighbours.
+        let (mut low, mut high) = (grid[left], grid[right]);
+        let ratio = (5f64.sqrt() - 1.0) / 2.0;
+        for _ in 0..60 {
+            let a = high - ratio * (high - low);
+            let b = low + ratio * (high - low);
+            if response(a) < response(b) {
+                low = a;
+            } else {
+                high = b;
+            }
+        }
+        peak = peak.max(response((low + high) / 2.0));
+    }
+    peak
+}
+
+/// The peak gain of `filters` at `sample_rate_hz`: [`cascade_peak_db`], also
+/// evaluated at each band's design frequency, where a narrow peak sits.
+pub(crate) fn peak_with_centres(
+    filters: &[Filter],
+    coefficients: &[Coefficients],
+    sample_rate_hz: f64,
+) -> f64 {
+    let grid_peak = cascade_peak_db(coefficients, sample_rate_hz);
+    filters
+        .iter()
+        .map(Filter::design_freq_hz)
+        .filter(|&freq| freq * 2.0 < sample_rate_hz)
+        .map(|freq| {
+            coefficients
+                .iter()
+                .map(|c| c.magnitude_db(sample_rate_hz, freq))
+                .sum::<f64>()
+        })
+        .fold(grid_peak, f64::max)
+}
+
+/// The largest boost of a cascade at `sample_rate_hz` over 20 Hz to 20 kHz,
+/// sampled as AutoEq samples it: what the catalogue's printed preamp answers.
+/// The processor's guard uses [`peak_with_centres`] instead.
 pub(crate) fn cascade_max_gain_db(filters: &[Filter], sample_rate_hz: u32) -> f64 {
     let top = 20_000f64.min(f64::from(sample_rate_hz) * 0.45);
     if top <= 20.0 {
@@ -288,6 +361,15 @@ pub(crate) struct Coefficients {
 }
 
 impl Coefficients {
+    /// Whether every coefficient is a finite number. An extreme width (a
+    /// subnormal Q, a bandwidth that overflows `sinh` near Nyquist) can give
+    /// infinities whose ratio is NaN, which would silence the stream.
+    pub(crate) fn is_finite(&self) -> bool {
+        [self.b0, self.b1, self.b2, self.a1, self.a2]
+            .iter()
+            .all(|value| value.is_finite())
+    }
+
     /// A constant gain: PipeWire's limit cases at and beyond Nyquist.
     const fn gain(b0: f64) -> Self {
         Self {

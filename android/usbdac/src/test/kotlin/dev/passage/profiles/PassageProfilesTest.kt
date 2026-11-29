@@ -228,6 +228,7 @@ class PassageProfilesTest {
         val eq = PassageProfiles.importEqualizerApo("Filter: ON PK Fc 1000 Hz Gain 2 dB Q 1\n", "Warm")
         val updated = PassageProfiles.defaultProfile().withEnabled(true).withParametricEq(eq)
         output.updateProfile(updated)
+        assertTrue(output.isCrossfading)
         assertTrue(fake.crossfades.isEmpty()) // nothing happens off the writer thread
         assertEquals(enabledProfile().stageKinds, output.profile.stageKinds)
 

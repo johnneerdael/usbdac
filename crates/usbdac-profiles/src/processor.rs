@@ -10,7 +10,7 @@
 //! already far below the DAC's noise floor, and adding dither would be a second,
 //! separate decision. Clipped samples are counted and exposed, never wrapped.
 
-use crate::biquad::{cascade_max_gain_db, Coefficients, Filter, SectionState};
+use crate::biquad::{peak_with_centres, Coefficients, Filter, SectionState};
 use crate::catalog::{Catalog, CorrectionProfile};
 use crate::config::{PassageProfile, Stage, BASS_BOOST_FC_HZ, BOOST_Q, TREBLE_BOOST_FC_HZ};
 use crate::{Error, Result};
@@ -415,8 +415,31 @@ impl ProfileProcessor {
                 }
             }
 
-            max_gain_db = cascade_max_gain_db(&filters, format.sample_rate_hz);
+            let rate = f64::from(format.sample_rate_hz);
+            let designed: Vec<Coefficients> = filters
+                .iter()
+                .map(|filter| Coefficients::new(filter, rate))
+                .collect();
+            if let Some(index) = designed.iter().position(|c| !c.is_finite()) {
+                let filter = filters[index];
+                return Err(Error::InvalidConfig(format!(
+                    "band {} ({} at {} Hz) has no finite design at {} Hz; widen it or lower it",
+                    index + 1,
+                    filter.kind.code(),
+                    filter.freq_hz,
+                    format.sample_rate_hz
+                )));
+            }
+            // The guard covers DC to Nyquist and finds narrow peaks; see
+            // `cascade_peak_db`.
+            max_gain_db = peak_with_centres(&filters, &designed, rate);
+            if max_gain_db.is_nan() {
+                return Err(Error::InvalidConfig(
+                    "the cascade's peak gain is not a number".to_string(),
+                ));
+            }
             if !max_gain_db.is_finite() {
+                // Only a cascade that cuts everything to silence.
                 max_gain_db = 0.0;
             }
             // Never raise the requested preamp, and always keep the
@@ -424,10 +447,10 @@ impl ProfileProcessor {
             effective_preamp_db = requested.min(-(max_gain_db + SAFETY_HEADROOM_DB));
 
             cascade = Cascade {
-                sections: filters
-                    .iter()
-                    .map(|filter| Section {
-                        coefficients: Coefficients::new(filter, f64::from(format.sample_rate_hz)),
+                sections: designed
+                    .into_iter()
+                    .map(|coefficients| Section {
+                        coefficients,
                         states: vec![SectionState::default(); format.channels as usize],
                     })
                     .collect(),
@@ -503,6 +526,12 @@ impl ProfileProcessor {
     }
 
     /// Whether a crossfade is running or a hand-over is waiting for one.
+    ///
+    /// A processor built from a disabled profile keeps no input history, so
+    /// the first profile handed to it starts its filters from silence (still
+    /// faded in). Its hand-over work (the warm-up over the last 20 ms of input,
+    /// and dropping the faded-out cascade) runs in the `process` call that
+    /// starts it.
     pub fn is_crossfading(&self) -> bool {
         self.fade.is_some() || self.queued.is_some()
     }
@@ -523,7 +552,8 @@ impl ProfileProcessor {
         self.meta.effective_preamp_db
     }
 
-    /// The largest boost of the cascade at the active rate, in dB.
+    /// The largest gain of the cascade anywhere from DC to Nyquist at the
+    /// active rate, in dB: what the clipping guard keeps below full scale.
     pub fn max_gain_db(&self) -> f64 {
         self.meta.max_gain_db
     }
@@ -666,7 +696,17 @@ impl ProfileProcessor {
                 self.history.record(channel, sample.value);
                 if self.cascade.is_identity() && fade_weight.is_none() {
                     // Identity cascade after a hand-over: keep the sample as
-                    // it was; only the history needed it.
+                    // it was (only the history needed it), except a non-finite
+                    // float, which becomes silence as everywhere else.
+                    if sample.invalid {
+                        encode(
+                            &mut frame[start..end],
+                            0.0,
+                            self.format,
+                            &mut self.clipped_samples,
+                            &mut self.invalid_samples,
+                        );
+                    }
                     continue;
                 }
                 let mut value = self.cascade.run(channel, sample.value);
