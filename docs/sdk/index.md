@@ -42,7 +42,7 @@ For support captures, use the [USB playback report guide](support-diagnostics.md
 
 ## Status
 
-This guide covers usbdac 0.1.25.
+This guide covers usbdac 0.1.26.
 
 - **Software coverage is recorded by revision.** Rust and Kotlin tests cover protocol and control behavior without a DAC; Android checks and builds cover the library and sample for four processor types. See the [release validation scope](evidence.md#release-validation-scope) for the limits of those checks and for the QEMU playback check, which ran in a virtual machine and not on a DAC.
 - **Hardware testing is still limited.** The OnePlus 15 passed exact-format USB delivery bit-perfect on eight DACs, including native DSD up to DSD512 on the iBasso DC04U and SMSL USB AUDIO under the source-backed quirk policy. The SMSL A50 Pro passed its UAC1 16-bit stereo legs at 44.1 and 48 kHz on Android and Apple Silicon macOS. The 166 exact-format cases include 121 PCM, 26 DoP carrier and 19 native DSD. The captures verify USB transport. Earlier builds played the AP80 Pro-X and the DC04U in the SDK sample and in Flick. Implicit feedback, UAC3 and BADD, capture and duplex, routing controls, DoP decoding by the DAC, Android-managed output, AAudio and macOS high-rate playback still need physical verification. [Hardware validation](hardware.md), [hardware status](evidence.md#hardware-status)
