@@ -177,7 +177,9 @@ fn a_profile_change_crossfades_between_steady_states() {
     assert!(!live.is_crossfading());
 
     for n in switch..switch + fade as usize {
-        let weight = (f64::from(fade) - (n - switch) as f64 - 0.5) / f64::from(fade);
+        // Raised cosine from 1 to 0 (`processor.rs` `fade_weight`).
+        let remaining = (f64::from(fade) - (n - switch) as f64 - 0.5) / f64::from(fade);
+        let weight = 0.5 - 0.5 * (std::f64::consts::PI * remaining).cos();
         let expected = reference_old[n] * weight + reference_new[n] * (1.0 - weight);
         assert!(
             (output[n] - expected).abs() < 1e-5,

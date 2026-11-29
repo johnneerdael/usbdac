@@ -1008,9 +1008,13 @@ off, and the signal path says why.
   thread and publishes it through an `AtomicReference`; the writer takes it at
   its next `write` and calls `crossfade_to`. The new cascade first runs over the
   last 20 ms of input, kept in a ring allocated with the processor, so its
-  filters start in their steady state; the output then fades linearly from the
-  old cascade to the new over 20 ms. Both see the same input, so the outputs
-  are correlated and an amplitude crossfade keeps the level. A hand-over during
+  filters start in their steady state; the output then fades from the old
+  cascade to the new along a raised cosine over 20 ms. Both see the same input,
+  so the outputs are correlated and weights that add up to 1 keep the level.
+  `tests/clicks.rs` measures it: around a change the signal above 2 kHz stays
+  at the settled floor (about -102 dBFS for a -12 dBFS low-frequency
+  programme), where a linear ramp left -77 dBFS and an abrupt switch with
+  cleared filter history, as PipeWire and Equalizer APO do, -31 dBFS. A hand-over during
   a fade waits for it (only the latest waiting one is kept), so a dragged slider
   never cuts a fade short. Equalizer APO rebuilds its filter engine on a change
   and PipeWire's `biquad_set` clears the filter history; both can click.
