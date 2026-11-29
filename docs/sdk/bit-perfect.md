@@ -42,6 +42,7 @@ The payload audit looks at what is actually in the packets. For PCM it needs rea
 The claim is about the transport. It is not a hash of the source.
 
 - If the host writes processed samples (an equaliser, volume applied in software, resampling, dither), the library cannot know. A decoder that outputs float and converts to 24-bit integers has already changed the samples before they reach `write`.
+- A **Passage profile** is a processing stage the library *can* see. `ProfileOutput.bitPerfect` is `NotVerified` while it is enabled, and `PassageProfiles.describeSignalPath(...)` reports **Personalized** instead of pretending the path is bit-perfect. See [Passage Profiles](passage-profiles.md).
 - An **underrun** pads the wire with silence and does **not** clear the flag. Watch `DacEvent.Underrun` and `stats().underruns`.
 - The payload audit is a statistical guard against a dead or stuck pipeline.
 - The library cannot see what the DAC does with the stream internally: its own filters, its oversampling, its volume.

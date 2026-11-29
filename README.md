@@ -38,6 +38,7 @@ and permissions allow, and says which route it opened and what it could verify.
 | You are building | Add | Start with |
 |---|---|---|
 | An Android player in Kotlin (Android 8.0+) | `dev.usbdac:usbdac` from GitHub Packages. The AAR bundles native code for all four Android ABIs. | [Android quickstart](https://johnneerdael.github.io/usbdac/getting-started.html) · [Kotlin guide](https://johnneerdael.github.io/usbdac/guide-kotlin.html) |
+| AutoEq headphone correction or listener profiles | The same `dev.usbdac:usbdac` AAR (0.1.26+); no extra dependency | [Passage Profiles](https://johnneerdael.github.io/usbdac/passage-profiles.html) |
 | A Media3 / ExoPlayer app | `dev.usbdac:usbdac-media3`, at the same version as the base artifact | [Media3 integration](https://johnneerdael.github.io/usbdac/media3.html) |
 | A Rust engine on Android or Linux | [`usbdac-core` from crates.io](https://crates.io/crates/usbdac-core). Your app handles USB access and passes an open file descriptor. | [Rust guide](https://johnneerdael.github.io/usbdac/guide-rust.html) · [docs.rs](https://docs.rs/usbdac-core) |
 | A test of your own DAC | The Android or Apple Silicon macOS validator from the [latest release](https://github.com/johnneerdael/usbdac/releases/latest) | [Validator guide](https://johnneerdael.github.io/usbdac/validator.html) · [Hardware results](https://johnneerdael.github.io/usbdac/hardware.html) · [macOS notes](macos/validator/README.md) |
@@ -51,6 +52,7 @@ and permissions allow, and says which route it opened and what it could verify.
 - **One interface, three routes.** Direct USB, Android-managed `AudioTrack` and AAudio exclusive behind `PcmOutput`, chosen by `OutputSelector`.
 - **UAC 1, 2 and 3.** Including BADD, PCM capture and duplex, channel layouts, verified clock selection and standard routing controls.
 - **Honest conversion.** Resampling, bit-depth and mono-to-stereo are always labelled, so a limited DAC still plays and is plainly marked as not bit-perfect.
+- **Personalized, not a bit-perfect toggle.** Passage Profiles adds an embedded AutoEq catalogue, bass/treble/max-gain controls and a graph computed from the filters. Bit-perfect appears automatically when nothing is applied; a profile is reported as Personalized.
 
 ## Measured on real hardware
 

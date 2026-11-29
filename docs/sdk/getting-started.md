@@ -49,6 +49,8 @@ dependencies {
 }
 ```
 
+AutoEq headphone correction and user profiles are part of the base AAR from 0.1.26; no extra dependency is needed. See [Passage Profiles](passage-profiles.md) for choosing a headphone, storing the profile and wrapping the selected output.
+
 See [the Kotlin player guide](guide-kotlin.md) for the integer-precision sink, gapless trimming and session volume. The base AAR and sample app do not depend on Media3. When downloading AARs directly, include both core and integration AARs plus their declared Maven dependencies; a standalone AAR does not resolve dependencies automatically.
 
 For a download without registry credentials, put `usbdac-0.1.26.aar`
