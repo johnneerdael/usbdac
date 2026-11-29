@@ -73,7 +73,7 @@ run_mode() {
     esac
     # The full-UAC3 capture function (interface 2 on clock 9) and its faults.
     case "$mode" in
-        full-uac3-capture|full-uac3-duplex) daemon_mode=full-uac3-capture ;;
+        full-uac3-capture|full-uac3-duplex|full-uac3-capture-partial) daemon_mode=full-uac3-capture ;;
         full-uac3-capture-bad|full-uac3-capture-bad-*) daemon_mode=full-uac3-capture; RV_CLOCK_FAULT=bad; export RV_CLOCK_FAULT ;;
         full-uac3-capture-zero|full-uac3-capture-zero-*) daemon_mode=full-uac3-capture; RV_CLOCK_FAULT=zero; export RV_CLOCK_FAULT ;;
         full-uac3-capture-stale-*) daemon_mode=full-uac3-capture; RV_CLOCK_FAULT=stale; export RV_CLOCK_FAULT ;;
@@ -145,7 +145,7 @@ run_mode() {
     return 0
 }
 
-entries='normal:3240 bad-cur:3241 stale-cur:3242 badd:3243 full-uac3:3244 duplex:3245 retire:3246 jni-retire:3247 full-uac3-clock:3248 reconfigure:3249 selector:3250 zero-res:3251 full-uac3-clock-bad:3252 full-uac3-clock-stale:3253 full-uac3-volatile:3254 refuse-set:3255 full-uac3-nearest:3256 dop-carrier32:3257 dop-stereo24:3258 dop-no-carrier:3259 fs-uac1-async-fb3:3260 uac2-fixed-clock:3261 pcm2702-volume:3262 fanout-volume:3263 bare-listener-volume:3264 uac1-capture-no-rate-get:3265 dop-seek:3266 maudio-be:3267 full-uac3-clock-zero:3268 full-uac3-clock-bad-optout:3269 full-uac3-clock-bad-allowset:3270 full-uac3-clock-bad-skipval:3271 full-uac3-clock-stale-optout:3272 full-uac3-clock-zero-optout:3273 full-uac3-capture:3274 full-uac3-capture-bad:3275 full-uac3-capture-zero:3276 full-uac3-capture-bad-optout:3277 full-uac3-capture-zero-optout:3278 full-uac3-capture-stale-optout:3279 full-uac3-duplex:3280 full-uac3-capture-unread:3281'
+entries='normal:3240 bad-cur:3241 stale-cur:3242 badd:3243 full-uac3:3244 duplex:3245 retire:3246 jni-retire:3247 full-uac3-clock:3248 reconfigure:3249 selector:3250 zero-res:3251 full-uac3-clock-bad:3252 full-uac3-clock-stale:3253 full-uac3-volatile:3254 refuse-set:3255 full-uac3-nearest:3256 dop-carrier32:3257 dop-stereo24:3258 dop-no-carrier:3259 fs-uac1-async-fb3:3260 uac2-fixed-clock:3261 pcm2702-volume:3262 fanout-volume:3263 bare-listener-volume:3264 uac1-capture-no-rate-get:3265 dop-seek:3266 maudio-be:3267 full-uac3-clock-zero:3268 full-uac3-clock-bad-optout:3269 full-uac3-clock-bad-allowset:3270 full-uac3-clock-bad-skipval:3271 full-uac3-clock-stale-optout:3272 full-uac3-clock-zero-optout:3273 full-uac3-capture:3274 full-uac3-capture-bad:3275 full-uac3-capture-zero:3276 full-uac3-capture-bad-optout:3277 full-uac3-capture-zero-optout:3278 full-uac3-capture-stale-optout:3279 full-uac3-duplex:3280 full-uac3-capture-unread:3281 full-uac3-capture-partial:3282'
 IFS= read -r cmdline < /proc/cmdline
 for arg in $cmdline; do
     case "$arg" in
@@ -157,7 +157,7 @@ for arg in $cmdline; do
         usbip.mode=full-uac3-clock-bad-skipval) entries=full-uac3-clock-bad-skipval:3271 ;;
         usbip.mode=full-uac3-clock-stale-optout) entries=full-uac3-clock-stale-optout:3272 ;;
         usbip.mode=full-uac3-clock-zero-optout) entries=full-uac3-clock-zero-optout:3273 ;;
-        usbip.mode=capture-uac3) entries=full-uac3-capture:3274\ full-uac3-capture-bad:3275\ full-uac3-capture-zero:3276\ full-uac3-capture-bad-optout:3277\ full-uac3-capture-zero-optout:3278\ full-uac3-capture-stale-optout:3279\ full-uac3-duplex:3280\ full-uac3-capture-unread:3281 ;;
+        usbip.mode=capture-uac3) entries=full-uac3-capture:3274\ full-uac3-capture-bad:3275\ full-uac3-capture-zero:3276\ full-uac3-capture-bad-optout:3277\ full-uac3-capture-zero-optout:3278\ full-uac3-capture-stale-optout:3279\ full-uac3-duplex:3280\ full-uac3-capture-unread:3281\ full-uac3-capture-partial:3282 ;;
         usbip.mode=full-uac3-capture) entries=full-uac3-capture:3274 ;;
         usbip.mode=full-uac3-capture-bad) entries=full-uac3-capture-bad:3275 ;;
         usbip.mode=full-uac3-capture-zero) entries=full-uac3-capture-zero:3276 ;;
@@ -166,6 +166,7 @@ for arg in $cmdline; do
         usbip.mode=full-uac3-capture-stale-optout) entries=full-uac3-capture-stale-optout:3279 ;;
         usbip.mode=full-uac3-duplex) entries=full-uac3-duplex:3280 ;;
         usbip.mode=full-uac3-capture-unread) entries=full-uac3-capture-unread:3281 ;;
+        usbip.mode=full-uac3-capture-partial) entries=full-uac3-capture-partial:3282 ;;
         usbip.mode=refuse-set) entries=refuse-set:3255 ;;
         usbip.mode=full-uac3-nearest) entries=full-uac3-nearest:3256 ;;
         usbip.mode=dop) entries=dop-carrier32:3257\ dop-stereo24:3258\ dop-no-carrier:3259 ;;

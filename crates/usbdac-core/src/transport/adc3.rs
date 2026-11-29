@@ -2962,9 +2962,11 @@ pub(super) fn select_standalone_adc3_capture(
                 })
         })
         .collect();
-    // Why the current route was passed over, when its source's rate could
-    // not be read and the opt-outs do not admit that.
-    let mut unreadable: Option<String> = None;
+    // Why the current route was passed over: its source's rate could not be
+    // read and the opt-outs do not admit that, or (ruling 54) the rate change
+    // would reach a clock another streaming interface of the function shares
+    // while the session does not own the whole function.
+    let mut passed_over: Option<String> = None;
     for alt in &alts {
         prepare_adc3_alternate_power(claimed, config, alt, true)?;
         let Ok(pair) = adc3_alternate(config, &claimed.handle, alt, speed, true) else {
@@ -2986,16 +2988,30 @@ pub(super) fn select_standalone_adc3_capture(
             ) {
                 Ok(original) => original,
                 Err(Adc3ClockFailure::Frequency(None)) => {
-                    unreadable
+                    passed_over
                         .get_or_insert_with(|| adc3_unreadable_original_refusal(clock.id, &pair.1));
                     continue;
                 }
                 Err(failure) => return Err(failure.to_string()),
             };
+            let target = pair.1.source_rate(request.sample_rate)?;
+            // Ruling 54: a SET on a clock the function shares takes UAC2's
+            // whole-function rule (CAP2-1). An equal rate sends no SET.
+            if adc3_capture_rate_changes(
+                original,
+                target,
+                clock.controls.access(1) == wire::ControlAccess::ReadWrite,
+            ) {
+                if let Some(reason) = guard_adc3_capture_rate_change(claimed, config, &pair.1)? {
+                    log_warn!("[USB] {reason}");
+                    passed_over.get_or_insert(reason);
+                    continue;
+                }
+            }
             Some(FrequencySnapshot {
                 source: clock.id,
                 original,
-                target: pair.1.source_rate(request.sample_rate)?,
+                target,
             })
         } else {
             None
@@ -3053,7 +3069,7 @@ pub(super) fn select_standalone_adc3_capture(
             true,
             |candidate, route, _| matches(candidate, route),
         )
-        .map_err(|error| adc3_alternatives_refusal(unreadable.as_deref(), error))?
+        .map_err(|error| adc3_alternatives_refusal(passed_over.as_deref(), error))?
         {
             match apply_adc3_clock_plan(claimed, &pair.1, request.sample_rate) {
                 Ok(()) => {
@@ -3075,7 +3091,7 @@ pub(super) fn select_standalone_adc3_capture(
             }
         }
     }
-    adc3_no_route(unreadable)
+    adc3_no_route(passed_over)
 }
 
 pub(super) fn capture_channel_map(route: &Adc3Route) -> Result<crate::capture::ChannelMap, String> {
@@ -3958,11 +3974,12 @@ fn adc3_unreadable_original_reason(
 }
 
 /// The refusal when the selector alternatives cannot be enumerated after the
-/// current route was refused. An unreadable original (`unreadable`) is the
-/// real cause and leads; the selector step's own refusal (often "ADC3
-/// alternate clock requires complete function claims", which a session
-/// without the whole function always reaches) follows it. Otherwise the
-/// selector step's refusal stands, as before.
+/// current route was refused. An unreadable original (`unreadable`), or in
+/// standalone capture a shared clock the session cannot change (ruling 54,
+/// [`adc3_shared_rate_refusal`]), is the real cause and leads; the selector
+/// step's own refusal (often "ADC3 alternate clock requires complete function
+/// claims", which a session without the whole function always reaches)
+/// follows it. Otherwise the selector step's refusal stands, as before.
 fn adc3_alternatives_refusal(unreadable: Option<&str>, error: String) -> String {
     match unreadable {
         Some(reason) => format!("{reason}; selector alternatives not tried: {error}"),
@@ -3971,10 +3988,169 @@ fn adc3_alternatives_refusal(unreadable: Option<&str>, error: String) -> String 
 }
 
 /// A standalone capture selection that found no route: refused with the
-/// unreadable original when that is why the current route was passed over,
-/// rather than "no claimed standard PCM IN alternate matches".
+/// unreadable original, or the shared clock it could not change (ruling 54),
+/// when that is why the current route was passed over, rather than "no
+/// claimed standard PCM IN alternate matches".
 fn adc3_no_route<T>(unreadable: Option<String>) -> Result<Option<T>, String> {
     unreadable.map_or(Ok(None), Err)
+}
+
+/// Whether the current-route clock step of a standalone capture will SET the
+/// source (`adc3_source_step`): only a host-programmable source whose rate is
+/// not already the target, or could not be read before programming.
+fn adc3_capture_rate_changes(original: Option<u32>, target: u32, writable: bool) -> bool {
+    writable && original != Some(target)
+}
+
+/// Ruling 54: UAC2's capture rule (CAP2-1,
+/// `clock::stop_complete_capture_clock_function`) for an ADC3 current-route
+/// rate change. When the source also clocks `sharing` (other streaming
+/// interfaces of the function) and the session does not own every interface
+/// of the function (`function`), the change is refused, as Linux never
+/// changes a clock another open endpoint holds
+/// (references/linux/sound/usb/endpoint.c:1335-1355, 1438-1460) and an
+/// interface outside the session may hold one. The reason names the
+/// interfaces that share the clock and the ones the session lacks.
+fn adc3_shared_rate_refusal(
+    source: u8,
+    sharing: &[u8],
+    function: &[u8],
+    claimed: &[u8],
+) -> Option<String> {
+    let missing: Vec<u8> = function
+        .iter()
+        .copied()
+        .filter(|id| !claimed.contains(id))
+        .collect();
+    if sharing.is_empty() || missing.is_empty() {
+        return None;
+    }
+    let list = |ids: &[u8]| {
+        let names: Vec<_> = ids.iter().map(u8::to_string).collect();
+        format!(
+            "interface{} {}",
+            if ids.len() == 1 { "" } else { "s" },
+            names.join(", ")
+        )
+    };
+    Some(format!(
+        "capture clock change needs the whole audio function claimed: ADC3 clock source {source} also clocks {}, and this session does not own {} of the function",
+        list(sharing),
+        list(&missing)
+    ))
+}
+
+/// The other AudioStreaming interfaces of `route`'s function (`function`, its
+/// interface numbers) whose terminal resolves, on the current selector pins,
+/// to `route`'s clock source. An interface whose clock cannot be resolved
+/// (its AS header, data direction or clock path cannot be read) is counted as
+/// sharing it.
+fn adc3_clock_sharing_interfaces(
+    handle: &DeviceHandle<Context>,
+    config: &ConfigDescriptor,
+    route: &Adc3Route,
+    function: &[u8],
+    extra: &[u8],
+) -> Result<Vec<u8>, String> {
+    let source = route.clock.as_ref().ok_or("ADC3 clock source missing")?.id;
+    let mut sharing = Vec::new();
+    for alt in config
+        .interfaces()
+        .flat_map(|i| i.descriptors())
+        .filter(|d| {
+            function.contains(&d.interface_number())
+                && d.interface_number() != route.interface
+                && d.class_code() == 1
+                && d.sub_class_code() == 2
+                && d.setting_number() != 0
+        })
+    {
+        if sharing.contains(&alt.interface_number()) {
+            continue;
+        }
+        let shares = (|| -> Result<bool, String> {
+            let headers: Vec<_> = DescriptorIter::new(alt.extra())
+                .filter(|d| d.get(1) == Some(&0x24) && d.get(2) == Some(&1))
+                .collect();
+            let [header] = headers.as_slice() else {
+                return Err("ADC3 peer AS header missing or ambiguous".into());
+            };
+            let terminal = wire::parse_as_header(header)
+                .map_err(|e| e.to_string())?
+                .terminal_link;
+            let directions: HashSet<_> = alt
+                .endpoint_descriptors()
+                .filter(|ep| {
+                    ep.transfer_type() == TransferType::Isochronous
+                        && matches!(ep.usage_type(), UsageType::Data | UsageType::FeedbackData)
+                })
+                .map(|ep| ep.direction() == Direction::In)
+                .collect();
+            if directions.is_empty() {
+                return Err("ADC3 peer has no proven data direction".into());
+            }
+            for capture in directions {
+                let (_, choice) =
+                    clock_route(handle, route.control, terminal, extra, capture, None)?;
+                if choice.source_id == source {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })();
+        if shares.unwrap_or_else(|error| {
+            log::debug!(
+                "ADC3 interface {} alt {} clock not resolved ({error}); counted as sharing clock source {source}",
+                alt.interface_number(),
+                alt.setting_number()
+            );
+            true
+        }) {
+            sharing.push(alt.interface_number());
+        }
+    }
+    sharing.sort_unstable();
+    Ok(sharing)
+}
+
+/// Before a standalone capture SETs its current route's source (ruling 54):
+/// with the whole function owned, every streaming interface of it is set to
+/// alternate 0 and confirmed idle first, as UAC2 stops its siblings
+/// (`clock::stop_owned_clock_alternates`) and as the ADC3 selector
+/// transactions do (`guard_adc3_clock_mutation`). Without it, a source that
+/// also clocks another streaming interface of the function is refused:
+/// `Ok(Some(reason))` ([`adc3_shared_rate_refusal`]). A source nothing else
+/// uses is changed as before. Control failures are `Err`.
+fn guard_adc3_capture_rate_change(
+    claimed: &ClaimedHandle,
+    config: &ConfigDescriptor,
+    route: &Adc3Route,
+) -> Result<Option<String>, String> {
+    let (iad, _, extra) = owning_function(config, &claimed.handle, route.interface)?;
+    let function: Vec<u8> = config
+        .interfaces()
+        .map(|i| i.number())
+        .filter(|&id| {
+            u16::from(id) >= u16::from(iad.b_first_interface)
+                && u16::from(id)
+                    < u16::from(iad.b_first_interface) + u16::from(iad.b_interface_count)
+        })
+        .collect();
+    if function
+        .iter()
+        .all(|id| claimed.claimed_interfaces.contains(id))
+    {
+        guard_adc3_clock_mutation(claimed, route)?;
+        return Ok(None);
+    }
+    let source = route.clock.as_ref().ok_or("ADC3 clock source missing")?.id;
+    let sharing = adc3_clock_sharing_interfaces(&claimed.handle, config, route, &function, &extra)?;
+    Ok(adc3_shared_rate_refusal(
+        source,
+        &sharing,
+        &function,
+        &claimed.claimed_interfaces,
+    ))
 }
 trait Adc3FrequencyIo {
     fn read_frequency(&mut self, source: u8) -> Result<u32, String>;
@@ -7499,6 +7675,43 @@ mod alternate_frequency_tests {
         assert_eq!(adc3_alternatives_refusal(None, selector.clone()), selector);
         assert_eq!(adc3_no_route::<()>(Some(reason.clone())), Err(reason));
         assert_eq!(adc3_no_route::<()>(None), Ok(None));
+    }
+    // Ruling 54: an ADC3 standalone capture's rate change on its current
+    // route takes UAC2's rule (CAP2-1,
+    // `clock::stop_complete_capture_clock_function`). A source that also
+    // clocks another streaming interface of the function is changed only
+    // when the session owns every interface of that function; otherwise the
+    // route is refused, naming the interfaces that share the clock and the
+    // ones the session lacks. A rate that already equals the request, or a
+    // read-only source, sends no SET and is not refused here.
+    #[test]
+    fn a_shared_capture_clock_change_needs_the_whole_function() {
+        let refusal = adc3_shared_rate_refusal(9, &[1], &[0, 1, 2], &[0, 2])
+            .expect("a shared clock without interface 1 is refused");
+        assert_eq!(
+            refusal,
+            "capture clock change needs the whole audio function claimed: ADC3 clock source 9 also clocks interface 1, and this session does not own interface 1 of the function"
+        );
+        let prefix = clock::CAPTURE_FUNCTION_NOT_OWNED.split(':').next().unwrap();
+        assert!(refusal.starts_with(prefix), "UAC2's documented prefix");
+        // Several missing interfaces, one of them a MIDIStreaming interface
+        // that shares no clock but still belongs to the function.
+        assert_eq!(
+            adc3_shared_rate_refusal(9, &[1], &[0, 1, 2, 3], &[0, 2]).as_deref(),
+            Some("capture clock change needs the whole audio function claimed: ADC3 clock source 9 also clocks interface 1, and this session does not own interfaces 1, 3 of the function")
+        );
+        // The whole function owned: the change goes ahead.
+        assert_eq!(
+            adc3_shared_rate_refusal(9, &[1], &[0, 1, 2], &[0, 1, 2]),
+            None
+        );
+        // Nothing else on this source: nothing else can consume the change.
+        assert_eq!(adc3_shared_rate_refusal(9, &[], &[0, 1, 2], &[0, 2]), None);
+        // Only a SET is a change: an equal rate or a read-only source is not.
+        assert!(adc3_capture_rate_changes(Some(48_000), 96_000, true));
+        assert!(adc3_capture_rate_changes(None, 96_000, true));
+        assert!(!adc3_capture_rate_changes(Some(96_000), 96_000, true));
+        assert!(!adc3_capture_rate_changes(Some(48_000), 96_000, false));
     }
     #[test]
     fn an_unreadable_original_is_admitted_only_by_the_opt_outs_and_never_handed_back() {

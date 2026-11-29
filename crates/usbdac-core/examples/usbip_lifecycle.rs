@@ -1547,7 +1547,7 @@ mod linux {
     /// `adc3_capture_clock`, CAP2-2): the read-back after the capture
     /// alternate is active must be exact, or the host's opt-outs admit an
     /// unusable one rate-unverified; a different positive rate never opens.
-    const UAC3_CAPTURE_MODES: [&str; 8] = [
+    const UAC3_CAPTURE_MODES: [&str; 9] = [
         "full-uac3-capture",
         "full-uac3-capture-bad",
         "full-uac3-capture-zero",
@@ -1556,6 +1556,7 @@ mod linux {
         "full-uac3-capture-stale-optout",
         "full-uac3-duplex",
         "full-uac3-capture-unread",
+        "full-uac3-capture-partial",
     ];
     const UAC3_CAPTURE_MARKER: [u8; 4] = [0x34, 0x12, 0xcc, 0xed];
     /// A standalone UAC3 capture session's claims in release order: the
@@ -1684,6 +1685,61 @@ mod linux {
         }
         uac3_capture_finish(dac, fd, mode, &UAC3_CAPTURE_CLAIMS)?;
         println!("USBIP_LIFECYCLE_PASS mode={mode} alt=0 retired=true");
+        Ok(())
+    }
+
+    /// Ruling 54: a standalone UAC3 capture session that registers only the
+    /// capture preflight's AudioControl 0 and IN interface 2, as a Rust host
+    /// claiming `Dac::capture_preflight`'s set does, lacks playback interface
+    /// 1, which clock 9 also clocks. A 96 kHz capture would change that shared
+    /// clock, so it is refused with UAC2's whole-function reason (CAP2-1,
+    /// `transport/adc3.rs` `adc3_shared_rate_refusal`) and no SET_CUR reaches
+    /// clock 9. A 48 kHz capture, the rate clock 9 already runs at, needs no
+    /// change and opens verified, again with no SET_CUR.
+    fn uac3_capture_partial(dac: Dac, fd: i32) -> Probe {
+        const MODE: &str = "full-uac3-capture-partial";
+        out_of_band("reset")?;
+        match dac.open_capture(&uac3_capture_request(), 96_000) {
+            Ok(capture) => {
+                capture.close()?;
+                return Err(format!("{MODE} changed the shared clock without interface 1").into());
+            }
+            Err(error) => {
+                let message = error.message();
+                assert!(
+                    matches!(error, Error::Control(_))
+                        && message.starts_with(
+                            "capture clock change needs the whole audio function claimed: ADC3 clock source 9 also clocks interface 1, and this session does not own interface 1 of the function"
+                        ),
+                    "{MODE}: the refusal must name the shared clock and interface 1: {error:?}"
+                );
+                println!(
+                    "EXPECTED_FAILURE mode={MODE} code={} error={error:?}",
+                    error.code()
+                );
+            }
+        }
+        let rates = uac3_rate_sets()?;
+        assert_eq!(rates, "[]", "{MODE}: no SET_CUR may reach the shared clock");
+        let current = usbdac_core::CaptureRequest {
+            sample_rate: 48_000,
+            ..uac3_capture_request()
+        };
+        let capture = dac.open_capture(&current, 48_000)?;
+        assert!(
+            capture.rate_verified(),
+            "{MODE}: the current rate reads back exactly"
+        );
+        assert_eq!(
+            (capture.interface_number(), capture.endpoint_address()),
+            (2, 0x82)
+        );
+        let frames = uac3_capture_frames(&capture, 4800, || Ok(()))?;
+        capture.close()?;
+        let rates = uac3_rate_sets()?;
+        assert_eq!(rates, "[]", "{MODE}: an equal rate sends no SET_CUR");
+        uac3_capture_finish(dac, fd, MODE, &[2, 0])?;
+        println!("USBIP_LIFECYCLE_PASS mode={MODE} refused=96000 opened=48000 frames={frames} rates={rates} alt=0 retired=true");
         Ok(())
     }
 
@@ -1881,6 +1937,7 @@ mod linux {
                     | "full-uac3-capture-stale-optout"
                     | "full-uac3-duplex"
                     | "full-uac3-capture-unread"
+                    | "full-uac3-capture-partial"
             )
         {
             return Err(
@@ -1966,7 +2023,13 @@ mod linux {
                 (3, &[0u8][..], &[2u8][..], &[1u8][..]),
                 "the UAC3 capture preflight must name the whole audio function"
             );
-            controls.into_iter().chain(inputs).chain(function).collect()
+            if args[2] == "full-uac3-capture-partial" {
+                // Ruling 54: only the capture preflight's set, without the
+                // rest of the function.
+                controls.into_iter().chain(inputs).collect()
+            } else {
+                controls.into_iter().chain(inputs).chain(function).collect()
+            }
         } else {
             vec![0u8, 1]
         };
@@ -2036,6 +2099,9 @@ mod linux {
         }
         if mode == "full-uac3-duplex" {
             return uac3_duplex(dac, fd);
+        }
+        if mode == "full-uac3-capture-partial" {
+            return uac3_capture_partial(dac, fd);
         }
         if UAC3_CAPTURE_MODES.contains(&mode) {
             return uac3_capture(dac, fd, mode);

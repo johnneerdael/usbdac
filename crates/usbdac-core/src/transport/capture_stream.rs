@@ -1784,8 +1784,10 @@ fn capture_claim_sets(raw: &[u8], speed: Speed) -> Result<CaptureClaimSets, Stri
 /// (references/linux/sound/usb/card.c:287-322, `snd_usb_create_stream`). A
 /// UAC2 capture clock change is made only when the session owns every
 /// interface of the function (`clock::stop_complete_capture_clock_function`),
-/// and an ADC3 selector transaction only when it owns every interface of the
-/// IAD (`adc3::adc3_function_streams`), as Linux programs a capture-only
+/// and an ADC3 selector transaction, or a current-route rate change on a
+/// clock another streaming interface of the function shares (ruling 54), only
+/// when it owns every interface of the IAD (`adc3::adc3_function_streams`,
+/// `adc3::guard_adc3_capture_rate_change`), as Linux programs a capture-only
 /// clock that no other open endpoint holds
 /// (references/linux/sound/usb/endpoint.c:1335-1355, 1438-1460). On Android
 /// the AudioControl claim already tore the whole card down, these interfaces
