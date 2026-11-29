@@ -1731,6 +1731,20 @@ mod linux {
         Ok(())
     }
 
+    /// The default refusal of an unreadable original names that cause and the
+    /// opt-outs that admit it, ahead of any later selector-step refusal
+    /// (negotiation's session lacks capture interface 2, so its selector step
+    /// refuses for incomplete function claims).
+    fn assert_unread_refusal(error: &Error, step: &str) {
+        let message = error.message();
+        assert!(
+            message.starts_with(
+                "ADC3 clock source 9 rate cannot be read before programming, and the host requires a verified rate; DacConfig::require_verified_rate = false or ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet would admit it"
+            ),
+            "{step}: the refusal must name the unreadable original: {message}"
+        );
+    }
+
     /// C: clock 9 cannot be read until the host has programmed it
     /// (RV_UNREAD_ORIGINAL). Linux only warns on that read and SETs the rate
     /// (clock.c:542-546, 654-660). Under the default configuration
@@ -1757,7 +1771,10 @@ mod linux {
                 capture.close()?;
                 return Err("an unreadable original opened capture by default".into());
             }
-            Err(error) => println!("UAC3_UNREAD default capture refused: {error:?}"),
+            Err(error) => {
+                println!("UAC3_UNREAD default capture refused: {error:?}");
+                assert_unread_refusal(&error, "capture");
+            }
         }
         assert_eq!(
             uac3_rate_sets()?,
@@ -1778,7 +1795,10 @@ mod linux {
                     format!("an unreadable original negotiated by default: {format:?}").into(),
                 )
             }
-            Err(error) => println!("UAC3_UNREAD default negotiate refused: {error:?}"),
+            Err(error) => {
+                println!("UAC3_UNREAD default negotiate refused: {error:?}");
+                assert_unread_refusal(&error, "negotiate");
+            }
         }
         assert_eq!(uac3_rate_sets()?, "[]", "the default sent a rate SET");
         let retirement = dac.retirement();

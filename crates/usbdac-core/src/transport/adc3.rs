@@ -2962,6 +2962,9 @@ pub(super) fn select_standalone_adc3_capture(
                 })
         })
         .collect();
+    // Why the current route was passed over, when its source's rate could
+    // not be read and the opt-outs do not admit that.
+    let mut unreadable: Option<String> = None;
     for alt in &alts {
         prepare_adc3_alternate_power(claimed, config, alt, true)?;
         let Ok(pair) = adc3_alternate(config, &claimed.handle, alt, speed, true) else {
@@ -2974,14 +2977,19 @@ pub(super) fn select_standalone_adc3_capture(
         let frequency = if let Some(clock) = &pair.1.clock {
             // C: an unreadable original is admitted only by the host's
             // opt-outs (`adc3_original_frequency`); otherwise this route is
-            // passed over, as a zero reading always was.
+            // passed over, as a zero reading always was, and the refusal
+            // names it if no other route opens.
             let original = match adc3_original_frequency(
                 clock.id,
                 read_adc3_frequency(&claimed.handle, pair.1.control, clock.id),
                 adc3_unknown_original_admitted(&pair.1),
             ) {
                 Ok(original) => original,
-                Err(Adc3ClockFailure::Frequency(None)) => continue,
+                Err(Adc3ClockFailure::Frequency(None)) => {
+                    unreadable
+                        .get_or_insert_with(|| adc3_unreadable_original_refusal(clock.id, &pair.1));
+                    continue;
+                }
                 Err(failure) => return Err(failure.to_string()),
             };
             Some(FrequencySnapshot {
@@ -3044,7 +3052,9 @@ pub(super) fn select_standalone_adc3_capture(
             speed,
             true,
             |candidate, route, _| matches(candidate, route),
-        )? {
+        )
+        .map_err(|error| adc3_alternatives_refusal(unreadable.as_deref(), error))?
+        {
             match apply_adc3_clock_plan(claimed, &pair.1, request.sample_rate) {
                 Ok(()) => {
                     let availability = if pair.1.profile == wire::FunctionProfile::Full {
@@ -3065,7 +3075,7 @@ pub(super) fn select_standalone_adc3_capture(
             }
         }
     }
-    Ok(None)
+    adc3_no_route(unreadable)
 }
 
 pub(super) fn capture_channel_map(route: &Adc3Route) -> Result<crate::capture::ChannelMap, String> {
@@ -3913,6 +3923,59 @@ fn adc3_original_frequency(
 fn adc3_unknown_original_admitted(route: &Adc3Route) -> bool {
     clock::capture_unverified_rate_admitted(adc3_source_path(route, false).multiplied)
 }
+
+/// Why `route` is refused when its source's rate cannot be read before
+/// programming and [`adc3_unknown_original_admitted`] is false: see
+/// [`adc3_unreadable_original_reason`].
+fn adc3_unreadable_original_refusal(source: u8, route: &Adc3Route) -> String {
+    adc3_unreadable_original_reason(
+        source,
+        adc3_source_path(route, false).multiplied,
+        settings().has(crate::Quirk::RequireVerifiedRate),
+    )
+}
+
+/// The refusal of a route whose source's rate cannot be read before
+/// programming, when the host's opt-outs do not admit that
+/// (`settings::allow_unusable_clock_readback`): it names the cause and what
+/// would admit it, a multiplied clock or a `RequireVerifiedRate` quirk
+/// aside, which no opt-out admits.
+fn adc3_unreadable_original_reason(
+    source: u8,
+    multiplied: bool,
+    quirk_requires_verified_rate: bool,
+) -> String {
+    let cause = format!("ADC3 clock source {source} rate cannot be read before programming");
+    if multiplied {
+        format!("{cause}; a clock with a rate multiplier needs a readable original even under the host's read-back opt-outs")
+    } else if quirk_requires_verified_rate {
+        format!(
+            "{cause}; this device's quirks require a verified rate, so no host opt-out admits it"
+        )
+    } else {
+        format!("{cause}, and the host requires a verified rate; DacConfig::require_verified_rate = false or ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet would admit it rate-unverified")
+    }
+}
+
+/// The refusal when the selector alternatives cannot be enumerated after the
+/// current route was refused. An unreadable original (`unreadable`) is the
+/// real cause and leads; the selector step's own refusal (often "ADC3
+/// alternate clock requires complete function claims", which a session
+/// without the whole function always reaches) follows it. Otherwise the
+/// selector step's refusal stands, as before.
+fn adc3_alternatives_refusal(unreadable: Option<&str>, error: String) -> String {
+    match unreadable {
+        Some(reason) => format!("{reason}; selector alternatives not tried: {error}"),
+        None => error,
+    }
+}
+
+/// A standalone capture selection that found no route: refused with the
+/// unreadable original when that is why the current route was passed over,
+/// rather than "no claimed standard PCM IN alternate matches".
+fn adc3_no_route<T>(unreadable: Option<String>) -> Result<Option<T>, String> {
+    unreadable.map_or(Ok(None), Err)
+}
 trait Adc3FrequencyIo {
     fn read_frequency(&mut self, source: u8) -> Result<u32, String>;
     fn write_frequency(&mut self, source: u8, frequency: u32) -> Result<(), String>;
@@ -4754,7 +4817,7 @@ pub(super) fn negotiate_adc3_clock(
     // C: an unreadable original is admitted only by the host's opt-outs
     // (`adc3_original_frequency`); otherwise the current route fails and the
     // alternatives are tried, as a zero reading always did.
-    let mut unreadable = false;
+    let mut unreadable = None;
     let current_frequency = if let Some(source) = route.clock.as_ref() {
         let original = match adc3_original_frequency(
             source.id,
@@ -4763,7 +4826,7 @@ pub(super) fn negotiate_adc3_clock(
         ) {
             Ok(original) => original,
             Err(Adc3ClockFailure::Frequency(None)) => {
-                unreadable = true;
+                unreadable = Some(adc3_unreadable_original_refusal(source.id, &route));
                 None
             }
             Err(failure) => return Err(failure.to_string()),
@@ -4776,8 +4839,8 @@ pub(super) fn negotiate_adc3_clock(
     } else {
         None
     };
-    let current_result = if unreadable {
-        Err("ADC3 current source frequency cannot be read; the host has not opted out of a verified read-back".into())
+    let current_result = if let Some(reason) = unreadable.clone() {
+        Err(reason)
     } else {
         configure_adc3(&claimed.handle, &route, rate)
     };
@@ -4839,7 +4902,8 @@ pub(super) fn negotiate_adc3_clock(
         .ok_or("ADC3 alternate disappeared")?;
     let requested = adc3_playback_format(&route, rate)?;
     for (alternative, route) in
-        adc3_alternative_routes(claimed, &config, &alt, candidate.usb_speed, requested)?
+        adc3_alternative_routes(claimed, &config, &alt, candidate.usb_speed, requested)
+            .map_err(|error| adc3_alternatives_refusal(unreadable.as_deref(), error))?
     {
         if alternative.implicit_feedback != candidate.implicit_feedback {
             continue;
@@ -7406,6 +7470,36 @@ mod alternate_frequency_tests {
     // nothing to hand back, no drift to check, the source keeps the rate the
     // transaction set, as Linux never restores a rate. Without the opt-outs
     // it refuses.
+    // Under the default configuration an unreadable original refuses the
+    // route. The refusal names that cause and what would admit it, not the
+    // later selector step's refusal ("ADC3 alternate clock requires complete
+    // function claims", which a session without the whole function always
+    // reaches), and a capture with no alternative left does not fall back to
+    // "no claimed standard PCM IN alternate matches".
+    #[test]
+    fn an_unreadable_original_refusal_names_its_cause_over_the_selector_step() {
+        let reason = adc3_unreadable_original_reason(9, false, false);
+        assert_eq!(
+            reason,
+            "ADC3 clock source 9 rate cannot be read before programming, and the host requires a verified rate; DacConfig::require_verified_rate = false or ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet would admit it rate-unverified"
+        );
+        assert_eq!(
+            adc3_unreadable_original_reason(9, true, false),
+            "ADC3 clock source 9 rate cannot be read before programming; a clock with a rate multiplier needs a readable original even under the host's read-back opt-outs"
+        );
+        assert_eq!(
+            adc3_unreadable_original_reason(9, false, true),
+            "ADC3 clock source 9 rate cannot be read before programming; this device's quirks require a verified rate, so no host opt-out admits it"
+        );
+        let selector = "ADC3 alternate clock requires complete function claims".to_string();
+        let refusal = adc3_alternatives_refusal(Some(&reason), selector.clone());
+        assert!(refusal.starts_with(&reason), "{refusal}");
+        assert!(refusal.ends_with(&format!("selector alternatives not tried: {selector}")));
+        // A route that failed for another reason keeps the selector step's.
+        assert_eq!(adc3_alternatives_refusal(None, selector.clone()), selector);
+        assert_eq!(adc3_no_route::<()>(Some(reason.clone())), Err(reason));
+        assert_eq!(adc3_no_route::<()>(None), Ok(None));
+    }
     #[test]
     fn an_unreadable_original_is_admitted_only_by_the_opt_outs_and_never_handed_back() {
         assert_eq!(
