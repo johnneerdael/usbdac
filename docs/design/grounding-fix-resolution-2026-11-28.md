@@ -225,7 +225,7 @@ The Low and Info findings of both passes, fixed on `pass2-integration` after the
 | CAP-U2 | fixed | BADD FU 2 and per-channel units are sized from the unit, not the stream. | `f7bc1dd` `5dcf137` |
 | CAP-U3 | fixed | Optional or off-path ADC3 descriptors no longer refuse a stream. | `5f62dab` |
 | CAP-V1 | fixed (latent) | A Scarlett/FCP request is retried after `EPROTO`; short notifications are skipped. | `0f10559` |
-| CAP-V2 | DDJ-SZ fixed; DJM-S11 documented limit | The DDJ-SZ is modelled behind the vendor PCM fence. The DJM-S11 needs its `lsusb -v` dump, and adding it to the public `DjmModel` enum would not be additive. | `df29eee` `b49373c` |
+| CAP-V2 | fixed (latent) | The DDJ-SZ and the DJM-S11 are modelled behind the vendor PCM fence. The DJM-S11 follows the pinned `quirks-table.h` entry (3616-3682): 14 out on interface 1, 10 in on interface 2, S24_3LE, 48 kHz, no rate request, OUT paced by IN `0x82`, capture runs the OUT; its routing is `DjmModel::DjmS11` (`mixer_quirks.c` 4273-4286), and `DjmModel` is now `#[non_exhaustive]` (ruling 54). Its `lsusb -v` dump is still needed before release ([candidates](device-compatibility-candidates.md)). | `df29eee` `b49373c` `44caef2` |
 
 ### Pass 2 Lows and Infos
 
@@ -455,3 +455,4 @@ Decisions the implementation needed and the plan did not settle, in the order th
 51. **EP_GENERAL search order (A6).** Every reader searches `endpoint[0]`, `endpoint[1]`, then the interface, in descriptor order (`stream.c` 595-607). Cost: on a device whose first-listed endpoint is a sync endpoint carrying a CS_ENDPOINT record, that record's attributes now apply to the data endpoint, as on Linux.
 52. **Companion OUT rate (A5).** The alternate's rate rule and any table in its format descriptor veto it; its clock RANGE is the capture's, which the capture selection already matched. Cost: none known.
 53. **NuForce fallback (A8).** The IAD is the first in descriptor order holding ctrlif+1, and the interface must exist (`find_iad`, `usb_ifnum_to_if`). Cost: none known; overlapping IADs are a USB core error.
+54. **DJM-S11 (CAP-V2).** Modelled from the pinned `quirks-table.h` entry (3616-3682), which wins over the upstream patch where they differ (they do not); `DjmModel` gains `DjmS11` and becomes `#[non_exhaustive]` in the same 0.2.0 break, so later DJM tables are additive. Cost: a Rust `match` on `DjmModel` outside the crate needs a wildcard arm; Kotlin `PioneerDjmModel` gains `DJM_S11`. The OUT pacing from `0x82` follows the format's implicit-feedback usage, where Linux on a vendor-class layout runs the OUT free.
