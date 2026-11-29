@@ -44,7 +44,7 @@ pub(super) fn selected_delay(
             // endpoint[1]'s, then the interface's, in descriptor order
             // (`ep_general_places`, references/linux/sound/usb/stream.c:595-607).
             let places = super::alternate_ep_general_places(&alt);
-            let places = places.each_ref().map(Vec::as_slice);
+            let places = [&places[0][..], &places[1][..], &places[2][..]];
             return Ok(endpoint_delay(
                 alt.protocol_code(),
                 ep.transfer_type(),

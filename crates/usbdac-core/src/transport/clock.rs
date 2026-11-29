@@ -852,7 +852,7 @@ pub(super) fn uac1_playback_rate_profile(
                 // Where Linux looks for the EP_GENERAL descriptor, in
                 // descriptor order (`ep_general_places`, stream.c:595-607).
                 let places = alternate_ep_general_places(&alt);
-                let places = places.each_ref().map(Vec::as_slice);
+                let places = [&places[0][..], &places[1][..], &places[2][..]];
                 let mut profile = uac1_rate_profile(&places, ep.sync_type(), &ranges, rate);
                 if source_backed {
                     if let Some(corrected) = uac1_sampling_attribute_correction(

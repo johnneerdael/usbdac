@@ -460,7 +460,7 @@ mod tests {
             ),
             ..alternate(2, format(16, 3, 24))
         };
-        assert!(choose(&[studio_alt_2.clone()], capture(16), SAME).is_err());
+        assert!(choose(std::slice::from_ref(&studio_alt_2), capture(16), SAME).is_err());
         // The first alternate that carries the rate is chosen instead.
         let chosen = choose(
             &[

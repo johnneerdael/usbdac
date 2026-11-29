@@ -161,7 +161,7 @@ pub(super) fn selected(
             // Linux's places in descriptor order, as the UAC1 rate profile
             // reads them (`ep_general_places`, stream.c:595-607).
             let places = super::alternate_ep_general_places(&alt);
-            let places = places.each_ref().map(Vec::as_slice);
+            let places = [&places[0][..], &places[1][..], &places[2][..]];
             return Ok(advertised(alt.protocol_code(), ep.transfer_type(), &places));
         }
     }
