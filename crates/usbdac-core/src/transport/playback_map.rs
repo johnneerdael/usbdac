@@ -75,7 +75,13 @@ fn from_raw(raw: &[u8], number: u8, alternate: u8, channels: u16) -> Result<Chan
                     alt: d[3],
                     class: d[5],
                     subclass: d[6],
-                    protocol: d[7],
+                    // DESC-12: an unknown AudioStreaming protocol is UAC1
+                    // (stream.c:1178-1184).
+                    protocol: if d[5] == 1 && d[6] == 2 {
+                        super::scan::alsa_as_protocol(d[7])
+                    } else {
+                        d[7]
+                    },
                     descriptors: Vec::new(),
                 });
             }

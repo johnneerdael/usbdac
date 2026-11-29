@@ -3197,6 +3197,17 @@ pub(super) fn container_bit_resolution(subslot_size: u8, bit_resolution: u8) -> 
     }
 }
 
+/// The AudioStreaming protocol as Linux reads it (DESC-12): 0x20 (UAC2) and
+/// 0x30 (UAC3) are kept, and every other value is UAC1, as
+/// `snd_usb_parse_audio_interface` assumes "unknown interface protocol %#02x,
+/// assuming v1" (`references/linux/sound/usb/stream.c:1178-1184`).
+pub(super) fn alsa_as_protocol(protocol: u8) -> u8 {
+    match protocol {
+        0x20 | 0x30 => protocol,
+        _ => 0,
+    }
+}
+
 pub(super) fn parse_streaming_extra(
     protocol: u8,
     bytes: &[u8],
@@ -3209,7 +3220,12 @@ pub(super) fn parse_streaming_extra(
     let mut terminal_link = None;
     let mut sample_rate_ranges = Vec::new();
 
-    let is_uac1 = match protocol {
+    if !matches!(protocol, 0x00 | 0x20 | 0x30) {
+        dev_eprintln!(
+            "[USB] unknown AudioStreaming protocol {protocol:#04x}; assuming UAC1, as Linux does"
+        );
+    }
+    let is_uac1 = match alsa_as_protocol(protocol) {
         0x00 => true,
         0x20 => false,
         _ => return None,
@@ -4475,6 +4491,23 @@ mod undefined_format_tests {
             let parsed = parse_streaming_extra(0x00, &uac1(tag)).unwrap();
             assert_eq!(parsed.format_tag, tag, "wFormatTag {tag:#x} is kept");
         }
+    }
+
+    #[test]
+    fn unknown_as_protocol_is_parsed_as_uac1_as_linux_assumes_v1() {
+        // DESC-12: references/linux/sound/usb/stream.c:1178-1184.
+        for protocol in [0x01, 0x10, 0x21, 0xff] {
+            assert_eq!(alsa_as_protocol(protocol), 0, "protocol {protocol:#x}");
+            let parsed = parse_streaming_extra(protocol, &uac1(1)).unwrap();
+            assert!(parsed.is_uac1, "protocol {protocol:#x}");
+            assert_eq!(parsed.format_tag, FORMAT_TAG_PCM);
+            assert_eq!(parsed.sample_rate_ranges.len(), 1);
+        }
+        assert_eq!(alsa_as_protocol(0), 0);
+        assert_eq!(alsa_as_protocol(0x20), 0x20);
+        assert_eq!(alsa_as_protocol(0x30), 0x30);
+        // UAC3 keeps its own parser.
+        assert!(parse_streaming_extra(0x30, &uac1(1)).is_none());
     }
 
     fn pcm(bit_depth: u8) -> PlaybackFormat {

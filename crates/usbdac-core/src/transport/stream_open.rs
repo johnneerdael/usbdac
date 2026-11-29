@@ -1684,7 +1684,7 @@ fn start_stream_inner_with_capture(
                                 && alt.setting_number() == candidate.alt_setting
                                 && alt.class_code() == USB_CLASS_AUDIO
                                 && alt.sub_class_code() == USB_SUBCLASS_AUDIOSTREAMING
-                                && alt.protocol_code() == 0
+                                && scan::alsa_as_protocol(alt.protocol_code()) == 0
                         });
                     if let Some(control) =
                         uac1_status::collection_owner(&config, candidate.interface_number).filter(

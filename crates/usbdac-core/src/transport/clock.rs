@@ -695,9 +695,10 @@ pub(super) fn uac1_playback_rate_profile(
             {
                 continue;
             }
+            // DESC-12: an unknown protocol byte is UAC1 (stream.c:1178-1184).
             if alt.class_code() != USB_CLASS_AUDIO
                 || alt.sub_class_code() != 2
-                || alt.protocol_code() != 0
+                || scan::alsa_as_protocol(alt.protocol_code()) != 0
             {
                 return Err(
                     "UAC1 playback alternate no longer describes AudioStreaming 1.0".into(),

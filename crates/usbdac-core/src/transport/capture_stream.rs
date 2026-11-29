@@ -81,7 +81,13 @@ fn raw_interfaces(raw: &[u8]) -> Result<Vec<RawInterface<'_>>, String> {
                 alternate: d[3],
                 class: d[5],
                 subclass: d[6],
-                protocol: d[7],
+                // DESC-12: an AudioStreaming interface with an unknown
+                // protocol is UAC1, as Linux assumes (stream.c:1178-1184).
+                protocol: if d[5] == USB_CLASS_AUDIO && d[6] == USB_SUBCLASS_AUDIOSTREAMING {
+                    super::scan::alsa_as_protocol(d[7])
+                } else {
+                    d[7]
+                },
                 declared_endpoints: d[4],
                 descriptors: Vec::new(),
             });
@@ -4844,6 +4850,26 @@ pub(super) mod tests {
         pool.first_valid_send = Some(at);
         assert!(!pool.accepts_capture_transfer(at, Some(at - Duration::from_millis(1))));
         assert!(pool.accepts_capture_transfer(at, Some(at)));
+    }
+
+    // DESC-12: an AudioStreaming interface with an unknown protocol byte is
+    // parsed as UAC1, as Linux assumes v1 (stream.c:1178-1184).
+    #[test]
+    fn an_unknown_streaming_protocol_captures_as_uac1() {
+        let mut raw = configuration(0);
+        for alternate in [0u8, 1] {
+            let at = raw
+                .windows(8)
+                .position(|w| w == [9, 4, 1, alternate, alternate, 1, 2, 0])
+                .unwrap();
+            raw[at + 7] = 0x10;
+        }
+        let interfaces = raw_interfaces(&raw).unwrap();
+        assert_eq!(interfaces.last().unwrap().protocol, 0);
+        let endpoints = capture_candidates(&raw, 1, Speed::Full, 48_000, None).unwrap();
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints[0].protocol, 0);
+        assert!(reprove_standard_capture(&raw, Speed::Full, &endpoints[0]).is_ok());
     }
 
     /// The base configuration with its only IN endpoint marked Adaptive
