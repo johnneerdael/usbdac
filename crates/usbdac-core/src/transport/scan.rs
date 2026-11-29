@@ -2489,7 +2489,7 @@ fn checked_standard_feedback(
         })
         .collect();
     let positional;
-    let endpoint = match advertised.as_slice() {
+    let (endpoint, by_position) = match advertised.as_slice() {
         // No bSynchAddress and no usage-01 endpoint: ALSA's generic rule
         // takes the alternate's second endpoint whatever its usage bits
         // (ISO2-2, `references/linux/sound/usb/pcm.c:355-406`).
@@ -2506,47 +2506,106 @@ fn checked_standard_feedback(
                 return Ok(None);
             };
             positional = found;
-            &positional
+            (&positional, true)
         }
         [] => return Ok(None),
-        [endpoint] => endpoint,
+        [endpoint] => (endpoint, false),
         _ => return Err("ambiguous explicit feedback".into()),
     };
-    if !valid_standard_endpoint_address(endpoint.address()) {
+    checked_ss_feedback_endpoint(
+        SsFeedbackFields {
+            address: endpoint.address(),
+            transfer_type: endpoint.transfer_type(),
+            usage_type: endpoint.usage_type(),
+            sync_type: endpoint.sync_type(),
+            max_packet_size: endpoint.max_packet_size(),
+            interval: endpoint.interval(),
+            refresh: endpoint.refresh(),
+            extra: endpoint.extra().unwrap_or(&[]),
+        },
+        sync,
+        address,
+        data_address,
+        by_position,
+    )
+}
+
+/// The descriptor fields of a SuperSpeed feedback endpoint candidate.
+#[derive(Debug, Clone, Copy)]
+struct SsFeedbackFields<'a> {
+    address: u8,
+    transfer_type: TransferType,
+    usage_type: UsageType,
+    sync_type: SyncType,
+    max_packet_size: u16,
+    interval: u8,
+    refresh: u8,
+    extra: &'a [u8],
+}
+
+/// Check the SuperSpeed geometry and shape of a selected feedback endpoint.
+///
+/// `positional` is set when the endpoint was taken only by its place in the
+/// alternate (ISO2-2, ALSA's generic second-endpoint rule,
+/// `references/linux/sound/usb/pcm.c:355-406`). Such an endpoint that fails
+/// these checks is treated as no feedback endpoint (`Ok(None)`), as it was
+/// before that rule, so the alternate still reaches the implicit-feedback and
+/// unsynchronized handling instead of being refused. An endpoint named by
+/// bSynchAddress or advertised with usage 01 that fails them is refused.
+fn checked_ss_feedback_endpoint(
+    endpoint: SsFeedbackFields<'_>,
+    sync: SyncType,
+    address: u8,
+    data_address: u8,
+    positional: bool,
+) -> Result<Option<FeedbackEndpoint>, String> {
+    match checked_ss_feedback_fields(endpoint, sync, address, data_address) {
+        Err(_) if positional => Ok(None),
+        checked => checked.map(Some),
+    }
+}
+
+fn checked_ss_feedback_fields(
+    endpoint: SsFeedbackFields<'_>,
+    sync: SyncType,
+    address: u8,
+    data_address: u8,
+) -> Result<FeedbackEndpoint, String> {
+    if !valid_standard_endpoint_address(endpoint.address) {
         return Err("invalid SuperSpeed feedback endpoint address".into());
     }
     if !matches!(
-        endpoint.transfer_type(),
+        endpoint.transfer_type,
         TransferType::Isochronous | TransferType::Interrupt
     ) {
         return Err("invalid explicit feedback transfer type".into());
     }
     let (max_packet_bytes, service_interval_us, _) =
         super::endpoint_geometry::ss_feedback_geometry(
-            endpoint.max_packet_size(),
-            endpoint.interval(),
-            endpoint.extra().unwrap_or(&[]),
-            endpoint.transfer_type() == TransferType::Isochronous,
+            endpoint.max_packet_size,
+            endpoint.interval,
+            endpoint.extra,
+            endpoint.transfer_type == TransferType::Isochronous,
         )?;
     if !standard_ss_feedback_shape(
         max_packet_bytes,
-        endpoint.transfer_type(),
-        endpoint.usage_type(),
-        endpoint.sync_type(),
+        endpoint.transfer_type,
+        endpoint.usage_type,
+        endpoint.sync_type,
         sync,
-        address == 0 || address == endpoint.address(),
-        (data_address, endpoint.address()),
+        address == 0 || address == endpoint.address,
+        (data_address, endpoint.address),
     ) {
         return Err("invalid SuperSpeed explicit feedback association or endpoint shape".into());
     }
-    Ok(Some(FeedbackEndpoint {
-        address: endpoint.address(),
-        transfer_type: endpoint.transfer_type(),
-        interval: endpoint.interval(),
-        refresh: endpoint.refresh(),
+    Ok(FeedbackEndpoint {
+        address: endpoint.address,
+        transfer_type: endpoint.transfer_type,
+        interval: endpoint.interval,
+        refresh: endpoint.refresh,
         service_interval_us,
         max_packet_bytes,
-    }))
+    })
 }
 
 /// Q32.32 reports use the standard isochronous feedback endpoint shape.
@@ -3795,6 +3854,39 @@ mod standard_capacity_tests {
         for address in [1, 15, 0x81, 0x8f] {
             assert!(valid_standard_endpoint_address(address));
         }
+    }
+
+    // ISO2-2: an endpoint taken only by its place in the alternate that fails
+    // the SuperSpeed checks is not feedback, as before the positional rule:
+    // the alternate goes on to implicit or unsynchronized handling instead of
+    // being refused. An advertised endpoint that fails them is still refused.
+    #[test]
+    fn superspeed_positional_feedback_that_fails_geometry_or_shape_is_absent() {
+        let eight = [6, 0x30, 0, 0, 8, 0];
+        let three = [6, 0x30, 0, 0, 3, 0];
+        let fields = |max_packet_size, extra| SsFeedbackFields {
+            address: 0x81,
+            transfer_type: TransferType::Isochronous,
+            usage_type: UsageType::Data,
+            sync_type: SyncType::NoSync,
+            max_packet_size,
+            interval: 4,
+            refresh: 0,
+            extra,
+        };
+        let check = |endpoint, positional| {
+            checked_ss_feedback_endpoint(endpoint, SyncType::Asynchronous, 0, 0x01, positional)
+        };
+        // Eight bytes with usage 00 fails the Q32.32 shape.
+        assert!(check(fields(8, &eight[..]), true).unwrap().is_none());
+        assert!(check(fields(8, &eight[..]), false).is_err());
+        // Three bytes fails the SuperSpeed feedback geometry.
+        assert!(check(fields(3, &three[..]), true).unwrap().is_none());
+        assert!(check(fields(3, &three[..]), false).is_err());
+        // A four-byte positional endpoint is still feedback.
+        let four = [6, 0x30, 0, 0, 4, 0];
+        let found = check(fields(4, &four[..]), true).unwrap().unwrap();
+        assert_eq!((found.address, found.max_packet_bytes), (0x81, 4));
     }
 
     #[test]
