@@ -55,6 +55,8 @@ public data class ProfileStats(
     public val invalidSamples: Long,
     public val addedLatencyFrames: Int,
     public val stages: List<ProfileStageInfo>,
+    /** A profile change is fading in, or waiting for a running fade to finish. */
+    public val crossfading: Boolean = false,
 )
 
 /** A catalogue entry and its raw AutoEq curve. */

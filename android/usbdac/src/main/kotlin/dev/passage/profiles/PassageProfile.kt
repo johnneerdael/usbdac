@@ -45,6 +45,75 @@ public data class HeadphoneCorrection(
     override val kind: String get() = "headphone_correction"
 }
 
+/** The most bands a [ParametricEq] may have. */
+public const val MAX_EQ_BANDS: Int = 32
+
+/** The quietest and loudest preamp a [ParametricEq] may ask for, in dB. */
+public const val MIN_EQ_PREAMP_DB: Double = -60.0
+public const val MAX_EQ_PREAMP_DB: Double = 30.0
+
+/**
+ * The filter type of a [ParametricBand]. Equalizer APO's names: `PK`/`PEQ`/`Modal`,
+ * `LSC`/`LS`, `HSC`/`HS`, `LP`/`LPQ`, `HP`/`HPQ`, `BP`, `NO`, `AP`.
+ */
+public enum class BandType(internal val jsonName: String) {
+    PEAKING("peaking"),
+    LOW_SHELF("lowShelf"),
+    HIGH_SHELF("highShelf"),
+    LOW_PASS("lowPass"),
+    HIGH_PASS("highPass"),
+    BAND_PASS("bandPass"),
+    NOTCH("notch"),
+    ALL_PASS("allPass"),
+    ;
+
+    /** Peaking and shelves have a gain; the others do not. */
+    public val usesGain: Boolean get() = this == PEAKING || this == LOW_SHELF || this == HIGH_SHELF
+
+    /** Shelves can take a slope and a corner frequency. */
+    public val isShelf: Boolean get() = this == LOW_SHELF || this == HIGH_SHELF
+
+    internal companion object {
+        fun fromJson(name: String): BandType =
+            entries.firstOrNull { it.jsonName == name }
+                ?: throw ProfileException(ProfileErrorCode.INVALID_PROFILE, "unknown band type $name")
+    }
+}
+
+/**
+ * One band of a [ParametricEq]. Exactly one of [q], [slope] and [bandwidthOctaves]
+ * describes its width. [gainDb] is set for peaking and shelves only.
+ */
+public data class ParametricBand(
+    public val type: BandType,
+    public val frequencyHz: Double,
+    public val gainDb: Double? = null,
+    public val q: Double? = null,
+    /** Shelf slope S: Equalizer APO's `<n>dB` divided by 12. */
+    public val slope: Double? = null,
+    /** Equalizer APO `BW Oct`; not for shelves. */
+    public val bandwidthOctaves: Double? = null,
+    /** Equalizer APO `LS`/`HS` with a width: [frequencyHz] is a corner frequency. */
+    public val cornerFrequency: Boolean = false,
+    /** A disabled band stays in the document but is not processed. */
+    public val enabled: Boolean = true,
+)
+
+/**
+ * A parametric EQ stored in the profile, usually imported from an Equalizer APO
+ * `ParametricEQ.txt` with [PassageProfiles.importEqualizerApo]. The profile keeps
+ * the bands themselves, so the EQ plays the same after a library update.
+ */
+public data class ParametricEq(
+    public val bands: List<ParametricBand>,
+    /** The file's `Preamp:` total. The processor lowers it further if the bands would clip. */
+    public val preampDb: Double = 0.0,
+    public val name: String? = null,
+    public val source: String? = null,
+) : ProfileStage {
+    override val kind: String get() = "parametric_eq"
+}
+
 /**
  * A user-owned playback profile. The app persists it, names it and decides which
  * one is active; the library validates and applies it.
@@ -62,6 +131,10 @@ public class PassageProfile internal constructor(
     /** The headphone-correction stage, when the profile has one. */
     public val headphoneCorrection: HeadphoneCorrection?
         get() = stages.filterIsInstance<HeadphoneCorrection>().firstOrNull()
+
+    /** The parametric-EQ stage, when the profile has one. */
+    public val parametricEq: ParametricEq?
+        get() = stages.filterIsInstance<ParametricEq>().firstOrNull()
 
     /** The stage names this build understands, in profile order. */
     public val stageKinds: List<String>
@@ -81,6 +154,12 @@ public class PassageProfile internal constructor(
             enabled,
             if (correction == null) remaining else remaining + correction,
         )
+    }
+
+    /** Replaces the parametric-EQ stage, or removes it when null. */
+    public fun withParametricEq(eq: ParametricEq?): PassageProfile {
+        val remaining = stages.filterNot { it is ParametricEq }
+        return PassageProfile(schema, id, name, enabled, if (eq == null) remaining else remaining + eq)
     }
 
     /** A stable `usbdac.profiles/v1` document for app storage. */
@@ -104,6 +183,7 @@ public class PassageProfile internal constructor(
                     stage.catalogVersion?.let { objectValue.put("catalogVersion", it) }
                     array.put(objectValue)
                 }
+                is ParametricEq -> array.put(stage.toJsonObject())
             }
         }
         root.put("stages", array)
@@ -120,7 +200,14 @@ public class PassageProfile internal constructor(
         if (stages.count { it is HeadphoneCorrection } > 1) {
             throw ProfileException(ProfileErrorCode.INVALID_PROFILE, "a profile may contain one headphone correction")
         }
+        if (stages.count { it is ParametricEq } > 1) {
+            throw ProfileException(ProfileErrorCode.INVALID_PROFILE, "a profile may contain one parametric EQ")
+        }
         for (stage in stages) {
+            if (stage is ParametricEq) {
+                stage.validate()
+                continue
+            }
             if (stage !is HeadphoneCorrection) {
                 throw ProfileException(ProfileErrorCode.UNSUPPORTED_STAGE, stage.kind)
             }
@@ -177,10 +264,86 @@ public class PassageProfile internal constructor(
                             catalogVersion = if (stageValue.isNull("catalogVersion")) null else stageValue.optString("catalogVersion"),
                         )
                     }
+                    "parametricEq" -> stages += parametricEqFromJson(stageValue)
                     else -> throw ProfileException(ProfileErrorCode.UNSUPPORTED_STAGE, type)
                 }
             }
             return PassageProfile(schema, id, name, enabled, stages).also { it.validate() }
+        }
+    }
+}
+
+internal fun ParametricEq.toJsonObject(): JSONObject {
+    val value = JSONObject()
+    value.put("type", "parametricEq")
+    name?.let { value.put("name", it) }
+    source?.let { value.put("source", it) }
+    value.put("preampDb", preampDb)
+    val array = JSONArray()
+    for (band in bands) {
+        val bandValue = JSONObject()
+        bandValue.put("type", band.type.jsonName)
+        bandValue.put("enabled", band.enabled)
+        bandValue.put("frequencyHz", band.frequencyHz)
+        band.gainDb?.let { bandValue.put("gainDb", it) }
+        band.q?.let { bandValue.put("q", it) }
+        band.slope?.let { bandValue.put("slope", it) }
+        band.bandwidthOctaves?.let { bandValue.put("bandwidthOctaves", it) }
+        if (band.cornerFrequency) bandValue.put("cornerFrequency", true)
+        array.put(bandValue)
+    }
+    value.put("bands", array)
+    return value
+}
+
+internal fun parametricEqFromJson(value: JSONObject): ParametricEq {
+    val array = value.optJSONArray("bands") ?: JSONArray()
+    fun JSONObject.optionalDouble(key: String): Double? = if (isNull(key)) null else getDouble(key)
+    val bands = List(array.length()) { index ->
+        val band = array.getJSONObject(index)
+        ParametricBand(
+            type = BandType.fromJson(band.optString("type")),
+            frequencyHz = band.optDouble("frequencyHz", Double.NaN),
+            gainDb = band.optionalDouble("gainDb"),
+            q = band.optionalDouble("q"),
+            slope = band.optionalDouble("slope"),
+            bandwidthOctaves = band.optionalDouble("bandwidthOctaves"),
+            cornerFrequency = band.optBoolean("cornerFrequency", false),
+            enabled = band.optBoolean("enabled", true),
+        )
+    }
+    return ParametricEq(
+        bands = bands,
+        preampDb = value.optDouble("preampDb", 0.0),
+        name = if (value.isNull("name")) null else value.optString("name"),
+        source = if (value.isNull("source")) null else value.optString("source"),
+    )
+}
+
+/**
+ * The structural rules of a stored EQ. The native layer also checks that each
+ * band can be designed (slope and corner-frequency limits) when it parses or
+ * builds a processor.
+ */
+internal fun ParametricEq.validate() {
+    fun invalid(message: String): Nothing = throw ProfileException(ProfileErrorCode.INVALID_PROFILE, message)
+    if (bands.size > MAX_EQ_BANDS) invalid("parametricEq may contain at most $MAX_EQ_BANDS bands, found ${bands.size}")
+    if (!preampDb.isFinite() || preampDb !in MIN_EQ_PREAMP_DB..MAX_EQ_PREAMP_DB) {
+        invalid("parametricEq.preampDb must be between $MIN_EQ_PREAMP_DB and $MAX_EQ_PREAMP_DB dB, found $preampDb")
+    }
+    bands.forEachIndexed { index, band ->
+        val where = "parametricEq.bands[$index]"
+        if (!band.frequencyHz.isFinite() || band.frequencyHz <= 0.0) invalid("$where: frequency must be positive")
+        val widths = listOfNotNull(band.q, band.slope, band.bandwidthOctaves)
+        if (widths.size != 1) invalid("$where: set exactly one of q, slope and bandwidthOctaves")
+        if (!widths[0].isFinite() || widths[0] <= 0.0) invalid("$where: width must be positive")
+        if (band.slope != null && !band.type.isShelf) invalid("$where: a slope applies to shelves only")
+        if (band.bandwidthOctaves != null && band.type.isShelf) invalid("$where: bandwidthOctaves does not apply to shelves")
+        if (band.cornerFrequency && !band.type.isShelf) invalid("$where: a corner frequency applies to shelves only")
+        when {
+            band.type.usesGain && band.gainDb == null -> invalid("$where: a ${band.type.jsonName} band needs gainDb")
+            !band.type.usesGain && band.gainDb != null -> invalid("$where: a ${band.type.jsonName} band has no gain")
+            band.gainDb != null && !band.gainDb.isFinite() -> invalid("$where: gain must be finite")
         }
     }
 }
