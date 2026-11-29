@@ -2287,7 +2287,7 @@ pub(super) fn run_usb_output_loop(
                 }
                 feedback_stale_warned = stale;
                 shared.note_bit_perfect();
-                if health.ends_stream(terminal, feedback_started_at, &feedback_counters) {
+                if health.ends_stream(terminal, Instant::now(), &feedback_counters) {
                     explicit_feedback_fault = true;
                     fatal_error = Some(
                         "explicit feedback kept arriving outside the plausible rate window; the DAC is not running at the requested rate".into(),
