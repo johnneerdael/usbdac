@@ -475,6 +475,9 @@ struct UsbScarlettIo<'a> {
     interface: u8,
     endpoint: u8,
     max_payload: usize,
+    /// The last request failed with usbfs `EPROTO`, which the protocol layer
+    /// retries as Linux does (CAP-V1).
+    send_protocol_error: bool,
 }
 
 impl crate::scarlett::ReadIo for UsbScarlettIo<'_> {
@@ -505,8 +508,9 @@ impl crate::scarlett::ReadIo for UsbScarlettIo<'_> {
                 &mut data,
                 remaining.max(Duration::from_millis(1)),
             ) {
-                Ok(8) => {}
-                Ok(_) => return Err("short Scarlett initialization notification".into()),
+                // CAP-V1: Linux requeues a notification that is not 8 bytes
+                // (mixer_scarlett2.c:8557, fcp.c:948); it is drained as well.
+                Ok(_) => {}
                 Err(rusb::Error::Timeout) => return Ok(()),
                 Err(e) => return Err(e.to_string()),
             }
@@ -521,9 +525,16 @@ impl crate::scarlett::ReadIo for UsbScarlettIo<'_> {
             return Err("unbounded Scarlett request refused".into());
         }
         let mut request = bytes.to_vec();
-        self.device
-            .feature_unit_control(0x21, 2, 0, u16::from(self.interface), &mut request)
-            .map_err(|e| e.to_string())
+        let result =
+            self.device
+                .feature_unit_control(0x21, 2, 0, u16::from(self.interface), &mut request);
+        self.send_protocol_error = result
+            .as_ref()
+            .is_err_and(|error| error.raw_os_error() == Some(libc::EPROTO));
+        result.map_err(|e| e.to_string())
+    }
+    fn is_transient_send_error(&self, _error: &String) -> bool {
+        self.send_protocol_error
     }
     fn next_notification(
         &mut self,
@@ -641,6 +652,7 @@ fn with_scarlett_io<T>(
         } else {
             crate::scarlett::MAX_PAYLOAD
         },
+        send_protocol_error: false,
     };
     operation(io, capability.candidate)
 }

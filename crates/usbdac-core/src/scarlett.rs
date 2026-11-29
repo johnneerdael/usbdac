@@ -633,7 +633,21 @@ pub trait ReadIo {
         timeout: Duration,
     ) -> Result<usize, Self::Error>;
     fn receive_response(&mut self, bytes: &mut [u8]) -> Result<usize, Self::Error>;
+    /// Whether `error`, just returned by [`send_request`](Self::send_request),
+    /// is a transient protocol error (usbfs `EPROTO`), which Linux retries the
+    /// request after (CAP-V1). None is by default.
+    fn is_transient_send_error(&self, _error: &Self::Error) -> bool {
+        false
+    }
+    /// Waits before a retried request.
+    fn retry_pause(&mut self, delay: Duration) {
+        std::thread::sleep(delay);
+    }
 }
+
+/// Retries of a request after a transient protocol error, as Linux allows
+/// (`references/linux/sound/usb/mixer_scarlett2.c:2613`, `fcp.c:191`).
+const SEND_RETRIES: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
@@ -766,10 +780,22 @@ fn transact_mode<I: ReadIo>(
         return Err(ReadError::Protocol(ProtocolError::InvalidPayloadSize));
     }
     let request = packet(command, sequence, payload);
-    exact(
-        io.send_request(&request).map_err(ReadError::Io)?,
-        request.len(),
-    )?;
+    // CAP-V1: Linux sends the same request again, sequence number included,
+    // after an -EPROTO, at most five times: after 5, 10, 20, 40 and 80 ms for
+    // scarlett2 (mixer_scarlett2.c:2637-2645, scarlett2_usb_nopm) and after
+    // 1, 2, 4, 8 and 16 ms for FCP (fcp.c:219-224, fcp_usb).
+    let mut retries = 0;
+    let sent = loop {
+        match io.send_request(&request) {
+            Err(error) if retries < SEND_RETRIES && io.is_transient_send_error(&error) => {
+                retries += 1;
+                let base = if fcp { 1 } else { 5 };
+                io.retry_pause(Duration::from_millis(base << (retries - 1)));
+            }
+            result => break result.map_err(ReadError::Io)?,
+        }
+    };
+    exact(sent, request.len())?;
     let deadline = Instant::now() + ACK_TIMEOUT;
     let mut acknowledged = false;
     for _ in 0..MAX_NOTIFICATIONS {
@@ -781,8 +807,11 @@ fn transact_mode<I: ReadIo>(
         let n = io
             .next_notification(&mut notification, timeout)
             .map_err(ReadError::Io)?;
+        // CAP-V1: Linux requeues a notification that is not 8 bytes and keeps
+        // waiting for the acknowledgement (mixer_scarlett2.c:8557,
+        // fcp.c:948). The packet budget and the deadline still bound the wait.
         if n != notification.len() {
-            return Err(ReadError::Protocol(ProtocolError::InvalidNotification));
+            continue;
         }
         if u32::from_le_bytes(notification[..4].try_into().unwrap()) & 1 != 0 {
             acknowledged = true;
@@ -1655,6 +1684,11 @@ mod tests {
         writes: usize,
         fail_writes: Vec<usize>,
         corrupt_writes: Vec<usize>,
+        /// The next this many sends fail with a protocol error.
+        eproto_sends: usize,
+        /// The next this many notifications are short (4 bytes).
+        short_notifications: usize,
+        pauses: Vec<Duration>,
     }
     impl Default for MockIo {
         fn default() -> Self {
@@ -1671,6 +1705,9 @@ mod tests {
                 writes: 0,
                 fail_writes: Vec::new(),
                 corrupt_writes: Vec::new(),
+                eproto_sends: 0,
+                short_notifications: 0,
+                pauses: Vec::new(),
             }
         }
     }
@@ -1687,6 +1724,10 @@ mod tests {
             assert!(self.prepared);
             self.sent.push(bytes.to_vec());
             self.last = bytes.to_vec();
+            if self.eproto_sends > 0 {
+                self.eproto_sends -= 1;
+                return Err("EPROTO");
+            }
             if u32::from_le_bytes(bytes[..4].try_into().unwrap()) == 0x2002 {
                 self.writes += 1;
                 self.row = bytes[HEADER + 2..]
@@ -1710,7 +1751,17 @@ mod tests {
             assert!(timeout <= ACK_TIMEOUT && !timeout.is_zero());
             self.notifications += 1;
             bytes[0] = if self.ack { 1 } else { 2 };
+            if self.short_notifications > 0 {
+                self.short_notifications -= 1;
+                return Ok(4);
+            }
             Ok(8)
+        }
+        fn is_transient_send_error(&self, error: &Self::Error) -> bool {
+            *error == "EPROTO"
+        }
+        fn retry_pause(&mut self, delay: Duration) {
+            self.pauses.push(delay);
         }
         fn receive_response(&mut self, bytes: &mut [u8]) -> Result<usize, Self::Error> {
             bytes[..HEADER].copy_from_slice(&self.last[..HEADER]);
@@ -1829,6 +1880,66 @@ mod tests {
             Err(ReadError::Protocol(ProtocolError::InvalidLength { .. }))
         ));
         assert_eq!(io.notifications, 0);
+    }
+
+    // CAP-V1: mixer_scarlett2.c:2637-2645 and fcp.c:219-224 send the same
+    // request again after -EPROTO, at most five times, with their backoffs.
+    #[test]
+    fn a_transient_protocol_error_resends_the_same_request() {
+        for (fcp, base) in [(false, 5), (true, 1)] {
+            let mut io = MockIo {
+                eproto_sends: 2,
+                ..MockIo::default()
+            };
+            io.prepare_notifications().unwrap();
+            transact_mode(&mut io, Command::Init, u16::from(!fcp), &[], 0, fcp).unwrap();
+            assert_eq!(io.sent.len(), 3);
+            assert!(io.sent.iter().all(|request| *request == io.sent[0]));
+            assert_eq!(
+                io.pauses,
+                vec![Duration::from_millis(base), Duration::from_millis(base * 2)]
+            );
+        }
+        // Five retries, then the error.
+        let mut io = MockIo {
+            eproto_sends: 6,
+            ..MockIo::default()
+        };
+        io.prepare_notifications().unwrap();
+        assert_eq!(
+            transact(&mut io, Command::Init, 1, &[], 0),
+            Err(ReadError::Io("EPROTO"))
+        );
+        assert_eq!(io.sent.len(), 6);
+        assert_eq!(
+            io.pauses,
+            [5, 10, 20, 40, 80].map(Duration::from_millis).to_vec()
+        );
+        // Any other error is not retried.
+        let mut io = MockIo {
+            fail_writes: vec![1],
+            ..MockIo::default()
+        };
+        io.prepare_notifications().unwrap();
+        assert_eq!(
+            transact(&mut io, Command::SetMix, 2, &[0; 38], 0),
+            Err(ReadError::Io("lost SET response"))
+        );
+        assert_eq!(io.sent.len(), 1);
+        assert!(io.pauses.is_empty());
+    }
+
+    // CAP-V1: mixer_scarlett2.c:8557 and fcp.c:948 requeue a notification
+    // that is not 8 bytes and keep waiting for the acknowledgement.
+    #[test]
+    fn a_short_notification_is_ignored() {
+        let mut io = MockIo {
+            short_notifications: 2,
+            ..MockIo::default()
+        };
+        io.prepare_notifications().unwrap();
+        transact(&mut io, Command::Init, 1, &[], 0).unwrap();
+        assert_eq!(io.notifications, 3);
     }
     fn row_edit() -> MixRowEdit {
         MixRowEdit {
