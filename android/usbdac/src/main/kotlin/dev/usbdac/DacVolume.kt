@@ -93,12 +93,11 @@ public class DacVolume internal constructor(
     initial: VolumeState,
     startup: StartupVolumeReport,
     executor: Executor,
-    initialKnown: Boolean = true,
     private val onWriteFailed: (DacException) -> Unit,
 ) {
     private val deviceLock = Any()
     private val mutableState = MutableStateFlow(initial)
-    private val mutableKnownState = MutableStateFlow<VolumeState?>(initial.takeIf { initialKnown })
+    private val mutableKnownState = MutableStateFlow<VolumeState?>(initial)
     private val mutableControl = MutableStateFlow<VolumeControlInfo?>(VolumeControlInfo(range, hasMute, startup))
 
     @Volatile
@@ -211,6 +210,11 @@ public class DacVolume internal constructor(
         queue.clear()
     }
 
+    /** The level [state] shows was not read from the DAC (a route whose first read failed). */
+    internal fun markLevelUnknown() {
+        mutableKnownState.value = null
+    }
+
     /** VOL-10: a [DacEvent.VolumeChanged] the native side sent (a write, or a change the DAC reported). */
     internal fun observe(state: VolumeState) {
         if (!closed) publish(state)
@@ -307,8 +311,7 @@ internal fun followVolumeRoute(
         startup = control.startup,
         executor = executor,
         onWriteFailed = onWriteFailed,
-        initialKnown = initial != null,
-    )
+    ).also { if (initial == null) it.markLevelUnknown() }
 }
 
 /**
