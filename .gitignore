@@ -12,3 +12,5 @@ local.properties
 # USB-IF specifications are internal-use only: recreate locally with references/usb-if/fetch.sh
 /references/usb-if/.cache/
 /references/usb-if/text/
+__pycache__/
+*.pyc
