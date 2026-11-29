@@ -285,18 +285,21 @@ fn capture_format(
         return None;
     }
     let terminal = *general.get(3)?;
-    let terminals: Vec<_> = control
-        .descriptors
-        .iter()
-        .filter(|d| {
-            d.len() >= 9
+    // DESC-9 / CAP-5: Linux's UAC1 terminal lookup is optional (it only reads
+    // channels from an Input Terminal it finds, stream.c:753-759), and UAC2
+    // takes the first Input Terminal (bLength >= 17) or Output Terminal
+    // (bLength >= 12) with the linked ID, of any wTerminalType
+    // (stream.c:650-684, 789-806; validate.c minimum lengths). The clock is
+    // resolved from that terminal later, which refuses on its own if the
+    // terminal carries no provable clock.
+    if as_interface.protocol == 0x20
+        && !control.descriptors.iter().any(|d| {
+            d.len() >= 4
                 && d[1] == USB_DT_CS_INTERFACE
-                && d[2] == 3
                 && d[3] == terminal
-                && d[4..6] == [1, 1]
+                && ((d[2] == 2 && d.len() >= 17) || (d[2] == 3 && d.len() >= 12))
         })
-        .collect();
-    if terminal == 0 || terminals.len() != 1 {
+    {
         return None;
     }
     let mut formats = as_interface
@@ -309,7 +312,11 @@ fn capture_format(
         return None;
     }
     if as_interface.protocol == 0 {
-        if general.len() != 7
+        // DESC-9 / CAP-5: minimum lengths, as Linux checks them: AS_GENERAL
+        // `bLength < sizeof(*as)` (7, stream.c:743-748), Format Type
+        // `bLength < 8` (stream.c:823-829) and the rate table
+        // `fmt[0] < offset + 1 + 3 * n` (format.c:211-216).
+        if general.len() < 7
             || uac1_type_i_format_tag(u16::from_le_bytes([general[5], general[6]]))
                 != FORMAT_TAG_PCM
             || pcm.len() < 8
@@ -321,7 +328,7 @@ fn capture_format(
         let read_rate =
             |offset| u32::from_le_bytes([pcm[offset], pcm[offset + 1], pcm[offset + 2], 0]);
         let fixed = if rate_count == 0 {
-            if pcm.len() != 14 {
+            if pcm.len() < 14 {
                 return None;
             }
             let min = read_rate(8);
@@ -331,7 +338,7 @@ fn capture_format(
             }
             min == max
         } else {
-            if pcm.len() != 8 + 3 * rate_count {
+            if pcm.len() < 8 + 3 * rate_count {
                 return None;
             }
             if !(0..rate_count).any(|i| read_rate(8 + i * 3) == rate) {
@@ -4856,6 +4863,92 @@ pub(super) mod tests {
         pool.first_valid_send = Some(at);
         assert!(!pool.accepts_capture_transfer(at, Some(at - Duration::from_millis(1))));
         assert!(pool.accepts_capture_transfer(at, Some(at)));
+    }
+
+    /// Insert `extra` padding bytes at the end of the first descriptor that
+    /// starts with `prefix`, growing its bLength.
+    fn pad_descriptor(raw: &mut Vec<u8>, prefix: &[u8], extra: usize) {
+        let at = raw.windows(prefix.len()).position(|w| w == prefix).unwrap();
+        let end = at + usize::from(raw[at]);
+        raw.splice(end..end, std::iter::repeat_n(0xee, extra));
+        raw[at] += extra as u8;
+        update_configuration_length(raw);
+    }
+
+    // DESC-9 / CAP-5: Linux checks only minimum lengths for the UAC1
+    // AS_GENERAL (`as->bLength < sizeof(*as)`, stream.c:743-748), the Format
+    // Type (`fmt->bLength < 8`, stream.c:823-829) and the rate table
+    // (`fmt[0] < offset + 1 + 3 * n`, format.c:211), so trailing bytes do not
+    // drop a capture alternate.
+    #[test]
+    fn padded_uac1_capture_descriptors_are_minimum_lengths() {
+        for (prefix, extra) in [(&[7u8, 0x24, 1, 3][..], 1), (&[11u8, 0x24, 2, 1][..], 2)] {
+            let mut raw = configuration(0);
+            pad_descriptor(&mut raw, prefix, extra);
+            let endpoints = capture_candidates(&raw, 1, Speed::Full, 48_000, None).unwrap();
+            assert_eq!(endpoints.len(), 1, "{prefix:?} + {extra}");
+            assert!(reprove_standard_capture(&raw, Speed::Full, &endpoints[0]).is_ok());
+        }
+        // A continuous table (bSamFreqType 0) needs 14 bytes; 15 is fine.
+        let mut raw = configuration(0);
+        let at = raw.windows(4).position(|w| w == [11, 0x24, 2, 1]).unwrap();
+        raw.splice(
+            at..at + 11,
+            [
+                15, 0x24, 2, 1, 2, 3, 24, 0, 0x44, 0xac, 0, 0x80, 0xbb, 0, 0xee,
+            ],
+        );
+        update_configuration_length(&mut raw);
+        let endpoints = capture_candidates(&raw, 1, Speed::Full, 48_000, None).unwrap();
+        assert_eq!(endpoints.len(), 1);
+    }
+
+    // DESC-9 / CAP-5: Linux's UAC1 terminal lookup is optional (stream.c:
+    // 753-759) and UAC2 takes any Input or Output Terminal with the linked ID
+    // (stream.c:789-805); neither checks wTerminalType.
+    #[test]
+    fn capture_terminal_type_is_not_required() {
+        // UAC1: an Output Terminal of another type, and no terminal at all.
+        let mut raw = configuration(0);
+        let at = raw
+            .windows(9)
+            .position(|w| w == [9, 0x24, 3, 3, 1, 1, 0, 2, 0])
+            .unwrap();
+        raw[at + 4] = 0x02;
+        raw[at + 5] = 0x06;
+        assert_eq!(
+            capture_candidates(&raw, 1, Speed::Full, 48_000, None)
+                .unwrap()
+                .len(),
+            1
+        );
+        raw[at + 3] = 9;
+        assert_eq!(
+            capture_candidates(&raw, 1, Speed::Full, 48_000, None)
+                .unwrap()
+                .len(),
+            1
+        );
+        // UAC2: an Output Terminal of another type.
+        let mut raw = configuration(0x20);
+        let at = raw
+            .windows(6)
+            .position(|w| w == [12, 0x24, 3, 3, 1, 1])
+            .unwrap();
+        raw[at + 4] = 0x02;
+        raw[at + 5] = 0x06;
+        assert_eq!(
+            capture_candidates(&raw, 1, Speed::Full, 48_000, None)
+                .unwrap()
+                .len(),
+            1
+        );
+        // UAC2 with no terminal of that ID at all is still refused (Linux:
+        // "bogus bTerminalLink", stream.c:803-806).
+        raw[at + 3] = 9;
+        assert!(capture_candidates(&raw, 1, Speed::Full, 48_000, None)
+            .unwrap()
+            .is_empty());
     }
 
     // FMT-5 / DESC-9: a UAC2 capture alternate whose bmChannelConfig has more
