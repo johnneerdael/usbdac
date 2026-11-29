@@ -1033,6 +1033,46 @@ fn start_stream_inner_with_capture(
         duplex::cleanup_claimed(claimed_handle, attachment.as_ref(), None, lock_requested);
         return Err(Error::Transfer(msg));
     }
+    // CLK-8: enable an advertised endpoint Pitch Control once the endpoint
+    // exists, before a UAC1 rate, as snd_usb_endpoint_prepare does
+    // (references/linux/sound/usb/endpoint.c:1521, pcm.c:237-262). Vendor PCM
+    // profiles keep their own activation sequence.
+    let pitch_replay = if vendor_profile.is_some() {
+        None
+    } else {
+        match endpoint_pitch::selected(
+            &claimed_handle,
+            candidate.interface_number,
+            candidate.alt_setting,
+            candidate.endpoint_address,
+        ) {
+            Ok(Some(request)) => match endpoint_pitch::enable(
+                &mut endpoint_pitch::HandlePitchIo(&claimed_handle.handle),
+                candidate.endpoint_address,
+                request,
+            ) {
+                Ok(enabled) => enabled.then_some(PitchReplay {
+                    endpoint: candidate.endpoint_address,
+                    request,
+                }),
+                Err(error) => {
+                    duplex::cleanup_claimed(
+                        claimed_handle,
+                        attachment.as_ref(),
+                        Some(candidate.interface_number),
+                        lock_requested,
+                    );
+                    return Err(error);
+                }
+            },
+            Ok(None) => None,
+            Err(error) => {
+                // The descriptor lookup is advisory: no request is sent.
+                dev_eprintln!("[USB] Pitch Control lookup failed: {}", error);
+                None
+            }
+        }
+    };
     if let Some(capture) = attachment.as_ref().filter(|capture| {
         capture.shared_implicit
             && !candidate.is_uac1
@@ -1984,6 +2024,7 @@ fn start_stream_inner_with_capture(
             interface: candidate.interface_number,
             alternate: candidate.alt_setting,
             uac1_rate: uac1_rate_replay,
+            pitch: pitch_replay,
         });
     let stream_usb_owner = StreamUsbOwner::new(claimed_handle, lock_requested, attachment.clone());
     let worker_context = context::current();

@@ -609,6 +609,12 @@ pub(super) fn restart_with_interface_reset(
 /// The interface reset's requests on the stream's claimed handle.
 struct ClaimedResetBus<'a>(&'a ClaimedHandle);
 
+impl PitchIo for ClaimedResetBus<'_> {
+    fn set_pitch(&mut self, endpoint: u8, request: PitchRequest) -> Result<(), String> {
+        set_endpoint_pitch(&self.0.handle, endpoint, request)
+    }
+}
+
 impl InterfaceResetBus for ClaimedResetBus<'_> {
     fn set_interface(&mut self, interface: u8, alternate: u8) -> Result<(), String> {
         self.0.set_alternate_setting(interface, alternate)

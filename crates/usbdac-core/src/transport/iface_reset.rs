@@ -31,7 +31,10 @@
 //! configuration (`endpoint.c:1487-1491`, after the alternate at
 //! `endpoint.c:1510-1517` for UAC1); the stream open here sets it after the
 //! alternate too, so the reset repeats that SET_CUR, and its read-back when the
-//! open proved the rate by one ([`Uac1RateReplay`]).
+//! open proved the rate by one ([`Uac1RateReplay`]). An endpoint Pitch
+//! Control the open enabled is enabled again first ([`PitchReplay`]), as
+//! `snd_usb_endpoint_prepare` calls `snd_usb_init_pitch` at every endpoint
+//! setup (`endpoint.c:1521`, CLK-8).
 //!
 //! The reset is applied only under `QuirkPolicy::SourceBacked`. Under the
 //! default policy a flagged row keeps the bus running at every flush instead
@@ -45,6 +48,7 @@
 //! activation sequences. Then nothing stops, so there is nothing to reset;
 //! the old position plays out, as with `cancel_in_flight_on_flush = false`.
 
+pub(super) use super::endpoint_pitch::{PitchIo, PitchRequest};
 use super::stream_open::{rate_gate, ClockEvidence, ClockGate};
 use super::RuntimeStats;
 pub(crate) use crate::settings::InterfaceResetTier;
@@ -136,17 +140,25 @@ pub(super) struct Uac1RateReplay {
     pub(super) read_back: bool,
 }
 
+/// An endpoint Pitch Control the stream open enabled (CLK-8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PitchReplay {
+    pub(super) endpoint: u8,
+    pub(super) request: PitchRequest,
+}
+
 /// What the reset sends, fixed when the stream opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct InterfaceResetPlan {
     pub(super) interface: u8,
     pub(super) alternate: u8,
     pub(super) uac1_rate: Option<Uac1RateReplay>,
+    pub(super) pitch: Option<PitchReplay>,
 }
 
 /// The requests of a reset, apart from libusb so the host tests can record
-/// them.
-pub(super) trait InterfaceResetBus {
+/// them. [`PitchIo`] sends the Pitch Control request.
+pub(super) trait InterfaceResetBus: PitchIo {
     /// SET_INTERFACE through the common helper (retry, interface delay).
     fn set_interface(&mut self, interface: u8, alternate: u8) -> Result<(), String>;
     /// UAC1 endpoint SAMPLING_FREQ_CONTROL SET_CUR.
@@ -196,6 +208,15 @@ pub(super) fn reset_interface(
                 plan.alternate, plan.interface
             )
         })?;
+    if let Some(pitch) = plan.pitch {
+        // As at open, a refusal is logged and the reset continues.
+        super::endpoint_pitch::enable(bus, pitch.endpoint, pitch.request).map_err(|_| {
+            format!(
+                "interface reset: Pitch Control on endpoint 0x{:02x}: no device",
+                pitch.endpoint
+            )
+        })?;
+    }
     let Some(replay) = plan.uac1_rate else {
         return Ok(ResetOutcome::Restored);
     };
@@ -284,6 +305,7 @@ mod tests {
         SetInterface(u8, u8),
         SetRate(u8, u32),
         GetRate(u8),
+        Pitch(u8, PitchRequest),
     }
 
     /// A fake device recording the reset's requests.
@@ -296,6 +318,14 @@ mod tests {
         /// The UAC1 GET_CUR reply; `None` answers the rate last set.
         reported_rate: Option<Result<u32, String>>,
         rate: u32,
+        pitch_error: Option<String>,
+    }
+
+    impl PitchIo for FakeDevice {
+        fn set_pitch(&mut self, endpoint: u8, request: PitchRequest) -> Result<(), String> {
+            self.requests.push(Request::Pitch(endpoint, request));
+            self.pitch_error.clone().map_or(Ok(()), Err)
+        }
     }
 
     impl InterfaceResetBus for FakeDevice {
@@ -328,6 +358,7 @@ mod tests {
             interface: 1,
             alternate: 2,
             uac1_rate: None,
+            pitch: None,
         }
     }
 
@@ -340,7 +371,64 @@ mod tests {
                 rate: 48_000,
                 read_back,
             }),
+            pitch: None,
         }
+    }
+
+    // CLK-8: snd_usb_endpoint_prepare enables pitch at every endpoint setup
+    // (endpoint.c:1521), after a UAC1 alternate and before its rate.
+    #[test]
+    fn an_enabled_pitch_control_is_enabled_again_after_the_alternate() {
+        let mut device = FakeDevice::default();
+        let plan = InterfaceResetPlan {
+            pitch: Some(PitchReplay {
+                endpoint: 0x01,
+                request: PitchRequest::Uac1,
+            }),
+            ..uac1_plan(true)
+        };
+        assert_eq!(
+            reset_interface(&plan, &mut device),
+            Ok(ResetOutcome::Restored)
+        );
+        assert_eq!(
+            device.requests,
+            [
+                Request::SetInterface(1, 0),
+                Request::SetInterface(1, 1),
+                Request::Pitch(0x01, PitchRequest::Uac1),
+                Request::SetRate(0x01, 48_000),
+                Request::GetRate(0x01),
+            ]
+        );
+        // A refusal is logged and the reset continues, as at open.
+        let mut stalled = FakeDevice {
+            pitch_error: Some("pitch SET_CUR: Pipe error".into()),
+            ..Default::default()
+        };
+        let uac2 = InterfaceResetPlan {
+            pitch: Some(PitchReplay {
+                endpoint: 0x02,
+                request: PitchRequest::Uac2,
+            }),
+            ..uac2_plan()
+        };
+        assert_eq!(
+            reset_interface(&uac2, &mut stalled),
+            Ok(ResetOutcome::Restored)
+        );
+        assert_eq!(
+            stalled.requests.last(),
+            Some(&Request::Pitch(0x02, PitchRequest::Uac2))
+        );
+        // A gone device ends the stream.
+        let mut gone = FakeDevice {
+            pitch_error: Some("pitch SET_CUR: no device".into()),
+            ..Default::default()
+        };
+        assert!(crate::error::is_device_gone(
+            &reset_interface(&uac2, &mut gone).unwrap_err()
+        ));
     }
 
     /// The requests one flush sends, as the output loop decides them.
@@ -623,6 +711,12 @@ mod tests {
                 "SET_INTERFACE 2"
             });
             Ok(())
+        }
+    }
+
+    impl PitchIo for AdvertisingDevice {
+        fn set_pitch(&mut self, _: u8, _: PitchRequest) -> Result<(), String> {
+            unreachable!("no pitch in this plan")
         }
     }
 

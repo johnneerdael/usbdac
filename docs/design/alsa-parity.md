@@ -715,6 +715,46 @@ tests, and the four-ABI AAR and sample builds passed. Both Android
 packages contain identical native libraries for each ABI. The AAR
 SHA-256 is `e3a11ce4b524cb82a9c3cc3d81b0cc86162665bbcf24d961621c7ca6fbc3bcf3`.
 
+### Endpoint attributes on playback: Pitch Control and MaxPacketsOnly
+
+When the playback data endpoint's EP_GENERAL descriptor advertises a
+Pitch Control the host may set (UAC1 bmAttributes D1; UAC2 bmControls
+D1..0 = `0b11`), the stream open sends one SET_CUR TRUE to the endpoint
+once its alternate is active and before a UAC1 rate, and a
+`FORCE_IFACE_RESET` reset sends it again after the alternate, as Linux's
+`snd_usb_endpoint_prepare` calls `snd_usb_init_pitch`
+(`references/linux/sound/usb/endpoint.c` 1521, `pcm.c` 206-262; UAC1
+§5.2.3.2.3.2, UAC2 §5.2.6.4.1). Linux's UAC2 request carries 0 in
+wIndex; this one carries the endpoint, as UAC2 §5.2.2 requires
+(`references/usb-if/text/uac2_audio20.txt` 4926-4927). Linux also
+sends it for a read-only UAC2 pair (`0b01`), which cannot be set, and
+reads EP_GENERAL from the second endpoint or the interface extra when
+the data endpoint has none (`stream.c` 595-608); here only the data
+endpoint's own descriptor counts. UAC3 sends nothing, as in Linux
+(`pcm.c` 251-253). A refused request is logged and the stream
+continues: Linux ignores the result at probe (`stream.c` 1264) but
+fails its prepare. Capture and duplex input do not enable pitch, so
+the Opencomm2 dongle (`3511:2b1e`), whose microphone works only with
+pitch off (`quirks.c` 2413-2416), needs no rule.
+
+MaxPacketsOnly (bmAttributes D7) is still not honoured on playback;
+packets keep their nominal or feedback-paced size. For UAC2 the bit
+"can only be used for Type II formatted data", whose header separates
+data from padding (`uac2_audio20.txt` 4655-4664), so on the Type I PCM
+and DoP alternates usbdac plays, ignoring it follows the specification.
+Linux itself clears the bit on two playback devices that set it
+wrongly and break when it is honoured, the MOTU MicroBook IIc
+(`07fd:0004`) and the Shanling UP4 (`0a12:1244`) (`quirks.c`
+2393-2407). For UAC1 the specification asks the host to pad
+short packets with zero bytes to wMaxPacketSize (`uac1_audio10.txt`
+3151-3157), while Linux's `fill_max` instead sends wMaxPacketSize worth
+of audio frames in every packet (`endpoint.c` 169-170, 191-192,
+1182-1187), which changes the rate the device is fed. The two disagree,
+no UAC1 playback device that needs either is known, and zero padding
+would need each OUT packet's audio length tracked apart from its wire
+length in completion validation and loss accounting. The decision
+waits for such a device.
+
 ## Channel layout and hardware routing
 
 Expose descriptor channel labels alongside count and preserve wire order in capture and playback. Distinguish spatial positions from unnamed channels. Treat unsupported conversion requests as typed failures. Model class selectors and mixer crosspoints as typed nodes and writable edges. Probe control readability and writability before exposing them, use protocol-specific CUR/RANGE encodings, verify writes and roll back partially applied route sets where supported. Device topology and vendor routing are distinct capabilities. Start vendor integration with known device/firmware identities and read-only route discovery, then implement verified changes for supported models. ALSA's Scarlett Gen 2–4 families encode generation/model differences, hardware ports, mixer/mux data and control transactions. Plan per-family implementations with exact evidence rather than forwarding arbitrary messages through the public API. [ALSA USB mixer](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/mixer.c), [ALSA Scarlett controls](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/mixer_scarlett2.c)

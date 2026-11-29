@@ -152,6 +152,7 @@ mod dop_phase;
 mod encode;
 mod endpoint_geometry;
 mod endpoint_lock;
+mod endpoint_pitch;
 mod iface_reset;
 mod iso;
 mod native_dsd;

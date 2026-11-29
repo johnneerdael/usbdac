@@ -1006,6 +1006,33 @@ pub(super) fn set_uac1_sampling_frequency(
     Err(last_error)
 }
 
+/// CLK-8: enable an advertised endpoint Pitch Control (one SET_CUR TRUE),
+/// with the request `endpoint_pitch::request_fields` defines.
+pub(super) fn set_endpoint_pitch(
+    handle: &DeviceHandle<Context>,
+    endpoint_address: u8,
+    request: super::endpoint_pitch::PitchRequest,
+) -> Result<(), String> {
+    let (request_type, b_request, value, index, data) =
+        super::endpoint_pitch::request_fields(endpoint_address, request);
+    match itf_timed_write_control(
+        handle,
+        request_type,
+        b_request,
+        value,
+        index,
+        &data,
+        Duration::from_secs(1),
+    ) {
+        Ok(1) => Ok(()),
+        Ok(transferred) => Err(format!(
+            "pitch SET_CUR transferred {transferred} bytes, expected 1"
+        )),
+        Err(rusb::Error::NoDevice) => Err("pitch SET_CUR: no device".into()),
+        Err(error) => Err(format!("pitch SET_CUR: {error}")),
+    }
+}
+
 pub(super) fn get_uac1_sampling_frequency(
     handle: &DeviceHandle<Context>,
     interface_number: u8,
