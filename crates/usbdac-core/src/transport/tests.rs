@@ -3757,17 +3757,19 @@ mod volume_topology_fixtures {
     }
 
     /// Discovery for `terminal` on `topology`, then what open does with it.
+    /// `_stream_channels` is the width of the stream that opens; it names the
+    /// case under test only, since a unit is driven on its own channels
+    /// (`AudioControlProtocol::volume_channels`), whatever the stream's width.
     pub(crate) fn discover_and_adopt(
         dac: &Registered,
         device: &UsbDevice,
         topology: &AudioControlTopology,
-        channels: u16,
+        _stream_channels: u16,
     ) {
         dac.configure(crate::config::DacConfig::default());
         let _hold = HARDWARE_VOLUME_MUTEX.lock();
-        let discovered =
-            discover_hardware_volume_control_for_terminal(device, topology, USB_IT, channels)
-                .expect("discovery");
+        let discovered = discover_hardware_volume_control_for_terminal(device, topology, USB_IT)
+            .expect("discovery");
         adopt_volume_control(device, discovered);
     }
 }
@@ -4026,7 +4028,6 @@ mod volume_unit_rule_tests {
                 &device,
                 &gamecom780_topology(0x0301),
                 USB_IT,
-                2,
             )
             .expect("discovery");
             adopt_volume_control(&device, discovered);
@@ -4206,13 +4207,9 @@ mod volume_unit_set_tests {
             ..crate::config::DacConfig::default()
         });
         let _hold = HARDWARE_VOLUME_MUTEX.lock();
-        let discovered = discover_hardware_volume_control_for_terminal(
-            &fake_dac::device(),
-            &fan_out(),
-            USB_IT,
-            2,
-        )
-        .unwrap();
+        let discovered =
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), &fan_out(), USB_IT)
+                .unwrap();
         adopt_volume_control(&fake_dac::device(), discovered);
     }
 
@@ -5185,7 +5182,7 @@ mod volume_rediscovery_tests {
     fn rediscover(topology: &AudioControlTopology) {
         let _hold = HARDWARE_VOLUME_MUTEX.lock();
         let discovered =
-            discover_hardware_volume_control_for_terminal(&fake_dac::device(), topology, USB_IT, 2);
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), topology, USB_IT);
         assert!(discovered.is_err(), "{discovered:?}");
         settle_discovered_volume_route(&fake_dac::device(), discovered);
     }
@@ -5230,9 +5227,11 @@ mod volume_rediscovery_tests {
     }
 
     #[test]
-    fn a_wider_stream_on_the_same_per_channel_unit_is_not_the_same_route() {
-        // FU 5 has no master volume: the stereo route at open drives channels 1
-        // and 2 only, so a six-channel stream whose discovery fails cannot keep it.
+    fn a_wider_stream_on_the_same_per_channel_unit_is_the_same_route() {
+        // FU 5 has no master volume: it is driven on both of its own channels
+        // whatever the stream's width (mixer.c:2228-2245), so a six-channel
+        // stream whose discovery fails on the same unit keeps the route the
+        // stereo stream installed: it drives the same channels.
         let per_channel = topology(
             AudioControlProtocol::Uac2,
             &[(UNIT, USB_IT, &[0, 0b1100, 0b1100])],
@@ -5246,7 +5245,6 @@ mod volume_rediscovery_tests {
             let resolved = VolumeUnitSet {
                 interface_number: fake_dac::INTERFACE,
                 unit_ids: vec![UNIT],
-                channels: 6,
             };
             settle_discovered_volume_route(
                 &fake_dac::device(),
@@ -5256,15 +5254,16 @@ mod volume_rediscovery_tests {
                 }),
             );
         }
-        assert!(!has_hardware_volume());
+        assert!(has_hardware_volume());
+        assert_eq!(dac.raw(), vec![-40 * 256; 2]);
     }
 
     // VOL-2 hand-back: an original is the level a channel had before this
     // library first wrote to it, kept per (interface, unit, channel). A
-    // per-channel unit adopted for a stereo stream, lowered, and adopted
-    // again for a six-channel stream must not record channels 1-2 at the
-    // library's own -40 dB as originals: hand-back restores channels 1-2 to
-    // their true originals and channels 3-6 to theirs.
+    // six-channel per-channel unit is lowered on all six channels by a stereo
+    // stream (the unit's own cluster, mixer.c:2228-2245), and adopted again
+    // by a six-channel stream it records nothing at the library's own -40 dB:
+    // hand-back restores every channel to its true original.
     #[test]
     fn a_wider_stream_on_the_same_unit_hands_back_every_channel_to_its_true_original() {
         let mut per_channel = topology(
@@ -5292,13 +5291,12 @@ mod volume_rediscovery_tests {
         };
         discover_and_adopt(&dac, &fake_dac::device(), &per_channel, 2);
         assert_eq!(
-            levels()[..2],
-            [-40 * 256; 2],
-            "the stereo stream lowered 1-2"
+            levels(),
+            vec![-40 * 256; 6],
+            "the stereo stream lowered every channel of the unit"
         );
-        assert_eq!(levels()[2..], originals[2..]);
         discover_and_adopt(&dac, &fake_dac::device(), &per_channel, 6);
-        assert_eq!(levels(), vec![-40 * 256; 6], "the wider stream lowered 3-6");
+        assert_eq!(levels(), vec![-40 * 256; 6]);
 
         assert_eq!(hand_back_original_volume(), Ok(true));
         assert_eq!(levels(), originals.to_vec());
@@ -5492,7 +5490,6 @@ mod volume_pass_through_tests {
                 &fake_dac::device(),
                 &topology,
                 USB_IT,
-                2,
             );
             assert_eq!(discovered.expect_err("refused").unit_set, None);
         }
@@ -5562,12 +5559,8 @@ mod volume_pass_through_tests {
         let dac = registered(&[6], 0);
         dac.configure(crate::config::DacConfig::default());
         let _hold = HARDWARE_VOLUME_MUTEX.lock();
-        let discovered = discover_hardware_volume_control_for_terminal(
-            &fake_dac::device(),
-            &topology,
-            USB_IT,
-            2,
-        );
+        let discovered =
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), &topology, USB_IT);
         let error = discovered.expect_err("refused");
         assert!(error.message.contains("exactly one"), "{}", error.message);
         settle_discovered_volume_route(&fake_dac::device(), Err(error));
@@ -5591,7 +5584,7 @@ mod volume_pass_through_tests {
             ],
             &[(OT, 6, 0x0301)],
         );
-        let units = volume_unit_candidates(&fake_dac::device(), &series, USB_IT, 2);
+        let units = volume_unit_candidates(&fake_dac::device(), &series, USB_IT);
         assert_eq!(
             units.iter().map(|u| u.b_unit_id).collect::<Vec<_>>(),
             vec![UNIT]
@@ -5605,7 +5598,7 @@ mod volume_pass_through_tests {
             ],
             &[(10, UNIT, 0x0302), (11, 6, 0x0301)],
         );
-        let units = volume_unit_candidates(&fake_dac::device(), &fan_out, USB_IT, 2);
+        let units = volume_unit_candidates(&fake_dac::device(), &fan_out, USB_IT);
         assert_eq!(
             units.iter().map(|u| u.b_unit_id).collect::<Vec<_>>(),
             vec![6, UNIT]
@@ -5634,7 +5627,7 @@ mod volume_degraded_discovery_tests {
         dac.configure(config);
         let _hold = HARDWARE_VOLUME_MUTEX.lock();
         let discovered =
-            discover_hardware_volume_control_for_terminal(&fake_dac::device(), topology, USB_IT, 2);
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), topology, USB_IT);
         settle_discovered_volume_route(&fake_dac::device(), discovered.clone());
         discovered
     }
@@ -5894,13 +5887,9 @@ mod volume_readback_tolerance_tests {
             ..Default::default()
         });
         let _hold = HARDWARE_VOLUME_MUTEX.lock();
-        let route = discover_hardware_volume_control_for_terminal(
-            &fake_dac::device(),
-            &one_unit(),
-            USB_IT,
-            2,
-        )
-        .unwrap();
+        let route =
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), &one_unit(), USB_IT)
+                .unwrap();
         adopt_volume_control(&fake_dac::device(), route);
     }
 
@@ -6021,7 +6010,7 @@ mod volume_correction_tests {
         );
         let device = device_with_id(vid, pid);
         let _hold = HARDWARE_VOLUME_MUTEX.lock();
-        let route = discover_hardware_volume_control_for_terminal(&device, &topology, USB_IT, 2)
+        let route = discover_hardware_volume_control_for_terminal(&device, &topology, USB_IT)
             .expect("discovery");
         adopt_volume_control(&device, route);
         dac
@@ -6410,12 +6399,8 @@ mod volume_bypass_tests {
         let dac = registered(&[FU], 0);
         dac.configure(crate::config::DacConfig::default());
         let _hold = HARDWARE_VOLUME_MUTEX.lock();
-        let discovered = discover_hardware_volume_control_for_terminal(
-            &fake_dac::device(),
-            &topology,
-            USB_IT,
-            2,
-        );
+        let discovered =
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), &topology, USB_IT);
         let error = discovered.clone().expect_err(what);
         assert!(
             error.message.contains("no volume unit"),
@@ -6453,7 +6438,7 @@ mod volume_bypass_tests {
         dac.configure(crate::config::DacConfig::default());
         let _hold = HARDWARE_VOLUME_MUTEX.lock();
         let discovered =
-            discover_hardware_volume_control_for_terminal(&fake_dac::device(), &probe, USB_IT, 2);
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), &probe, USB_IT);
         settle_discovered_volume_route(&fake_dac::device(), discovered);
         drop(_hold);
         assert!(!has_hardware_volume());
@@ -6594,7 +6579,6 @@ mod volume_bypass_tests {
                 &fake_dac::device(),
                 &separate,
                 USB_IT,
-                2,
             );
             let error = discovered.clone().expect_err("a bare listener output");
             assert!(
@@ -6633,12 +6617,8 @@ mod volume_structural_refusal_tests {
 
     fn discover(topology: &AudioControlTopology, terminal: u8) {
         let _hold = HARDWARE_VOLUME_MUTEX.lock();
-        let discovered = discover_hardware_volume_control_for_terminal(
-            &fake_dac::device(),
-            topology,
-            terminal,
-            2,
-        );
+        let discovered =
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), topology, terminal);
         settle_discovered_volume_route(&fake_dac::device(), discovered);
     }
 
@@ -6706,7 +6686,6 @@ mod volume_structural_refusal_tests {
                 &fake_dac::device(),
                 &conflict,
                 USB_IT,
-                2,
             )
             .expect_err("no one-unit-per-path set");
             assert!(error.message.contains("exactly one"), "{}", error.message);
@@ -6730,7 +6709,7 @@ mod volume_structural_refusal_tests {
         dac.dac.lock().unwrap().unreachable = true;
         let discovered = {
             let _hold = HARDWARE_VOLUME_MUTEX.lock();
-            discover_hardware_volume_control_for_terminal(&fake_dac::device(), &only, USB_IT, 2)
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), &only, USB_IT)
         };
         assert!(discovered.is_err(), "{discovered:?}");
         discover(&only, USB_IT);
@@ -6767,13 +6746,9 @@ mod volume_structural_refusal_tests {
         dac.dac.lock().unwrap().units.remove(&9);
         {
             let _hold = HARDWARE_VOLUME_MUTEX.lock();
-            let error = discover_hardware_volume_control_for_terminal(
-                &fake_dac::device(),
-                &topology,
-                IT_B,
-                2,
-            )
-            .expect_err("refused");
+            let error =
+                discover_hardware_volume_control_for_terminal(&fake_dac::device(), &topology, IT_B)
+                    .expect_err("refused");
             assert_eq!(error.unit_set, None, "{}", error.message);
         }
         discover(&topology, IT_B);
@@ -6812,7 +6787,6 @@ mod volume_structural_refusal_tests {
                 &fake_dac::device(),
                 &conflict,
                 USB_IT,
-                2,
             )
             .expect_err("refused");
             assert_eq!(error.unit_set, None, "{}", error.message);
@@ -7661,13 +7635,9 @@ mod badd_volume_cluster_tests {
         dac.configure(crate::config::DacConfig::default());
         {
             let _hold = HARDWARE_VOLUME_MUTEX.lock();
-            let discovered = discover_hardware_volume_control_for_terminal(
-                &fake_dac::device(),
-                &topology,
-                1,
-                topology.input_terminals[0].b_nr_channels,
-            )
-            .unwrap();
+            let discovered =
+                discover_hardware_volume_control_for_terminal(&fake_dac::device(), &topology, 1)
+                    .unwrap();
             adopt_volume_control(&fake_dac::device(), discovered);
         }
         assert!(has_hardware_volume());
@@ -7831,12 +7801,8 @@ mod volume_descriptor_tolerance_tests {
         let dac = registered(&[FU], 0);
         dac.configure(crate::config::DacConfig::default());
         let _hold = HARDWARE_VOLUME_MUTEX.lock();
-        let discovered = discover_hardware_volume_control_for_terminal(
-            &fake_dac::device(),
-            &topology,
-            USB_IT,
-            2,
-        );
+        let discovered =
+            discover_hardware_volume_control_for_terminal(&fake_dac::device(), &topology, USB_IT);
         let error = discovered.expect_err("the speaker branch is not known to be lowered");
         assert_eq!(error.unit_set, None, "a refusal the descriptors cause");
         assert!(dac.dac.lock().unwrap().requests_to(FU).is_empty());
@@ -7967,5 +7933,126 @@ mod volume_notification_tests {
             other => panic!("expected a volume change, got {other:?}"),
         }
         hub.shutdown();
+    }
+}
+
+/// A UAC1 or UAC2 Feature Unit without a master volume is driven on every
+/// channel of its own cluster, whatever the width of the stream that plays.
+/// ALSA counts a unit's channels from its bmaControls (mixer.c:2228-2245,
+/// parse_audio_feature_unit: "channels = (hdr->bLength - 7) / csize - 1" and
+/// "(hdr->bLength - 6) / 4 - 1") and builds one control over every channel
+/// whose bit is set (mixer.c:2282-2350); the bmaControls follow the unit's
+/// input cluster, one per logical channel (UAC1 §4.3.2.5, UAC2 §4.7.2.8). A
+/// mono stream on a stereo per-channel unit must lower, control and hand back
+/// both channels, as CAP-U2 does for BADD FU 2.
+#[cfg(test)]
+mod volume_unit_cluster_tests {
+    use super::fake_dac::{self, UNIT};
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    const DB: i16 = 256;
+    const UAC2_MUTE: u32 = 0b11;
+    const UAC2_VOLUME: u32 = 0b1100;
+
+    fn stereo_per_channel(protocol: AudioControlProtocol, unit: u8) -> AudioControlTopology {
+        let (mute, volume) = if protocol == AudioControlProtocol::Uac1 {
+            (0b01, UAC1_VOLUME)
+        } else {
+            (UAC2_MUTE, UAC2_VOLUME)
+        };
+        let mut topology = topology(
+            protocol,
+            &[(unit, USB_IT, &[mute, volume, volume])],
+            &[(10, unit, 0x0302)],
+        );
+        topology.input_terminals[0].b_nr_channels = 1;
+        topology
+    }
+
+    #[test]
+    fn a_mono_stream_on_a_stereo_uac2_per_channel_unit_drives_both_channels() {
+        let dac = registered(&[], 0);
+        dac.set_levels(-5 * DB, -6 * DB);
+        discover_and_adopt(
+            &dac,
+            &fake_dac::device(),
+            &stereo_per_channel(AudioControlProtocol::Uac2, UNIT),
+            1,
+        );
+        assert!(has_hardware_volume());
+        assert_eq!(
+            dac.raw(),
+            vec![-40 * DB, -40 * DB],
+            "start-up lowers both sides"
+        );
+        let report = startup_report().unwrap();
+        assert!(report.attenuated);
+        assert_eq!(report.original_db, vec![-5.0, -6.0]);
+        assert_eq!(report.applied_db, vec![-40.0, -40.0]);
+
+        assert_eq!(write_volume_db(-30.0).unwrap().db, -30.0);
+        assert_eq!(
+            dac.raw(),
+            vec![-30 * DB, -30 * DB],
+            "the slider drives both"
+        );
+        // A louder right channel is what the state reports.
+        dac.dac.lock().unwrap().volume[2] = -20 * DB;
+        assert_eq!(read_volume_state().unwrap().db, -20.0);
+
+        assert_eq!(hand_back_original_volume(), Ok(true));
+        assert_eq!(dac.raw(), vec![-5 * DB, -6 * DB], "both handed back");
+    }
+
+    #[test]
+    fn a_mono_stream_on_a_stereo_uac1_per_channel_unit_drives_both_channels() {
+        let dac = registered(&[3], 0);
+        discover_and_adopt(
+            &dac,
+            &fake_dac::device(),
+            &stereo_per_channel(AudioControlProtocol::Uac1, 3),
+            1,
+        );
+        assert!(has_hardware_volume());
+        assert_eq!(
+            dac.dac.lock().unwrap().units[&3].volume_writes,
+            vec![(1, -40 * DB), (2, -40 * DB)],
+            "left and right are lowered"
+        );
+        assert!(startup_report().unwrap().attenuated);
+    }
+
+    #[test]
+    fn a_unit_channel_without_a_volume_is_not_controlled_whatever_the_stream() {
+        // Channel 2 has no volume: a mono stream would leave it unlowered.
+        let mut topology = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE, UAC2_VOLUME, 0])],
+            &[(10, UNIT, 0x0302)],
+        );
+        topology.input_terminals[0].b_nr_channels = 1;
+        let dac = registered(&[], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &topology, 1);
+        assert!(!has_hardware_volume());
+        assert!(dac.dac.lock().unwrap().volume_writes.is_empty());
+        assert_eq!(
+            ensure_volume_if_required(true),
+            Err(crate::Error::VolumeUnavailable)
+        );
+    }
+
+    #[test]
+    fn a_stream_wider_than_the_unit_drives_the_unit_s_own_channels() {
+        // A downmix ahead of the unit: the unit carries two channels.
+        let dac = registered(&[], 0);
+        let topology = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE, UAC2_VOLUME, UAC2_VOLUME])],
+            &[(10, UNIT, 0x0302)],
+        );
+        discover_and_adopt(&dac, &fake_dac::device(), &topology, 6);
+        assert!(has_hardware_volume());
+        assert_eq!(dac.raw(), vec![-40 * DB, -40 * DB]);
     }
 }

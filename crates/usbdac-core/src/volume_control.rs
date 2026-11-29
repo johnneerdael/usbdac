@@ -25,11 +25,28 @@ impl AudioControlProtocol {
         }
     }
 
-    pub(crate) fn volume_channels(self, controls: &[u32], channels: u16) -> Option<Vec<u16>> {
+    /// The channels one volume level is written to on a unit with these
+    /// bmaControls: the master channel, or else every logical channel of the
+    /// unit, each of which must have a writable volume.
+    ///
+    /// The channel count is the unit's own, as many as it has per-channel
+    /// bmaControls, never the width of the stream that plays. ALSA counts
+    /// them from the descriptor (references/linux/sound/usb/mixer.c:2228-2245,
+    /// parse_audio_feature_unit: "channels = (hdr->bLength - 7) / csize - 1"
+    /// for UAC1, "(hdr->bLength - 6) / 4 - 1" for UAC2), and the spec gives
+    /// one bmaControls per logical channel of the unit's input cluster (UAC1
+    /// §4.3.2.5, UAC2 §4.7.2.8). A mono stream on a stereo unit thus lowers
+    /// and controls both channels (hearing safety: sizing from the stream
+    /// left channel 2 at the device's own level while the report said it was
+    /// lowered). ALSA builds the control over every channel whose bit is set
+    /// (mixer.c:2282-2350); here a unit with a channel that has no writable
+    /// volume is not used, since that channel could not be lowered.
+    pub(crate) fn volume_channels(self, controls: &[u32]) -> Option<Vec<u16>> {
         if self.writable(*controls.first()?, 2) {
             return Some(vec![0]);
         }
-        if channels == 0 || controls.len() <= channels as usize {
+        let channels = u16::try_from(controls.len() - 1).ok()?;
+        if channels == 0 {
             return None;
         }
         (1..=channels)
@@ -611,16 +628,25 @@ mod tests {
     #[test]
     fn uac2_volume_requires_read_write_and_all_channels() {
         let protocol = AudioControlProtocol::Uac2;
-        assert_eq!(protocol.volume_channels(&[0x0c, 0, 0], 2), Some(vec![0]));
+        assert_eq!(protocol.volume_channels(&[0x0c, 0, 0]), Some(vec![0]));
         assert_eq!(
-            protocol.volume_channels(&[0x04, 0x0c, 0x0c], 2),
+            protocol.volume_channels(&[0x04, 0x0c, 0x0c]),
             Some(vec![1, 2])
         );
-        assert_eq!(protocol.volume_channels(&[0x08, 0x0c, 0], 2), None);
+        assert_eq!(protocol.volume_channels(&[0x08, 0x0c, 0]), None);
         assert_eq!(
-            AudioControlProtocol::Uac1.volume_channels(&[2], 2),
+            AudioControlProtocol::Uac1.volume_channels(&[2]),
             Some(vec![0])
         );
+        // The unit's own channels, all of them: six bmaControls after the
+        // master are six channels (mixer.c:2228-2245).
+        assert_eq!(
+            protocol.volume_channels(&[0, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c]),
+            Some(vec![1, 2, 3, 4, 5, 6])
+        );
+        // A master word alone, no volume: nothing (the TP6911 rule's shape).
+        assert_eq!(protocol.volume_channels(&[0x03]), None);
+        assert_eq!(protocol.volume_channels(&[]), None);
     }
 
     #[test]

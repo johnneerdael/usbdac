@@ -25,15 +25,15 @@ pub(crate) struct HardwareVolumeRoute {
 }
 
 /// The Feature Units a stream's terminal resolves to from the descriptors
-/// alone, before any control transfer: the AudioControl interface, the unit
-/// IDs, sorted, and the stream's channel count (a unit without a master volume
-/// is driven per channel, so a wider stream needs more of its channels). Two
-/// streams with the same set play through the same units and channels.
+/// alone, before any control transfer: the AudioControl interface and the unit
+/// IDs, sorted. Two streams with the same set play through the same units and
+/// channels: a unit without a master volume is driven on every channel of its
+/// own cluster, whatever the stream's width
+/// (`AudioControlProtocol::volume_channels`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VolumeUnitSet {
     pub(super) interface_number: u8,
     pub(super) unit_ids: Vec<u8>,
-    pub(super) channels: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -738,19 +738,18 @@ pub(super) fn walk_volume_paths<'a, E>(
 
 /// The units [`walk_volume_paths`] would make the route of `terminal_link`,
 /// judged from the descriptors alone: a unit counts as usable when its
-/// bmaControls (after the exact-ID channel rule) give a writable volume for
-/// `channels`. No control transfer is sent. The RANGE read can still find such
-/// a unit unusable (MIN == MAX), and discovery then goes on past it; the list
-/// is a deterministic function of the descriptors and `channels`, which is what
-/// [`VolumeUnitSet`] needs.
+/// bmaControls (after the exact-ID channel rule) give a writable volume on its
+/// master or on every one of its channels. No control transfer is sent. The
+/// RANGE read can still find such a unit unusable (MIN == MAX), and discovery
+/// then goes on past it; the list is a deterministic function of the
+/// descriptors, which is what [`VolumeUnitSet`] needs.
 #[cfg(test)]
 pub(super) fn volume_unit_candidates<'a>(
     device: &UsbDevice,
     topology: &'a AudioControlTopology,
     terminal_link: u8,
-    channels: u16,
 ) -> Vec<&'a FeatureUnit> {
-    volume_unit_walk(device, topology, terminal_link, channels).units
+    volume_unit_walk(device, topology, terminal_link).units
 }
 
 /// [`volume_unit_candidates`] with the walk's `conflict`: whether the
@@ -762,12 +761,11 @@ pub(super) fn volume_unit_walk<'a>(
     device: &UsbDevice,
     topology: &'a AudioControlTopology,
     terminal_link: u8,
-    channels: u16,
 ) -> VolumePathWalk<'a> {
     let walk = walk_volume_paths(device, topology, terminal_link, |unit| {
         let usable = topology
             .protocol
-            .volume_channels(&unit_controls(device, unit), channels)
+            .volume_channels(&unit_controls(device, unit))
             .is_some();
         Ok::<_, std::convert::Infallible>(if usable {
             UnitTake::Take
@@ -819,8 +817,6 @@ impl From<HardwareVolumeControl> for HardwareVolumeRoute {
             unit_set: VolumeUnitSet {
                 interface_number: unit.interface_number,
                 unit_ids: vec![unit.feature_unit_id],
-                // A unit built outside the walk (tests) names no channel count.
-                channels: 0,
             },
             units: vec![unit],
         }
