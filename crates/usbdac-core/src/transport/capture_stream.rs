@@ -867,7 +867,9 @@ pub(super) fn uac1_capture_sampling_control(capture: &CaptureEndpoint) -> Result
             break;
         }
         if d[1] == 0x25 {
-            if d.len() != 7 || d[2] != 1 || d[3] & !0x83 != 0 || d[4] > 2 || control.is_some() {
+            // At least 7 bytes, as Linux reads it (stream.c:609) and as
+            // capture discovery found it (CAP-6, DESC-9).
+            if d.len() < 7 || d[2] != 1 || d[3] & !0x83 != 0 || d[4] > 2 || control.is_some() {
                 return Err(invalid());
             }
             control = Some(d[3] & 1 != 0);
@@ -5874,6 +5876,30 @@ pub(super) mod tests {
         assert_eq!(candidates.len(), 1);
         assert!(candidates[0].sampling_control);
         assert!(uac1_capture_sampling_control(&candidates[0]).unwrap());
+    }
+
+    // CAP-6 takes the EP_GENERAL Linux finds at bLength >= 7 (stream.c:609),
+    // and DESC-9 reads the other capture descriptors at their minimum
+    // lengths. The activation proof reads the same record, so a padded one
+    // proves the rate control there too instead of refusing the capture.
+    #[test]
+    fn a_padded_uac1_capture_ep_general_proves_its_rate_control() {
+        let mut raw = configuration(0);
+        let format = raw
+            .windows(5)
+            .position(|w| w == [11, 0x24, 2, 1, 2])
+            .unwrap();
+        raw.splice(
+            format..format + 11,
+            [14, 0x24, 2, 1, 2, 3, 24, 2, 0x44, 0xac, 0, 0x80, 0xbb, 0],
+        );
+        update_configuration_length(&mut raw);
+        pad_descriptor(&mut raw, &[7, 0x25, 1], 1);
+        let candidates = capture_candidates(&raw, 1, Speed::Full, 48_000, None).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].sampling_control);
+        assert!(uac1_capture_sampling_control(&candidates[0]).unwrap());
+        assert!(reprove_standard_capture(&raw, Speed::Full, &candidates[0]).is_ok());
     }
 
     #[test]
