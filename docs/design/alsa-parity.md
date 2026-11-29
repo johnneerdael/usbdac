@@ -843,8 +843,14 @@ packet's audio length is its wire length less any TX length prefix, and
 completion validation, loss accounting and the macOS submit retry count it
 as such (`PacketAcceptance::with_fill_max`). The device is fed faster than
 its nominal rate and the ring and the reported position follow the frames
-sent, which is what Linux accepts. An implicit-feedback sink keeps the IN
-packet sizes (`endpoint.c` 216-228). The specification asks instead for
+sent, which is what Linux accepts. Since the feedback no longer sizes the
+packets, its 1 s deadline does not end such a stream: Linux has no feedback
+deadline at all (`snd_usb_handle_sync_urb`, `endpoint.c` 1768-1944, keeps
+the last rate when a report is missing or out of range), so on a filled
+endpoint the deadline stays a diagnostic (feedback stale and unlocked, a
+`FeedbackStale` event and a log line) and a later report is adopted again
+(`ExplicitFeedbackHealth::diagnostic_only`). An implicit-feedback sink
+keeps the IN packet sizes (`endpoint.c` 216-228). The specification asks instead for
 short packets padded with zero bytes (`uac1_audio10.txt` 3151-3157); this
 follows Linux. Linux clears the bit on two playback devices that set it
 wrongly and break when it is honoured, the MOTU MicroBook IIc (`07fd:0004`)

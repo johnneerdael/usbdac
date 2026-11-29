@@ -1330,13 +1330,21 @@ pub(super) fn run_usb_output_loop(
     feedback_counters.infer_service_interval =
         post_alt_readback_hz == Some(playback_format.sample_rate);
     let mut feedback_stale_warned = false;
+    let mut feedback_deadline_noted = false;
     let feedback_health = feedback_endpoint
         .filter(|_| candidate.sync_type == SyncType::Asynchronous)
         .map(|endpoint| {
-            ExplicitFeedbackHealth::new(
+            let health = ExplicitFeedbackHealth::new(
                 endpoint.service_interval_us,
                 candidate.is_uac1.then_some(endpoint.refresh),
-            )
+            );
+            // ISO-6: filled packets do not follow feedback, so a stopped
+            // feedback pipe is a diagnostic, not a stream end, as on Linux.
+            if fill_max_frames.is_some() {
+                health.diagnostic_only()
+            } else {
+                health
+            }
         });
     let mut feedback_route = feedback_endpoint
         .filter(|_| {
@@ -2281,13 +2289,19 @@ pub(super) fn run_usb_output_loop(
                 }
                 feedback_stale_warned = stale;
                 shared.note_bit_perfect();
-                if terminal {
+                if health.ends_stream(terminal) {
                     explicit_feedback_fault = true;
                     fatal_error = Some(
                         "explicit feedback deadline expired without a valid rate report".into(),
                     );
                     break;
                 }
+                if terminal && !feedback_deadline_noted {
+                    log_warn!(
+                        "[USB] Explicit feedback deadline expired without a valid rate report; MaxPacketsOnly sizes every packet, so the stream continues (diagnostic only)"
+                    );
+                }
+                feedback_deadline_noted = terminal;
             }
         }
 

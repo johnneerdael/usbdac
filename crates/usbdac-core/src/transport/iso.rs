@@ -2265,6 +2265,10 @@ fn record_completed_feedback(
 pub(super) struct ExplicitFeedbackHealth {
     pub(super) warning: Duration,
     pub(super) terminal: Duration,
+    /// Whether the terminal deadline ends the stream. It does not on a
+    /// MaxPacketsOnly endpoint, where feedback no longer sizes packets
+    /// ([`Self::diagnostic_only`]).
+    fatal: bool,
 }
 impl ExplicitFeedbackHealth {
     pub(super) fn new(poll_us: u32, refresh: Option<u8>) -> Self {
@@ -2277,7 +2281,24 @@ impl ExplicitFeedbackHealth {
         Self {
             warning: Duration::from_millis(USB_FEEDBACK_STALE_WARN_MS).max(cadence * 3),
             terminal: Duration::from_secs(1).max(cadence * 6),
+            fatal: true,
         }
+    }
+    /// ISO-6: on a MaxPacketsOnly endpoint every packet carries
+    /// wMaxPacketSize worth of frames (Linux `fill_max`, `endpoint.c`
+    /// 163-200), so explicit feedback no longer sizes the packets, and Linux
+    /// never ends a stream because its feedback stopped. The deadlines then
+    /// stay diagnostics (stale, unlocked, `FeedbackStale`): the terminal one
+    /// never ends the stream, and a report after it is adopted again.
+    pub(super) fn diagnostic_only(self) -> Self {
+        Self {
+            fatal: false,
+            ..self
+        }
+    }
+    /// Whether an expired terminal deadline ends the stream.
+    pub(super) fn ends_stream(&self, terminal_expired: bool) -> bool {
+        terminal_expired && self.fatal
     }
     fn report_is_timely(
         &self,
@@ -2285,7 +2306,8 @@ impl ExplicitFeedbackHealth {
         started: Instant,
         previous: Option<Instant>,
     ) -> bool {
-        completed.saturating_duration_since(previous.unwrap_or(started)) < self.terminal
+        !self.fatal
+            || completed.saturating_duration_since(previous.unwrap_or(started)) < self.terminal
     }
     /// (locked, stale, terminal) for the output loop. Lock and stale follow
     /// the last adopted report; the terminal deadline follows the last report
@@ -4815,6 +4837,61 @@ mod explicit_feedback_tests {
             Some(prior_good)
         ));
         assert!(!health.report_is_timely(prior_good + health.terminal, start, Some(prior_good)));
+    }
+
+    /// ISO-6 follow-up: on a MaxPacketsOnly endpoint the filled packets, not
+    /// the feedback, size every packet (`endpoint.c` 163-200), and Linux
+    /// never ends a stream because feedback stopped. The deadline is then a
+    /// diagnostic: it still reads as expired (stale, unlocked), it never ends
+    /// the stream, and a report after it is adopted.
+    #[test]
+    fn a_fill_max_feedback_deadline_is_a_diagnostic_not_a_stream_end() {
+        let fatal = ExplicitFeedbackHealth::new(1000, None);
+        let diagnostic = fatal.diagnostic_only();
+        let start = Instant::now();
+        let after = start + fatal.terminal + Duration::from_millis(5);
+        assert!(fatal.ends_stream(true));
+        assert!(!fatal.ends_stream(false));
+        assert!(!diagnostic.ends_stream(true));
+        assert!(!diagnostic.ends_stream(false));
+        // The expiry itself is still reported for diagnostics.
+        assert_eq!(diagnostic.state(after, start, None), (false, true, true));
+        // A late report is refused on a fatal pipe, adopted on a diagnostic one.
+        assert!(!fatal.report_is_timely(after, start, None));
+        assert!(diagnostic.report_is_timely(after, start, None));
+        let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000).with_fill_max_frames(49);
+        let mut counters = FeedbackCounters::default();
+        assert!(matches!(
+            record_completed_feedback(
+                Some((48.0, 48_000.0)),
+                after,
+                &mut scheduler,
+                1_000,
+                false,
+                &mut counters,
+                fatal,
+                start,
+                0x81,
+            ),
+            Err(FeedbackFault::Transfer(_))
+        ));
+        record_completed_feedback(
+            Some((48.0, 48_000.0)),
+            after,
+            &mut scheduler,
+            1_000,
+            false,
+            &mut counters,
+            diagnostic,
+            start,
+            0x81,
+        )
+        .unwrap();
+        assert_eq!(counters.reports, 1);
+        assert_eq!(
+            diagnostic.counters_state(after, start, &counters),
+            (true, false, false)
+        );
     }
 
     #[test]
