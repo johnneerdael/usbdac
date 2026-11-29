@@ -64,11 +64,12 @@ A failed fallback open can throw `DacPlaybackOpenException`: inspect `failure` f
 
 ## Settings the listener must own {#settings}
 
-Three choices belong in the app's settings screen, in the listener's words:
+These choices belong in the app's settings screen, in the listener's words:
 
 | Setting | In the library | Worded as | Default to |
 |---|---|---|---|
 | Let this app take over the DAC | `OutputPolicy.allowDirectUsb` | "Use the DAC directly. While music plays, other apps and system sounds cannot use it." | On, once the listener has understood the cost. The library cannot decide this for them: a navigation prompt that has to come through the same DAC is lost when direct USB is on |
+| Personalize the sound | `dev.passage.profiles.PassageProfile` | "Sound profile: Off, or the headphones you use." | Off. The listener chooses a model; the app stores the profile JSON ([Passage Profiles](passage-profiles.md)) |
 | Convert what the DAC cannot play | `OutputPolicy.allowConversion` | "If the DAC cannot play a file as it is, convert it (not bit-perfect)." | On. Show the conversion and whether it changes samples |
 | Allow a DAC with no volume control | `DacConfig.requireHardwareVolume = false` | "Play on a DAC whose volume cannot be lowered, at its own level." | Off, with a warning the first time: the first sound plays at the DAC's own level. Mornye and BitChord ask twice |
 
@@ -98,6 +99,7 @@ A listener who bought a DAC wants to see what the app is doing. The library give
 | The output | `decision.kind` | Direct USB, Android bit-perfect mixer, AAudio exclusive, standard |
 | The format | `output.format` (`WriteFormat`) | Rate, bit depth (`validBits`) and channels. Say "24-bit in a 4-byte slot" only in a details view |
 | The guarantee | `decision.guarantee` and the output's `bitPerfect` | The first is made before play; the second is live |
+| The profile | `PassageProfiles.describeSignalPath` | `BIT_PERFECT`, `PERSONALIZED`, `CONVERTED`, `SOURCE_LOSSY`, ... and the one-line headline. Use it instead of inventing a “bit-perfect mode” switch ([Passage Profiles](passage-profiles.md)) |
 | The indicator | `bitPerfect` | `Verified`: show it. `NotVerified(blocker, reason)`: show the sentence, which names what is wrong. `RequestedViaPlatform`: "requested from Android, not verifiable". `Unverifiable`: say nothing is promised |
 | Why not a better output | `decision.alternativesRejected` | Each has a sentence. `describeDecision` in [automatic output](automatic-output.md#reading-the-decision) is a compiled example |
 | Conversion | `decision.conversion?.description` | A sentence such as "Lossy conversion, not bit-perfect: resampled from 44100 Hz to 48000 Hz ..." |
@@ -106,6 +108,8 @@ A listener who bought a DAC wants to see what the app is doing. The library give
 | Counters | `stream.stats()` | Underruns, lost frames, queue depth, feedback state. Poll a few times a second, not per buffer |
 
 Two rules for the indicator. First, combine the library's flag with what your engine did: show "bit-perfect" only if the flag is `Verified` **and** the engine applied nothing ([processing](integration-player.md#processing)). Second, label the source: a decoded lossy file through a verified stream is "direct USB, decoded from AAC".
+
+When a Passage profile is active, do not derive the line from `ProfileOutput.bitPerfect` alone: it is deliberately `NotVerified` because the samples were changed. Use `PassageProfiles.describeSignalPath(...)`, which combines the source, the profile stage, any conversion and `transportBitPerfect`; the result is **Personalized**, **Converted** or **Not verified**, never a false "bit-perfect" claim ([Passage Profiles](passage-profiles.md)).
 
 A mapping from state to one line, as an outline:
 

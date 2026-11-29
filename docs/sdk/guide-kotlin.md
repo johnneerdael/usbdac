@@ -4,6 +4,8 @@ Use the base `dev.usbdac:usbdac` AAR for PCM output without a player framework. 
 
 The compiled integration is in [`android/usbdac-media3`](https://github.com/johnneerdael/android-usbdac/tree/main/android/usbdac-media3). A service and output-selection example lives separately in [`android/media3-example`](https://github.com/johnneerdael/android-usbdac/tree/main/android/media3-example). The base [`android/sample`](https://github.com/johnneerdael/android-usbdac/tree/main/android/sample) app remains a framework-independent sine player. Build the optional service example with `:media3-example:assembleDebug`.
 
+For listener-specific headphone correction, the base AAR from 0.1.26 also contains [Passage Profiles](passage-profiles.md). It wraps the `PcmOutput` returned by `OutputSelector`; the audio path, volume and bit-perfect reporting stay the same.
+
 ## Connect the renderer
 
 Add `dev.usbdac:usbdac-media3` using the release version shown in [installation](getting-started.md). Override `DefaultRenderersFactory.buildAudioSink` to return `dev.usbdac.media3.UsbDacAudioSink(outputSource)`. See the compiled [`PlayerModule`](https://github.com/johnneerdael/android-usbdac/blob/main/android/media3-example/src/main/kotlin/dev/usbdac/sample/player/PlayerModule.kt) for audio focus, becoming-noisy handling and renderer construction.

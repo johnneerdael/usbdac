@@ -27,6 +27,7 @@ For support captures, use the [USB playback report guide](support-diagnostics.md
 | Write the Kotlin code for USB output in an Android app | [The Kotlin guide](guide-kotlin.md) |
 | Use the Rust driver directly, on Android or Linux | [The Rust guide](guide-rust.md) |
 | Add bit-perfect USB output to a player | [The integration guide](integration.md), then [getting started](getting-started.md) |
+| Apply AutoEq headphone correction or a user profile | [Passage Profiles](passage-profiles.md) |
 | Understand why it behaves as it does, and what the other open-source drivers do differently | [Design decisions](decisions.md), [the drivers studied](drivers.md) |
 | See what is proven and what is not | [Hardware validation](hardware.md), [evidence and status](evidence.md) |
 | Test a DAC yourself | [DAC Validator](validator.md) |
@@ -42,7 +43,7 @@ For support captures, use the [USB playback report guide](support-diagnostics.md
 
 ## Status
 
-This guide covers usbdac 0.1.25.
+This guide covers usbdac 0.1.26.
 
 - **Software coverage is recorded by revision.** Rust and Kotlin tests cover protocol and control behavior without a DAC; Android checks and builds cover the library and sample for four processor types. See the [release validation scope](evidence.md#release-validation-scope) for the limits of those checks and for the QEMU playback check, which ran in a virtual machine and not on a DAC.
 - **Hardware testing is still limited.** The OnePlus 15 passed exact-format USB delivery bit-perfect on eight DACs, including native DSD up to DSD512 on the iBasso DC04U and SMSL USB AUDIO under the source-backed quirk policy. The SMSL A50 Pro passed its UAC1 16-bit stereo legs at 44.1 and 48 kHz on Android and Apple Silicon macOS. The 166 exact-format cases include 121 PCM, 26 DoP carrier and 19 native DSD. The captures verify USB transport. Earlier builds played the AP80 Pro-X and the DC04U in the SDK sample and in Flick. Implicit feedback, UAC3 and BADD, capture and duplex, routing controls, DoP decoding by the DAC, Android-managed output, AAudio and macOS high-rate playback still need physical verification. [Hardware validation](hardware.md), [hardware status](evidence.md#hardware-status)
@@ -80,6 +81,7 @@ Most apps do not need to choose. `OutputSelector` looks at the attached DAC, the
 | `AAudioExclusiveOutput` | The AAudio exclusive transport: `AAudioConfig` options, the `AAudioGrant` the platform gave, `AAudioEvent`s |
 | `ConversionPlan`, `PcmConverter`, `ConvertingOutput` | Conversion in front of any output: a rate the DAC refuses, a depth it lacks, mono to stereo. Classified `NONE`, `BIT_EXACT`, `LOSSLESS` or `LOSSY`; not bit-perfect unless the first two. `OutputSelector` uses it by default (`OutputPolicy.allowConversion`); `DacStream` never converts on its own |
 | `DacConfig` | Every tunable of a session: buffer depths, the USB queue, clock policy, DSD options, quirks, hand-back, the feedback support capture |
+| `dev.passage.profiles` | `PassageProfiles` (catalogue search, profile JSON, `wrap`), `ProfileOutput`, `ProfileCurve` and the `SignalPath` helper for AutoEq headphone correction ([Passage Profiles](passage-profiles.md)) |
 | `dev.usbdac.controls` | `DacVolumeKeys` (volume keys), `DacVolumeProvider` (system volume panel), `DacIdleRelease` (close the stream after a long pause) |
 
 The API reference is generated from the KDoc. The Rust API, the JNI contract and the sample layouts are in [the native API document](native-api.html).
@@ -103,10 +105,11 @@ The pages come in six groups, in the navigation order.
 2. [The integration guide](integration.md): what you take on, the ways to integrate, the order of the work.
 3. [The player engine](integration-player.md): what to hand over, the writer, seek, position, processing, DSD.
 4. [App, service and settings](integration-app.md): permission, lifecycle, settings, volume, the status display, failures, testing, release.
-5. [Collect a USB playback support report](support-diagnostics.md) covers the listener flow and Kotlin and Rust export APIs.
-6. [Getting started](getting-started.md): the dependency, the manifest, and the quickest way to audio; then permission, open, negotiate, the write loop, pause and seek by hand.
-7. [Automatic output](automatic-output.md): what the selector detects, the order it chooses in, what each guarantee means, the one setting that is the listener's, when to look again, and the handoff helper.
-8. [Media3](media3.md): the optional `usbdac-media3` artifact and its `AudioSink` integration.
+5. [Passage Profiles](passage-profiles.md): AutoEq headphone correction, the profile document, bass/treble/max gain, the correction graph and the “bit-perfect is a result” signal path.
+6. [Collect a USB playback support report](support-diagnostics.md) covers the listener flow and Kotlin and Rust export APIs.
+7. [Getting started](getting-started.md): the dependency, the manifest, and the quickest way to audio; then permission, open, negotiate, the write loop, pause and seek by hand.
+8. [Automatic output](automatic-output.md): what the selector detects, the order it chooses in, what each guarantee means, the one setting that is the listener's, when to look again, and the handoff helper.
+9. [Media3](media3.md): the optional `usbdac-media3` artifact and its `AudioSink` integration.
 
 **Design decisions.** [All decisions at a glance](decisions.md), then five pages with the question, what Flick, Mornye and BitChord do, what usbdac does, the evidence, the trade-off and the public references for each: [streaming and buffering](decisions-stream.md), [clock and pacing](decisions-clock.md), [volume](decisions-volume.md), [reporting and conversion](decisions-reporting.md), [DSD conversion](decisions-dsd-conversion.md), [outputs and library shape](decisions-library.md).
 

@@ -1,0 +1,636 @@
+//! PCM processing for a profile.
+//!
+//! The processor sits immediately before the driver. It reads and writes the same
+//! interleaved, little-endian, left-justified layout the application already
+//! writes, so wrapping an output does not change its position arithmetic or
+//! buffer depth. Only sample values change.
+//!
+//! Internal arithmetic is `f64`; the output is requantised to the wire depth with
+//! round-to-nearest and saturation. There is no dither in v1: a 24-bit wire is
+//! already far below the DAC's noise floor, and adding dither would be a second,
+//! separate decision. Clipped samples are counted and exposed, never wrapped.
+
+use crate::biquad::{cascade_max_gain_db, Coefficients, Filter, FilterKind, SectionState};
+use crate::catalog::{Catalog, CorrectionProfile};
+use crate::config::{PassageProfile, BASS_BOOST_FC_HZ, BOOST_Q, TREBLE_BOOST_FC_HZ};
+use crate::{Error, Result};
+
+/// The largest attenuation the library will add for headroom, in dB.
+const MAX_EXTRA_HEADROOM_DB: f32 = 24.0;
+
+/// A steady-state guard on top of AutoEq's preamp. AutoEq's own 0.2 dB headroom
+/// is often consumed by rounding the printed preamp to 0.1 dB; the processor
+/// recomputes the cascade's true peak at the active rate and keeps this margin.
+const SAFETY_HEADROOM_DB: f64 = 0.2;
+
+/// How samples are encoded in the bytes the application writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleEncoding {
+    /// Signed little-endian integer, left-justified in the subslot.
+    SignedInt,
+    /// Type I unsigned 8-bit PCM, silence `0x80`.
+    Unsigned8,
+    /// IEEE-754 binary32, little-endian.
+    Float32,
+}
+
+/// The PCM layout of the frames the processor will see.
+///
+/// This is deliberately a small, transport-independent description: the Kotlin
+/// layer maps `StreamFormat` / `WriteFormat` onto it, and the Rust crate does not
+/// depend on the USB driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PcmFormat {
+    pub sample_rate_hz: u32,
+    pub channels: u8,
+    /// Significant bits per sample for integer PCM; 32 for float.
+    pub valid_bits: u8,
+    /// Bytes per sample on the wire (1, 2, 3 or 4).
+    pub subslot_bytes: u8,
+    pub encoding: SampleEncoding,
+}
+
+impl PcmFormat {
+    pub fn new(
+        sample_rate_hz: u32,
+        channels: u8,
+        valid_bits: u8,
+        subslot_bytes: u8,
+        encoding: SampleEncoding,
+    ) -> Result<Self> {
+        if !(8_000..=768_000).contains(&sample_rate_hz) {
+            return Err(Error::UnsupportedFormat(format!(
+                "sample rate {sample_rate_hz} Hz is outside 8..768 kHz"
+            )));
+        }
+        if channels == 0 || channels > 2 {
+            return Err(Error::UnsupportedChannelCount(channels));
+        }
+        match encoding {
+            SampleEncoding::SignedInt => {
+                if !matches!(valid_bits, 8 | 16 | 24 | 32) {
+                    return Err(Error::UnsupportedFormat(format!(
+                        "signed PCM needs 8, 16, 24 or 32 valid bits, found {valid_bits}"
+                    )));
+                }
+                if !(1..=4).contains(&subslot_bytes) {
+                    return Err(Error::UnsupportedFormat(format!(
+                        "subslot must be 1..4 bytes, found {subslot_bytes}"
+                    )));
+                }
+                if u16::from(subslot_bytes) * 8 < u16::from(valid_bits) {
+                    return Err(Error::UnsupportedFormat(format!(
+                        "{valid_bits} valid bits do not fit in a {subslot_bytes}-byte subslot"
+                    )));
+                }
+            }
+            SampleEncoding::Unsigned8 => {
+                if valid_bits != 8 || subslot_bytes != 1 {
+                    return Err(Error::UnsupportedFormat(
+                        "unsigned 8-bit PCM needs 8 valid bits in a 1-byte subslot".to_string(),
+                    ));
+                }
+            }
+            SampleEncoding::Float32 => {
+                if valid_bits != 32 || subslot_bytes != 4 {
+                    return Err(Error::UnsupportedFormat(
+                        "float PCM needs 32 valid bits in a 4-byte subslot".to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(Self {
+            sample_rate_hz,
+            channels,
+            valid_bits,
+            subslot_bytes,
+            encoding,
+        })
+    }
+
+    /// Bytes in one interleaved frame: the unit `process` consumes.
+    pub const fn frame_bytes(self) -> usize {
+        self.channels as usize * self.subslot_bytes as usize
+    }
+}
+
+/// One stage that the processor actually applied, for the signal-path display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageInfo {
+    /// Stable stage name, for example `headphone_correction`.
+    pub kind: &'static str,
+    /// Catalogue id the stage references.
+    pub profile_id: String,
+    /// Headphone model, for a human-readable line.
+    pub name: String,
+    /// One sentence for a UI: `Headphone correction · Sennheiser HD 650`.
+    pub label: String,
+    /// Whether the listener added bass, treble or a max-gain ceiling.
+    pub customized: bool,
+}
+
+/// The correction curve a UI draws. AutoEq's plot is generated from the same
+/// biquad maths; this version also includes the listener's bass/treble boosts,
+/// max-gain clamp and the effective preamp, so the graph matches what is heard.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileCurve {
+    /// Log-spaced 20 Hz to 20 kHz.
+    pub frequencies_hz: Vec<f32>,
+    /// The correction filters alone, preamp excluded.
+    pub magnitude_db: Vec<f32>,
+    /// `magnitude_db + effective_preamp_db`: what the signal actually gets.
+    pub output_db: Vec<f32>,
+    pub effective_preamp_db: f32,
+    pub max_gain_db: f32,
+}
+
+#[derive(Debug)]
+struct Section {
+    coefficients: Coefficients,
+    states: Vec<SectionState>,
+}
+
+/// Applies a [`PassageProfile`] to interleaved PCM bytes.
+///
+/// Build it off the audio thread. `process` allocates nothing, and one processor
+/// belongs to one writer thread. A disabled profile produces an identity
+/// processor, so callers can wrap unconditionally and still keep the transport's
+/// bit-perfect verdict when the profile is off.
+#[derive(Debug)]
+pub struct ProfileProcessor {
+    format: PcmFormat,
+    sections: Vec<Section>,
+    filters: Vec<Filter>,
+    preamp_linear: f64,
+    effective_preamp_db: f64,
+    max_gain_db: f64,
+    clipped_samples: u64,
+    invalid_samples: u64,
+    stages: Vec<StageInfo>,
+    customized: bool,
+    clamped_bands: u8,
+    bass_boost_db: f32,
+    treble_boost_db: f32,
+    requested_max_gain_db: Option<f32>,
+}
+
+impl ProfileProcessor {
+    /// Builds the processor for `profile` and `format`.
+    ///
+    /// * A disabled profile yields no stages and an identity process.
+    /// * An enabled profile with no stage is refused by
+    ///   [`PassageProfile::validate`].
+    /// * A catalogue id that this build does not contain is
+    ///   [`Error::ProfileNotFound`]; the app should offer to choose again rather
+    ///   than silently apply a different headphone.
+    pub fn new(catalog: &Catalog<'_>, profile: &PassageProfile, format: PcmFormat) -> Result<Self> {
+        profile.validate()?;
+        let mut sections = Vec::new();
+        let mut filters = Vec::new();
+        let mut stages = Vec::new();
+        let mut effective_preamp_db = 0.0;
+        let mut max_gain_db = 0.0;
+        let mut customized = false;
+        let mut clamped_bands = 0u8;
+        let mut bass_boost_db = 0.0;
+        let mut treble_boost_db = 0.0;
+        let mut requested_max_gain_db = None;
+
+        if profile.enabled {
+            if format.sample_rate_hz < 32_000 {
+                return Err(Error::UnsupportedFormat(format!(
+                    "headphone correction needs at least 32 kHz, found {} Hz",
+                    format.sample_rate_hz
+                )));
+            }
+            let correction = profile.headphone_correction().ok_or_else(|| {
+                Error::InvalidConfig("an enabled profile needs at least one stage".to_string())
+            })?;
+            let entry: CorrectionProfile<'_> = catalog
+                .correction(&correction.profile)
+                .ok_or_else(|| Error::ProfileNotFound(correction.profile.clone()))?;
+
+            filters.extend_from_slice(entry.filters());
+            bass_boost_db = correction.bass_boost_db;
+            treble_boost_db = correction.treble_boost_db;
+            requested_max_gain_db = correction.max_gain_db;
+            if bass_boost_db != 0.0 {
+                filters.push(Filter {
+                    kind: FilterKind::LowShelf,
+                    freq_hz: BASS_BOOST_FC_HZ,
+                    gain_db: bass_boost_db,
+                    q: BOOST_Q,
+                });
+            }
+            if treble_boost_db != 0.0 {
+                filters.push(Filter {
+                    kind: FilterKind::HighShelf,
+                    freq_hz: TREBLE_BOOST_FC_HZ,
+                    gain_db: treble_boost_db,
+                    q: BOOST_Q,
+                });
+            }
+            if let Some(max_gain) = requested_max_gain_db {
+                for filter in &mut filters {
+                    if filter.gain_db > max_gain {
+                        filter.gain_db = max_gain;
+                        clamped_bands = clamped_bands.saturating_add(1);
+                    }
+                }
+            }
+            if filters.is_empty() {
+                return Err(Error::InvalidConfig(
+                    "the correction profile has no bands".to_string(),
+                ));
+            }
+            customized =
+                bass_boost_db != 0.0 || treble_boost_db != 0.0 || requested_max_gain_db.is_some();
+
+            max_gain_db = cascade_max_gain_db(&filters, format.sample_rate_hz);
+            if !max_gain_db.is_finite() {
+                max_gain_db = 0.0;
+            }
+            let requested = f64::from(entry.summary.preamp_db)
+                + f64::from(
+                    correction
+                        .extra_headroom_db
+                        .clamp(-MAX_EXTRA_HEADROOM_DB, 0.0),
+                );
+            // Never allow the profile's own preamp to be raised, and always keep
+            // the steady-state guard. A lower (quieter) requested value is kept.
+            effective_preamp_db = requested.min(-(max_gain_db + SAFETY_HEADROOM_DB));
+
+            for filter in &filters {
+                sections.push(Section {
+                    coefficients: Coefficients::new(filter, f64::from(format.sample_rate_hz)),
+                    states: vec![SectionState::default(); format.channels as usize],
+                });
+            }
+            let suffix = if customized { " · customized" } else { "" };
+            stages.push(StageInfo {
+                kind: "headphone_correction",
+                profile_id: entry.summary.id.to_string(),
+                name: entry.summary.name.to_string(),
+                label: format!("Headphone correction · {}{}", entry.summary.name, suffix),
+                customized,
+            });
+        }
+
+        Ok(Self {
+            format,
+            sections,
+            filters,
+            preamp_linear: 10f64.powf(effective_preamp_db / 20.0),
+            effective_preamp_db,
+            max_gain_db,
+            clipped_samples: 0,
+            invalid_samples: 0,
+            stages,
+            customized,
+            clamped_bands,
+            bass_boost_db,
+            treble_boost_db,
+            requested_max_gain_db,
+        })
+    }
+
+    /// The layout this processor expects and produces.
+    pub const fn format(&self) -> PcmFormat {
+        self.format
+    }
+
+    /// The attenuation actually applied before the filters, in dB. This is the
+    /// profile's preamp or lower, never higher, and includes the safety margin.
+    pub fn effective_preamp_db(&self) -> f64 {
+        self.effective_preamp_db
+    }
+
+    /// The largest boost of the cascade at the active rate, in dB.
+    pub fn max_gain_db(&self) -> f64 {
+        self.max_gain_db
+    }
+
+    /// Samples saturated since construction or [`Self::reset`].
+    pub fn clipped_samples(&self) -> u64 {
+        self.clipped_samples
+    }
+
+    /// Non-finite float samples replaced by silence since construction or reset.
+    pub fn invalid_samples(&self) -> u64 {
+        self.invalid_samples
+    }
+
+    /// The stages applied, in order. Empty when the profile is disabled.
+    pub fn stages(&self) -> &[StageInfo] {
+        &self.stages
+    }
+
+    /// The effective bands, after bass/treble shelves and the max-gain clamp.
+    /// Read-only: apps draw these or the curve; they do not edit them.
+    pub fn bands(&self) -> &[Filter] {
+        &self.filters
+    }
+
+    /// Whether the listener added bass/treble or a max-gain ceiling.
+    pub fn customized(&self) -> bool {
+        self.customized
+    }
+
+    /// Number of positive bands reduced by `maxGainDb`.
+    pub fn clamped_bands(&self) -> u8 {
+        self.clamped_bands
+    }
+
+    pub fn bass_boost_db(&self) -> f32 {
+        self.bass_boost_db
+    }
+
+    pub fn treble_boost_db(&self) -> f32 {
+        self.treble_boost_db
+    }
+
+    /// The user's requested ceiling, if any. The actual peak is
+    /// [`Self::max_gain_db`].
+    pub fn requested_max_gain_db(&self) -> Option<f32> {
+        self.requested_max_gain_db
+    }
+
+    /// The correction curve for a UI, including the listener's boosts and the
+    /// effective preamp. `points` is clamped to 2..=512.
+    pub fn curve(&self, points: usize) -> ProfileCurve {
+        let points = points.clamp(2, 512);
+        let mut frequencies_hz = Vec::with_capacity(points);
+        let mut magnitude_db = Vec::with_capacity(points);
+        let mut output_db = Vec::with_capacity(points);
+        for index in 0..points {
+            let fraction = index as f64 / (points - 1) as f64;
+            let freq = 20.0 * 1000f64.powf(fraction);
+            let magnitude = self
+                .filters
+                .iter()
+                .map(|filter| filter.magnitude_db(self.format.sample_rate_hz, freq))
+                .sum::<f64>();
+            frequencies_hz.push(freq as f32);
+            magnitude_db.push(magnitude as f32);
+            output_db.push((magnitude + self.effective_preamp_db) as f32);
+        }
+        ProfileCurve {
+            frequencies_hz,
+            magnitude_db,
+            output_db,
+            effective_preamp_db: self.effective_preamp_db as f32,
+            max_gain_db: self.max_gain_db as f32,
+        }
+    }
+
+    /// The customized cascade magnitude at one frequency, preamp excluded.
+    pub fn response_db(&self, freq_hz: f64) -> f64 {
+        self.filters
+            .iter()
+            .map(|filter| filter.magnitude_db(self.format.sample_rate_hz, freq_hz))
+            .sum()
+    }
+
+    /// The correction stage adds no buffered latency. It is causal, so the
+    /// driver's frame counters remain the source position.
+    pub const fn added_latency_frames(&self) -> u32 {
+        0
+    }
+
+    /// Clears all filter state and counters. Call it on a seek or a flush: the
+    /// filter history belongs to the old position.
+    pub fn reset(&mut self) {
+        for section in &mut self.sections {
+            for state in &mut section.states {
+                *state = SectionState::default();
+            }
+        }
+        self.clipped_samples = 0;
+        self.invalid_samples = 0;
+    }
+
+    /// Processes whole frames in place and returns the bytes processed. A
+    /// trailing partial frame is left untouched, matching `PcmOutput.write`.
+    pub fn process(&mut self, bytes: &mut [u8]) -> usize {
+        let frame_bytes = self.format.frame_bytes();
+        if frame_bytes == 0 {
+            return 0;
+        }
+        let processed = bytes.len() / frame_bytes * frame_bytes;
+        if self.sections.is_empty() {
+            return processed;
+        }
+        let channels = self.format.channels as usize;
+        let subslot = self.format.subslot_bytes as usize;
+        for frame in bytes[..processed].chunks_exact_mut(frame_bytes) {
+            for channel in 0..channels {
+                let start = channel * subslot;
+                let end = start + subslot;
+                let sample = decode(&frame[start..end], self.format);
+                if sample.invalid {
+                    self.invalid_samples = self.invalid_samples.saturating_add(1);
+                }
+                let mut value = sample.value * self.preamp_linear;
+                for section in &mut self.sections {
+                    value = section
+                        .coefficients
+                        .process(&mut section.states[channel], value);
+                }
+                encode(
+                    &mut frame[start..end],
+                    value,
+                    self.format,
+                    &mut self.clipped_samples,
+                    &mut self.invalid_samples,
+                );
+            }
+        }
+        processed
+    }
+}
+
+struct Decoded {
+    value: f64,
+    invalid: bool,
+}
+
+fn decode(bytes: &[u8], format: PcmFormat) -> Decoded {
+    match format.encoding {
+        SampleEncoding::Unsigned8 => {
+            let value = (f64::from(bytes[0]) - 128.0) / 128.0;
+            Decoded {
+                value,
+                invalid: false,
+            }
+        }
+        SampleEncoding::Float32 => {
+            let value = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            if value.is_finite() {
+                Decoded {
+                    value: f64::from(value),
+                    invalid: false,
+                }
+            } else {
+                Decoded {
+                    value: 0.0,
+                    invalid: true,
+                }
+            }
+        }
+        SampleEncoding::SignedInt => {
+            let raw = match bytes.len() {
+                1 => i32::from(bytes[0] as i8),
+                2 => i32::from(i16::from_le_bytes([bytes[0], bytes[1]])),
+                3 => {
+                    let extended = (i32::from(bytes[0]))
+                        | (i32::from(bytes[1]) << 8)
+                        | (i32::from(bytes[2]) << 16);
+                    (extended << 8) >> 8
+                }
+                4 => i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+                _ => 0,
+            };
+            let shift = u32::from(format.subslot_bytes) * 8 - u32::from(format.valid_bits);
+            let significant = raw >> shift;
+            let scale = 2f64.powi(i32::from(format.valid_bits) - 1);
+            Decoded {
+                value: f64::from(significant) / scale,
+                invalid: false,
+            }
+        }
+    }
+}
+
+fn encode(bytes: &mut [u8], value: f64, format: PcmFormat, clipped: &mut u64, invalid: &mut u64) {
+    match format.encoding {
+        SampleEncoding::Unsigned8 => {
+            let scaled = value * 128.0 + 128.0;
+            if !(-1.0..=1.0).contains(&value) {
+                *clipped = clipped.saturating_add(1);
+            }
+            let output = scaled.round().clamp(0.0, 255.0) as u8;
+            bytes[0] = output;
+        }
+        SampleEncoding::Float32 => {
+            let output = if value.is_finite() {
+                if !(-1.0..=1.0).contains(&value) {
+                    *clipped = clipped.saturating_add(1);
+                }
+                value.clamp(-1.0, 1.0) as f32
+            } else {
+                *invalid = invalid.saturating_add(1);
+                0.0
+            };
+            bytes.copy_from_slice(&output.to_le_bytes());
+        }
+        SampleEncoding::SignedInt => {
+            let scale = 2f64.powi(i32::from(format.valid_bits) - 1);
+            if !value.is_finite() {
+                *invalid = invalid.saturating_add(1);
+                let zero = 0i32.to_le_bytes();
+                let length = bytes.len();
+                bytes.copy_from_slice(&zero[..length]);
+                return;
+            }
+            if !(-1.0..=1.0).contains(&value) {
+                *clipped = clipped.saturating_add(1);
+            }
+            let rounded = (value * scale).round().clamp(-scale, scale - 1.0);
+            let significant = rounded as i64;
+            let shift = u32::from(format.subslot_bytes) * 8 - u32::from(format.valid_bits);
+            let raw = (significant << shift) as i32;
+            let encoded = raw.to_le_bytes();
+            let length = bytes.len();
+            bytes.copy_from_slice(&encoded[..length]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signed_format(valid_bits: u8, subslot_bytes: u8) -> PcmFormat {
+        PcmFormat::new(
+            48_000,
+            2,
+            valid_bits,
+            subslot_bytes,
+            SampleEncoding::SignedInt,
+        )
+        .unwrap()
+    }
+
+    fn round_trip(format: PcmFormat, value: i64) {
+        let mut state = 0u64;
+        let mut invalid = 0u64;
+        let mut bytes = vec![0u8; format.frame_bytes()];
+        // Use the significant range, expressed in the normalised domain.
+        let scale = 2f64.powi(i32::from(format.valid_bits) - 1);
+        encode(
+            &mut bytes[..format.subslot_bytes as usize],
+            value as f64 / scale,
+            format,
+            &mut state,
+            &mut invalid,
+        );
+        let decoded = decode(&bytes[..format.subslot_bytes as usize], format);
+        assert!((decoded.value - value as f64 / scale).abs() <= 0.5 / scale);
+        assert!(!decoded.invalid);
+    }
+
+    #[test]
+    fn signed_depths_round_trip() {
+        round_trip(signed_format(16, 2), 12_345);
+        round_trip(signed_format(24, 3), -4_000_000);
+        round_trip(signed_format(24, 4), 7_000_000);
+        round_trip(signed_format(16, 4), -30_000);
+    }
+
+    #[test]
+    fn saturation_is_counted_and_never_wraps() {
+        let format = signed_format(16, 2);
+        let mut clipped = 0u64;
+        let mut invalid = 0u64;
+        let mut bytes = [0u8; 2];
+        encode(&mut bytes, 2.0, format, &mut clipped, &mut invalid);
+        assert_eq!(clipped, 1);
+        assert_eq!(i16::from_le_bytes(bytes), i16::MAX);
+        encode(&mut bytes, -2.0, format, &mut clipped, &mut invalid);
+        assert_eq!(clipped, 2);
+        assert_eq!(i16::from_le_bytes(bytes), i16::MIN);
+    }
+
+    #[test]
+    fn float_nan_becomes_silence_and_is_counted() {
+        let format = PcmFormat::new(48_000, 1, 32, 4, SampleEncoding::Float32).unwrap();
+        let mut clipped = 0u64;
+        let mut invalid = 0u64;
+        let mut bytes = f32::NAN.to_le_bytes();
+        encode(&mut bytes, f64::NAN, format, &mut clipped, &mut invalid);
+        assert_eq!(invalid, 1);
+        assert_eq!(f32::from_le_bytes(bytes), 0.0);
+    }
+
+    #[test]
+    fn full_scale_values_are_not_counted_as_clipping() {
+        let format = signed_format(16, 2);
+        let mut clipped = 0u64;
+        let mut invalid = 0u64;
+        let mut bytes = [0u8; 2];
+        encode(&mut bytes, 1.0, format, &mut clipped, &mut invalid);
+        assert_eq!(clipped, 0);
+        assert_eq!(i16::from_le_bytes(bytes), i16::MAX);
+        encode(&mut bytes, -1.0, format, &mut clipped, &mut invalid);
+        assert_eq!(clipped, 0);
+        assert_eq!(i16::from_le_bytes(bytes), i16::MIN);
+    }
+
+    #[test]
+    fn unsupported_layouts_are_refused() {
+        assert!(PcmFormat::new(48_000, 3, 16, 2, SampleEncoding::SignedInt).is_err());
+        assert!(PcmFormat::new(0, 2, 16, 2, SampleEncoding::SignedInt).is_err());
+        assert!(PcmFormat::new(48_000, 2, 24, 2, SampleEncoding::SignedInt).is_err());
+        assert!(PcmFormat::new(48_000, 2, 16, 4, SampleEncoding::Unsigned8).is_err());
+    }
+}

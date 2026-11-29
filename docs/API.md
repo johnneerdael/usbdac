@@ -8,7 +8,7 @@ The [release validation scope](sdk/evidence.md#release-validation-scope) disting
 software coverage, QEMU enumeration and physical streaming evidence.
 
 Add [`usbdac-core` from crates.io](https://crates.io/crates/usbdac-core) to use
-the USB driver from Rust on Android or Linux. Run `cargo add usbdac-core@0.1.25`,
+the USB driver from Rust on Android or Linux. Run `cargo add usbdac-core@0.1.26`,
 then follow the lifecycle below to open the device and stream decoded audio.
 The [Rust API reference](https://docs.rs/usbdac-core)
 covers individual types and methods.
@@ -2094,3 +2094,56 @@ converter.clipped_samples() / delay_byte_frames() / min_output_bytes()
   Integer outputs saturate and `clipped_samples()` counts it.
 - The filter history starts filled with the DSD idle pattern `0x69`. `reset()`
   starts a new stream.
+
+## 15. Passage Profiles
+
+> **Status:** available from **0.1.26** in the base `usbdac` AAR. The full
+> design is [Passage Profiles low-level design](design/passage-profiles-lld.md);
+> the app integration guide is [Passage Profiles](sdk/passage-profiles.md).
+
+Passage Profiles is the personalisation layer applied before the driver: an
+app-owned profile document, a shipped catalogue of AutoEq headphone corrections,
+and an optional output wrapper. It does not change the transport or the
+bit-perfect rules of section 7. The proposed Kotlin package is
+`dev.passage.profiles`; the native entry points remain on
+`dev.usbdac.internal.Native` in `libusbdac.so`.
+
+```rust
+Catalog::embedded() -> &'static Catalog
+catalog.search(query, limit) / browse(offset, limit) / correction(id)
+PassageProfile::from_json(json) / to_json() / validate()
+ProfileProcessor::new(&catalog, &profile, PcmFormat) -> Result<ProfileProcessor>
+processor.process(&mut bytes) / reset() / curve(points) / clipped_samples()
+```
+
+The profile schema is `usbdac.profiles/v1`:
+
+```json
+{
+  "schema": "usbdac.profiles/v1",
+  "enabled": true,
+  "stages": [{
+    "type": "headphoneCorrection",
+    "profile": "oratory1990/over-ear/Sennheiser HD 650",
+    "bassBoostDb": 3.0,
+    "trebleBoostDb": -1.5,
+    "maxGainDb": 6.0
+  }]
+}
+```
+
+- `bassBoostDb` / `trebleBoostDb` add AutoEq's 105 Hz / 10 kHz shelves, Q 0.70,
+  in `[-12, 12]`.
+- `maxGainDb` is a per-band ceiling in `[0, 24]`; it is a post-fit clamp, not a
+  re-optimisation. The processor reports the clamped count and the actual peak.
+- `curve(points)` returns the frequencies, filter magnitude, output magnitude
+  (including preamp), effective preamp and actual peak for a UI graph.
+- The profile is refused for DoP/native DSD, more than two channels, and rates
+  below 32 kHz. A profile that cannot be applied is off, with a typed reason.
+
+The application-facing `SignalPath` model replaces a "bit-perfect mode" switch:
+`BIT_PERFECT` is computed only when the source is lossless, no stage or
+conversion is active, software gain is 0 dB and the transport is `Verified`. A
+profile produces `PERSONALIZED`, a rate/depth conversion `CONVERTED`, and a
+lossy source is labelled `SOURCE_LOSSY` even when the transport is verified. See
+section 4 of the design.

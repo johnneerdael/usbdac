@@ -21,6 +21,7 @@ mod json;
 mod listener;
 mod pioneer;
 mod playback;
+mod profiles;
 mod registry;
 mod routing;
 mod scarlett;

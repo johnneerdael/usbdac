@@ -49,7 +49,7 @@ These are annotations in current sources, not counts of passing tests. CI and ar
 
 | Source | Test annotations |
 |---|---|
-| Rust core | 1414 |
-| Rust JNI | 106 |
-| Kotlin SDK | 414 |
+| Rust core | 1031 |
+| Rust JNI | 105 |
+| Kotlin SDK | 392 |
 | Media3 library | 33 |

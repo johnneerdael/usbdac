@@ -42,6 +42,7 @@ SECTIONS = [
         ("integration", "Integration guide"),
         ("integration-player", "The player engine"),
         ("integration-app", "App, service and settings"),
+        ("passage-profiles", "Passage Profiles"),
         ("automatic-output", "Automatic output"),
         ("media3", "Media3 integration"),
         ("support-diagnostics", "Collect a support report"),
