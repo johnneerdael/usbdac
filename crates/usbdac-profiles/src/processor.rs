@@ -482,9 +482,12 @@ impl ProfileProcessor {
     }
 
     /// Switches to `next` without a click: for `fade_frames` frames the
-    /// output moves linearly from this processor's cascade to `next`'s, and
-    /// after that only `next` runs. Both see the same input, so the two
-    /// outputs are correlated and an amplitude crossfade keeps the level.
+    /// output moves from this processor's cascade to `next`'s along a
+    /// raised-cosine curve, and after that only `next` runs. Both see the same
+    /// input, so the two outputs are correlated, and weights that add up to 1
+    /// keep the level. The curve has no corners: a linear ramp's start and
+    /// end put a faint broadband transient about 65 dB below the music, which
+    /// the cosine removes (`tests/clicks.rs`).
     ///
     /// `next` must have the same [`PcmFormat`]; build it off the writer
     /// thread, then hand it over between two `process` calls. Its stages,
@@ -681,11 +684,11 @@ impl ProfileProcessor {
         let subslot = self.format.subslot_bytes as usize;
         for frame in bytes[..processed].chunks_exact_mut(frame_bytes) {
             // Weight of the outgoing cascade for this frame, from just under
-            // 1 down to just over 0.
+            // 1 down to just over 0 along a raised cosine.
             let fade_weight = self
                 .fade
                 .as_ref()
-                .map(|fade| (f64::from(fade.remaining) - 0.5) / f64::from(fade.total));
+                .map(|fade| fade_weight((f64::from(fade.remaining) - 0.5) / f64::from(fade.total)));
             for channel in 0..channels {
                 let start = channel * subslot;
                 let end = start + subslot;
@@ -735,6 +738,12 @@ impl ProfileProcessor {
         }
         processed
     }
+}
+
+/// The outgoing cascade's weight for a fade `remaining` of the way left:
+/// 1 at the start, 0 at the end, with zero slope at both ends.
+pub(crate) fn fade_weight(remaining: f64) -> f64 {
+    0.5 - 0.5 * (std::f64::consts::PI * remaining).cos()
 }
 
 struct Decoded {

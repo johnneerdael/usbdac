@@ -336,7 +336,9 @@ builds the new processor on the calling thread, so call it off the audio
 thread. The writer picks it up at its next `write` through an atomic hand-off, runs
 the new filters over the last 20 ms of input so they start in their steady
 state, and crossfades from the old profile's output to the new one's over
-20 ms. Changes that arrive faster than the writer runs replace each other, and
+20 ms. The test suite measures it: around a change, nothing appears above
+2 kHz that is not there in steady playback, where an abrupt switch with
+cleared filters leaves a click about 20 dB below the music. Changes that arrive faster than the writer runs replace each other, and
 a change that arrives during a crossfade waits for it to finish, so a bass
 slider can be dragged freely:
 

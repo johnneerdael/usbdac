@@ -2178,8 +2178,8 @@ both are present; the stages share one preamp:
 
 `crossfade_to` hands a prepared processor (same `PcmFormat`) to a playing one:
 the new cascade first runs over the last 20 ms of input, then the output fades
-linearly from the old cascade to the new over `fade_frames` (20 ms in the JNI
-and Kotlin defaults). A hand-over during a fade waits for it; a later one
+from the old cascade to the new along a raised cosine over `fade_frames`
+(20 ms in the JNI and Kotlin defaults). A hand-over during a fade waits for it; a later one
 replaces a waiting one; `reset()` ends the fade.
 
 JNI: `profilesImportEqualizerApo(text, name) -> stage JSON` and
