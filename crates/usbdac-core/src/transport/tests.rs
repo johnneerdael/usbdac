@@ -7548,3 +7548,61 @@ mod volume_out_of_range_tests {
         assert_eq!(write_volume_db(-60.0).unwrap().db, -60.0);
     }
 }
+
+/// CAP-U2 of the 2026-11-28 grounding review: BADD FU 2 has a Volume control
+/// per channel of the cluster (uac3_badd30.txt:994-1018), and the Headphone
+/// profile has one stereo configuration with optional mono alternates
+/// (uac3_badd30.txt:1566-1567). ALSA sizes FU 2 from the stream interface's
+/// wMaxPacketSize, not from the stream that is playing (mixer.c:3424-3466,
+/// 3494-3498), so a mono stream on a stereo headphone attenuates both sides.
+#[cfg(test)]
+mod badd_volume_cluster_tests {
+    use super::adc3::badd_playback_volume_topology;
+    use super::fake_dac::{self, FakeUnit};
+    use super::*;
+
+    const DB: i16 = 256;
+
+    #[test]
+    fn a_mono_stream_on_a_stereo_badd_headphone_attenuates_both_channels() {
+        // Alt 1 stereo 16-bit (192), alt 2 mono 16-bit (96), synchronous.
+        let topology = badd_playback_volume_topology(0, 1, 1, 1, &[192, 96]).unwrap();
+        assert_eq!(topology.input_terminals[0].b_nr_channels, 2);
+        assert_eq!(topology.feature_units[0].bma_controls, vec![3, 12, 12]);
+        let dac = super::volume_topology_fixtures::registered(&[2], 0);
+        dac.configure(crate::config::DacConfig::default());
+        {
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            let discovered = discover_hardware_volume_control_for_terminal(
+                &fake_dac::device(),
+                &topology,
+                1,
+                topology.input_terminals[0].b_nr_channels,
+            )
+            .unwrap();
+            adopt_volume_control(&fake_dac::device(), discovered);
+        }
+        assert!(has_hardware_volume());
+        let unit: FakeUnit = dac.dac.lock().unwrap().units[&2].clone();
+        assert_eq!(unit.volume[1..], [-40 * DB, -40 * DB], "both sides");
+    }
+
+    #[test]
+    fn the_cluster_is_the_widest_alternate_and_never_narrower_than_the_stream() {
+        let width = |channels, sizes: &[u16]| {
+            badd_playback_volume_topology(0, 1, 1, channels, sizes)
+                .unwrap()
+                .input_terminals[0]
+                .b_nr_channels
+        };
+        // Every BADD 1 ms packet size (audio-v3.h:438-445).
+        assert_eq!(width(1, &[0x60, 0x62, 0x90, 0x93]), 1);
+        assert_eq!(width(1, &[0x60, 0xc0]), 2);
+        assert_eq!(width(1, &[0xc4]), 2);
+        assert_eq!(width(1, &[0x120, 0x60]), 2);
+        assert_eq!(width(1, &[0x126]), 2);
+        // An unknown size says nothing; the stream's own width stays.
+        assert_eq!(width(2, &[0x60, 0x1234]), 2);
+        assert_eq!(width(1, &[]), 1);
+    }
+}

@@ -522,8 +522,13 @@ pub(super) fn discover_android_usb_hardware_volume_control(
             terminal,
             channels,
         )? {
+            // CAP-U2: every channel of the cluster, whatever the stream's width.
+            let cluster = topology
+                .input_terminals
+                .first()
+                .map_or(channels, |input| input.b_nr_channels);
             return discover_hardware_volume_control_for_terminal(
-                device, &topology, terminal, channels,
+                device, &topology, terminal, cluster,
             );
         }
     }
