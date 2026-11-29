@@ -58,9 +58,16 @@ private fun isProgrammedPioneerMixer(vendorId: Int, productId: Int): Boolean =
     (vendorId == 0x2b73 && productId in listOf(0x000a, 0x0034, 0x0013)) ||
         (vendorId == 0x08e4 && productId in listOf(0x017f, 0x0163, 0x0191)) // 0x0191: DDJ-SZ (CAP-V2)
 
+/** DJM-S11 (CAP-V2): OUT on interface 1, IN on interface 2 (quirks-table.h:3616-3682). */
+private fun isDjmS11(vendorId: Int, productId: Int): Boolean = vendorId == 0x2b73 && productId == 0x0037
+
+/** Output on the first interface, input on the second, one endpoint each. */
+private fun isSplitVendorPair(vendorId: Int, productId: Int): Boolean = vendorId == 0x0582 || isDjmS11(vendorId, productId)
+
 private fun vendorPcmInterfaceIds(vendorId: Int, productId: Int): List<Int>? = when {
     vendorId == 0x2b73 && productId in listOf(0x0017, 0x001b) || isPioneerController(vendorId, productId) || isProgrammedPioneerMixer(vendorId, productId) -> listOf(0)
     vendorId == 0x0582 && productId in listOf(0x0120, 0x012f) -> listOf(0, 1)
+    isDjmS11(vendorId, productId) -> listOf(1, 2)
     else -> null
 }
 
@@ -73,20 +80,24 @@ internal fun planVendorPcmClaims(
 ): ClaimPlan? {
     val expected = vendorPcmInterfaceIds(vendorId, productId) ?: return null
     if (interfaceIds.distinct().size != interfaceIds.size || interfaceIds.sorted() != expected) return null
+    val split = isSplitVendorPair(vendorId, productId)
     for (id in expected) {
-        val requiredAlternatesOnly = vendorId == 0x0582 || isPioneerController(vendorId, productId) || isProgrammedPioneerMixer(vendorId, productId)
+        val requiredAlternatesOnly = split || isPioneerController(vendorId, productId) || isProgrammedPioneerMixer(vendorId, productId)
         val alternates = interfaces.filter { it.id == id && (!requiredAlternatesOnly || it.alternateSetting in 0..1) }
         if (alternates.size != 2 || alternates.any { it.interfaceClass != 0xff }) return null
         if (alternates.none { it.alternateSetting == 0 && !it.hasIsochronousIn && !it.hasIsochronousOut }) return null
-        val output = vendorId != 0x0582 || id == 0
-        val input = vendorId != 0x0582 || id == 1
+        val output = !split || id == expected[0]
+        val input = !split || id == expected[1]
         if (alternates.none { it.alternateSetting == 1 && it.hasIsochronousOut == output && it.hasIsochronousIn == input }) return null
     }
     // LIFE2-4: each is an interface a quirks-table row matches, which usb_audio_probe binds as a
     // card primary (the table is usb_audio_ids, card.c:1303-1304). The Pioneer rows (2b73, 08e4) are
     // USB_DEVICE_VENDOR_SPEC (quirks-table.h:20-26, the vendor-class interfaces only); the Roland
     // OCTA-CAPTURE 0582:0120 and QUAD-CAPTURE 0582:012f rows are USB_DEVICE
-    // (quirks-table.h:1245, 1392), which match every interface of the device.
+    // (quirks-table.h:1245, 1392), which match every interface of the device. So is the DJM-S11
+    // 2b73:0037 row (quirks-table.h:3620): its composite probes the standard mixer on interface 0
+    // as the card and claims 1-5 into it (quirks.c:37-72), so the hand-back frees interface 0
+    // with the other vendor-class interfaces before these two.
     return ClaimPlan(emptyList(), expected, vendorPrimaryIds = expected.toSet())
 }
 
@@ -442,9 +453,12 @@ private fun InterfaceInfo.isCardSecondary(): Boolean =
  * row of the quirks table (included in `usb_audio_ids` at `card.c:1303-1304`), so
  * `usb_audio_probe` bound it as a card primary, and
  * the force claim ran `usb_audio_disconnect` on a real chip (`card.c:1132-1141`). The Pioneer rows
- * (`2b73`, `08e4`) are `USB_DEVICE_VENDOR_SPEC` (`quirks-table.h:20-26`, vendor-class interfaces only);
- * the Roland OCTA-CAPTURE `0582:0120` and QUAD-CAPTURE `0582:012f` rows are `USB_DEVICE`
- * (`quirks-table.h:1245`, `1392`), which match every interface of the device. Any other
+ * (`2b73`, `08e4`) but the DJM-S11 are `USB_DEVICE_VENDOR_SPEC` (`quirks-table.h:20-26`,
+ * vendor-class interfaces only); the Roland OCTA-CAPTURE `0582:0120`, QUAD-CAPTURE `0582:012f` and
+ * DJM-S11 `2b73:0037` rows are `USB_DEVICE` (`quirks-table.h:1245`, `1392`, `3620`), which match
+ * every interface of the device. The DJM-S11's streaming interfaces 1 and 2 are composite
+ * secondaries of the mixer card on interface 0 (`quirks.c:37-72`), so claiming them leaves that
+ * card up; the hand-back still frees interface 0 with the other vendor-class interfaces. Any other
  * interface probed into that chip (a class AudioControl or MIDI function, another vendor
  * interface) keeps it in the shutdown state, and the reprobe of the released vendor interface is
  * refused (`card.c:964-968`). So those sessions run the same detach, over AudioControl, card
@@ -480,7 +494,7 @@ internal fun planHandBack(
         val claimedIds = claimed.map { it.id }.toSet()
         // LIFE2-4: a vendor PCM session tore down a quirks-table card, which may hold other
         // vendor-class interfaces as well (a USB_DEVICE_VENDOR_SPEC row matches on the vendor
-        // class, quirks-table.h:20-26; the Roland USB_DEVICE rows, 1245 and 1392, match all).
+        // class, quirks-table.h:20-26; the USB_DEVICE rows, 1245, 1392 and 3620, match all).
         val vendorSession = ownPrimary.any { it.id in vendorPrimaries }
         val others = active.filter {
             it.id !in claimedIds &&

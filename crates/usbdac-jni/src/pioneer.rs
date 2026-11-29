@@ -151,6 +151,7 @@ mod tests {
             DjmModel::Djm900Nxs2,
             DjmModel::Djm750Mk2,
             DjmModel::DjmV10,
+            DjmModel::DjmS11,
         ] {
             let profile = DjmRoutingProfile {
                 model,

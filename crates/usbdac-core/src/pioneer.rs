@@ -5,7 +5,11 @@
 //! they do not report mixer state or select defaults on connection.
 
 /// DJM models with both source-proven routing requests and PCM transport support.
+///
+/// Non-exhaustive: later Linux snapshots add DJM tables, and each becomes a new
+/// variant. A `match` outside this crate needs a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DjmModel {
     Djm250Mk2,
     Djm450,
@@ -14,6 +18,8 @@ pub enum DjmModel {
     Djm900Nxs2,
     Djm750Mk2,
     DjmV10,
+    /// Pioneer DJ / AlphaTheta DJM-S11 (`2b73:0037`).
+    DjmS11,
 }
 
 /// A routing control. Pair numbers are one-based USB stereo pairs.
@@ -58,6 +64,9 @@ const V10_PHONO: &[u8] = &[
     0x03, 0x00, 0x02, 0x06, 0x10, 0x07, 0x08, 0x09, 0x0a, 0x21, 0x22,
 ];
 const V10_LINE: &[u8] = &[0x00, 0x02, 0x06, 0x10, 0x07, 0x08, 0x09, 0x0a, 0x21, 0x22];
+// mixer_quirks.c:4273-4279 (snd_djm_opts_s11_cap1/2 and cap3).
+const S11_CHANNEL: &[u8] = &[0x00, 0x03, 0x06, 0x07, 0x08, 0x09, 0x0d];
+const S11_MASTER: &[u8] = &[0x07, 0x08, 0x09, 0x0a, 0x0d, 0x11, 0x12];
 const PLAYBACK: &[u8] = &[0x00, 0x01, 0x04];
 const LEVEL_COMMON: &[&str] = &["-19dB", "-15dB", "-10dB", "-5dB"];
 const LEVEL_V10: &[&str] = &["+15dB", "+12dB", "+9dB", "+6dB", "+3dB", "0dB"];
@@ -72,6 +81,7 @@ impl DjmModel {
             Self::Djm900Nxs2 => "djm-900nxs2",
             Self::Djm750Mk2 => "djm-750mk2",
             Self::DjmV10 => "djm-v10",
+            Self::DjmS11 => "djm-s11",
         }
     }
 
@@ -84,6 +94,7 @@ impl DjmModel {
             "djm-900nxs2" => Some(Self::Djm900Nxs2),
             "djm-750mk2" => Some(Self::Djm750Mk2),
             "djm-v10" => Some(Self::DjmV10),
+            "djm-s11" => Some(Self::DjmS11),
             _ => None,
         }
     }
@@ -97,6 +108,7 @@ impl DjmModel {
             (0x2b73, 0x000a) => Some(Self::Djm900Nxs2),
             (0x2b73, 0x001b) => Some(Self::Djm750Mk2),
             (0x2b73, 0x0034) => Some(Self::DjmV10),
+            (0x2b73, 0x0037) => Some(Self::DjmS11),
             _ => None,
         }
     }
@@ -120,6 +132,8 @@ impl DjmModel {
             (Self::Djm900Nxs2 | Self::Djm750Mk2, 5) => Some(FOUR_MASTER),
             (Self::DjmV10, 1 | 3 | 4 | 6) => Some(V10_PHONO),
             (Self::DjmV10, 2 | 5) => Some(V10_LINE),
+            (Self::DjmS11, 1..=2) => Some(S11_CHANNEL),
+            (Self::DjmS11, 3) => Some(S11_MASTER),
             _ => None,
         }
     }
@@ -237,6 +251,7 @@ mod tests {
             (DjmModel::Djm900Nxs2, "djm-900nxs2", 0x2b73, 0x000a, 5, 0),
             (DjmModel::Djm750Mk2, "djm-750mk2", 0x2b73, 0x001b, 5, 3),
             (DjmModel::DjmV10, "djm-v10", 0x2b73, 0x0034, 6, 0),
+            (DjmModel::DjmS11, "djm-s11", 0x2b73, 0x0037, 3, 0),
         ];
         for (model, key, vendor, product, inputs, outputs) in cases {
             assert_eq!(model.key(), key);
@@ -347,6 +362,14 @@ mod tests {
                     &[3, 0, 2, 6, 16, 7, 8, 9, 10, 33, 34],
                 ],
             ),
+            (
+                DjmS11,
+                &[
+                    &[0, 3, 6, 7, 8, 9, 13],
+                    &[0, 3, 6, 7, 8, 9, 13],
+                    &[7, 8, 9, 10, 13, 17, 18],
+                ],
+            ),
         ];
         for &(model, pairs) in cases {
             for (pair, values) in pairs.iter().enumerate() {
@@ -380,6 +403,7 @@ mod tests {
             DjmModel::Djm900Nxs2,
             DjmModel::Djm750Mk2,
             DjmModel::DjmV10,
+            DjmModel::DjmS11,
         ] {
             let controls = model.controls();
             let expected = if model == DjmModel::DjmV10 {
@@ -420,5 +444,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    // mixer_quirks.c:4273-4286 (snd_djm_ctls_s11), selected for 2b73:0037 at
+    // 4606-4607: the common capture levels, inputs 1-3 at SND_DJM_WINDEX_CAP,
+    // and no playback control.
+    #[test]
+    fn djm_s11_routing_matches_the_pinned_alsa_table() {
+        let model = DjmModel::DjmS11;
+        let controls = model.controls();
+        let labels = |pair: u8| {
+            controls
+                .iter()
+                .find(|c| c.key == DjmControlKey::CaptureSource(pair))
+                .unwrap()
+                .options
+                .iter()
+                .map(|o| o.label)
+                .collect::<Vec<_>>()
+        };
+        let channel = [
+            "Control Tone LINE",
+            "Control Tone PHONO",
+            "Post Fader",
+            "Cross Fader A",
+            "Cross Fader B",
+            "Mic",
+            "Aux",
+        ];
+        assert_eq!(labels(1), channel);
+        assert_eq!(labels(2), channel);
+        assert_eq!(
+            labels(3),
+            [
+                "Cross Fader A",
+                "Cross Fader B",
+                "Mic",
+                "Rec Out",
+                "Aux",
+                "Post Fader Ch1",
+                "Post Fader Ch2",
+            ]
+        );
+        assert_eq!(
+            controls[0]
+                .options
+                .iter()
+                .map(|o| o.label)
+                .collect::<Vec<_>>(),
+            ["-19dB", "-15dB", "-10dB", "-5dB"]
+        );
+        assert_eq!(
+            model.request(DjmControlKey::CaptureLevel, 3),
+            Some((0x0300, 0x8003))
+        );
+        assert_eq!(model.request(DjmControlKey::CaptureLevel, 4), None);
+        // ALSA defaults (1, 1, 3) name these wValues; nothing here applies them.
+        assert_eq!(
+            model.request(DjmControlKey::CaptureSource(1), 1),
+            Some((0x0103, 0x8002))
+        );
+        assert_eq!(
+            model.request(DjmControlKey::CaptureSource(2), 1),
+            Some((0x0203, 0x8002))
+        );
+        assert_eq!(
+            model.request(DjmControlKey::CaptureSource(3), 3),
+            Some((0x030a, 0x8002))
+        );
+        assert_eq!(model.request(DjmControlKey::CaptureSource(4), 0), None);
+        for pair in 1..=3 {
+            assert_eq!(
+                model.request(DjmControlKey::PlaybackDestination(pair), 0),
+                None
+            );
+        }
+        assert_eq!(DjmModel::from_usb_id(0x08e4, 0x0037), None);
+        assert_eq!(DjmModel::from_usb_id(0x2b73, 0x0038), None);
     }
 }
