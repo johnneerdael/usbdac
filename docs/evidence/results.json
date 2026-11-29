@@ -187,7 +187,24 @@
       "revision": "validator app 0.1.23, workspace run 2026-11-28; exact source commit not recorded",
       "source": "docs/evidence/history/validator-a50-pro-macos-20261128.json",
       "log_sha256": "43ea7a66e18ec78f81f34d1e5e78ec547117f24bbc4dce86654e72a5844d80d4",
-      "notes": "2026-11-28 21:05 UTC. First macOS hardware run in this ledger: 2/2 exact legs passed_usb, both bit-perfect with verified clock and payload; 0 underruns, lost frames, short packets or URB timeouts. UAC1 full speed, adaptive, 1 ms service interval, 16-bit stereo at 44.1 and 48 kHz, playback endpoint 0x05. The macOS validator used its administrator-authorized libusb worker. USB transport evidence only; no analog output or DoP decoder lock. The same device was not detected by the Android validator in a separate attempt; see docs/sdk/hardware.md#a50-pro. Summary derived from the exported report; the ZIP is not committed."
+      "notes": "2026-11-28 21:05 UTC. First macOS hardware run in this ledger: 2/2 exact legs passed_usb, both bit-perfect with verified clock and payload; 0 underruns, lost frames, short packets or URB timeouts. UAC1 full speed, adaptive, 1 ms service interval, 16-bit stereo at 44.1 and 48 kHz, playback endpoint 0x05. The macOS validator used its administrator-authorized libusb worker. USB transport evidence only; no analog output or DoP decoder lock. The playback run used a USB 2.0 hub. A later direct power-on check restored USB detection on both hosts. Summary derived from the exported report; the ZIP is not committed."
+    },
+    {
+      "id": "validator-a50-pro-android",
+      "feature": "Validator matrix: PCM 16-bit at 44.1 and 48 kHz, plus converted PCM fallback",
+      "tier": "physical",
+      "status": "historical-pass",
+      "device": "SMSL A50 Pro",
+      "vendor_id": "8888",
+      "product_id": "1719",
+      "bcd_device": "0100",
+      "phone": "OnePlus 15 CPH2747 Android 17 (SDK 37)",
+      "android_build": "OnePlus/CPH2747/OP611FL1:17/CP2A.260605.016/B.R4T3.50a3663-29f0eba-29fce1c:user/release-keys",
+      "oem_profile": null,
+      "revision": "validator app 0.1.23, workspace run 2026-11-29; exact source commit not recorded",
+      "source": "docs/evidence/history/validator-a50-pro-android-20261129.json",
+      "log_sha256": "f628759ad75d2f2d20de8fe7360c37a354b3b7faa36c39e2c1ca27bb0e11a89b",
+      "notes": "2026-11-29 00:13 UTC. USB 2.0 hub. Both exact stereo PCM legs passed bit-perfect with verified clock and payload, clean close and zero underruns, lost frames, short packets or transfer timeouts. 236 additional exact requests were rejected as expected and all 236 converted fallbacks passed USB verification. The direct power-on recovery established detection. The validator suite ran through the hub."
     },
     {
       "id": "qemu-uac1",

@@ -6,7 +6,7 @@ Each entry says what changed, then what that means **in plain terms**.
 
 Several of these came from studying how two other open-source players, Mornye and BitChord, behave with the same DACs. No code from either was used. Each change has a longer entry in [the design decisions](decisions.md), with what each of the three drivers does, the evidence and the public references.
 
-Every item is covered by automated tests. Direct USB PCM has played on seven Android DACs with a OnePlus 15 and on one DAC on Apple Silicon macOS; native DSD has run on three of them. The [validator runs](hardware.md) cover USB delivery, not the analog output. Most of what was added after 0.1.0 has been tested without a DAC only. [Hardware status](evidence.md#hardware-status)
+Every item is covered by automated tests. Direct USB PCM has played on eight DACs with a OnePlus 15 and on the SMSL A50 Pro on Apple Silicon macOS. Native DSD has run on three of the Android DACs. The [validator runs](hardware.md) verify USB delivery. Most of what was added after 0.1.0 has been tested without a DAC only. [Hardware status](evidence.md#hardware-status)
 
 ## Sound that does not drop out
 

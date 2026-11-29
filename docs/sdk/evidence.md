@@ -6,12 +6,12 @@ The [generated status ledger](status.md) is checked against the compiled shipped
 
 ## Hardware status {#hardware-status}
 
-Eight DACs have streamed audio through usbdac. Seven ran on a OnePlus 15
+Eight DACs have streamed audio through usbdac on a OnePlus 15
 (CPH2747, Android 17): the iBasso DC04U, the Hidizs AP80 Pro-X, an SMSL USB
 AUDIO, a Schiit Unison Modius E, a Topping D10 Balanced, a Soundcraft
-Notepad-8FX and an AYINO HD950 reported by Android as a C-Media USB Headphone
-Set. One ran on Apple Silicon macOS: the SMSL A50 Pro. The first two also played
-in earlier builds. Direct USB PCM was played with the DC04U in Flick and with
+Notepad-8FX, an AYINO HD950 reported by Android as a C-Media USB Headphone
+Set, and an SMSL A50 Pro. The A50 Pro also ran on Apple Silicon macOS. The
+DC04U and AP80 Pro-X also played in earlier builds. Direct USB PCM was played with the DC04U in Flick and with
 the AP80 Pro-X in a development build of the SDK sample. The parity build then
 played native DSD64, DSD128 and DSD256 followed by 16-, 24- and 32-bit PCM on
 the AP80 Pro-X, using universal feedback detection. The DC04U also played
@@ -22,9 +22,10 @@ ran its exact-format matrix on four DACs with app 0.1.10
 ([27 November runs](#validator-2026-11-27)). On 28 November 2026 the Android
 validator ran three more devices with app 0.1.22 and 0.1.23, and the macOS
 validator ran the A50 Pro with app 0.1.23
-([28 November runs](#validator-2026-11-28)). Together they are 164 exact-format
-playback cases: 119 PCM, 26 DoP carrier and 19 native DSD. The structured matrix,
-the per-device notes and the A50 Pro diagnosis are on the
+([28 November runs](#validator-2026-11-28)). On 29 November, Android ran the
+[A50 Pro through a USB 2.0 hub](#validator-2026-11-29). The 166 exact-format
+playback cases include 121 PCM, 26 DoP carrier and 19 native DSD. The
+structured matrix, per-device notes and A50 Pro diagnosis are on the
 [hardware validation page](hardware.md).
 
 The earlier usbdac runs are recorded for commits `2f290a1` and `28dbb29`
@@ -98,10 +99,8 @@ a transfer timeout.
 - **SMSL A50 Pro.** UAC1 full speed, adaptive pacing, 1 ms service interval,
   16-bit stereo PCM at 44.1 and 48 kHz on playback interface 1, endpoint `0x05`.
   This is the first macOS hardware run in the checked ledger. Three host-timing
-  stalls were recorded during converted-fallback probes, not on the two exact
-  legs. The same device was not detected by the Android validator in a separate
-  attempt; the [A50 Pro case](hardware.md#a50-pro) records the descriptor and
-  the checks.
+  stalls occurred during converted-fallback probes. Both exact legs completed
+  without those stalls.
 
 What these runs do not show:
 
@@ -112,21 +111,34 @@ What these runs do not show:
 - **Native DSD under the default policy.** On the DC04U and the SMSL USB AUDIO,
   native DSD came from the source-backed `DSD_RAW` rule, which the default
   `VerifiedOnly` policy does not apply.
-- **Anything beyond exact playback.** Implicit feedback, capture, the admission
-  probes, converted fallback, standard routing and other host routes were not
-  established as physical results by these exact legs. The A50 Pro macOS run
-  did exercise admission and fallback; its exact legs are counted here, the
-  fallback observations are not a source-bit-perfect claim.
+- **Other stream paths.** Implicit feedback, capture, standard routing and
+  other host routes still need physical verification. The A50 Pro macOS run
+  included admission and fallback probes outside the exact matrix.
+
+### Validator run, 29 November 2026 {#validator-2026-11-29}
+
+The OnePlus 15 (CPH2747, Android 17, SDK 37) and validator 0.1.23 ran the
+SMSL A50 Pro (`8888:1719`, `0x0100`) downstream of a USB 2.0 hub. Both exact
+16-bit stereo PCM legs at 44.1 and 48 kHz passed bit-perfect with verified
+clock and payload. Both closed cleanly with zero underruns, lost frames, short packets
+or transfer timeouts. All 236 additional exact requests were rejected as
+expected. All 236 converted fallbacks passed USB verification, including six
+classified as lossless and 230 as lossy. Those fallback results verify the
+converted USB payload. The duplex attempt fell back to playback before
+recording samples.
+
+The [A50 Pro hardware record](hardware.md#a50-pro) describes the initial
+attachment failure and subsequent direct USB-C discovery after power-on on
+both hosts.
 
 The ledger keeps one summary per run in
-`docs/evidence/history/validator-*-20261127.json` and
-`validator-*-20261128.json`. Each summary records the report digest and is itself
-checked by digest (`validator-dc04u`, `validator-smsl`, `validator-modius-e`,
+`docs/evidence/history/validator-*.json`. Each summary records its report digest and
+is itself checked by digest (`validator-dc04u`, `validator-smsl`, `validator-modius-e`,
 `validator-ap80`, `validator-topping-d10`, `validator-notepad-8fx`,
-`validator-ayino-hd950` and `validator-a50-pro-macos` in the
-[status ledger](status.md)). The ZIPs are not committed because they contain
-debug logs. The rows are `historical-pass`, not `passed`, because the source
-revision and Android build were not recorded.
+`validator-ayino-hd950`, `validator-a50-pro-macos`, and
+`validator-a50-pro-android` in the [status ledger](status.md)). The ZIPs contain
+debug logs and are kept outside the repository. The rows are `historical-pass`
+because the exact source revisions are unavailable.
 
 The [generated capability and evidence table](status.md#implementation-boundaries)
 is the current summary. It separates historical physical runs, virtual results
@@ -217,7 +229,7 @@ The [implementation ledger](https://github.com/johnneerdael/android-usbdac/blob/
 records the guest setup and validation scope. This was a virtual device on a Linux
 guest. It says nothing about a phone, a real DAC or any other transfer mode.
 
-The seven OnePlus 15 runs, the A50 Pro macOS run, and the Flick results remain
+The eight OnePlus 15 runs, the A50 Pro macOS run, and the Flick results remain
 the hardware evidence in this ledger. UAC3 and BADD streaming,
 PCM capture and duplex, standard routing controls, implicit feedback, DoP
 decoder lock and broader device compatibility still need physical acceptance.
