@@ -2906,11 +2906,17 @@ pub(super) fn adc3_capture_candidates(
 /// Standalone capture keeps its transaction on the owning lease; never consult
 /// or replace playback's pending NEGOTIATED plan. Try every exact current route
 /// before considering bounded writable selector alternatives.
+///
+/// The `bool` is whether this selection sent the source an acknowledged rate
+/// SET on the current route: the activation's read-only check after the
+/// switch counts it as the attempt, as UAC2 capture counts its owner's SET
+/// (CAP2-2), so the host's opt-outs admit an unusable read-back there. A
+/// selector transaction reports `false` (it keeps its strict rule).
 pub(super) fn select_standalone_adc3_capture(
     claimed: &ClaimedHandle,
     config: &ConfigDescriptor,
     request: &crate::capture::CaptureRequest,
-) -> Result<Option<(IsoStreamCandidate, Adc3Route)>, String> {
+) -> Result<Option<(IsoStreamCandidate, Adc3Route, bool)>, String> {
     let speed = resolve_device_speed(&claimed.handle.device());
     let matches = |candidate: &IsoStreamCandidate, route: &Adc3Route| {
         let Ok(map) = capture_channel_map(route) else {
@@ -2989,22 +2995,21 @@ pub(super) fn select_standalone_adc3_capture(
         // Only a clean live bitmap rejection permits another candidate. Keep
         // control failures distinct, but restore the exact clock before either
         // retrying or returning the failure.
-        let availability =
-            if adc3_capture_clock(&claimed.handle, &pair.1, request.sample_rate, true, false)
-                .is_ok()
-            {
-                let availability = if pair.1.profile == wire::FunctionProfile::Full {
-                    claimed.alternate_is_available(pair.1.interface, pair.1.alt)
-                } else {
-                    Ok(true)
-                };
-                if matches!(&availability, Ok(true)) {
-                    return Ok(Some(pair));
-                }
-                Some(availability)
+        let availability = if let Ok(admission) =
+            adc3_capture_clock(&claimed.handle, &pair.1, request.sample_rate, true, false)
+        {
+            let availability = if pair.1.profile == wire::FunctionProfile::Full {
+                claimed.alternate_is_available(pair.1.interface, pair.1.alt)
             } else {
-                None
+                Ok(true)
             };
+            if matches!(&availability, Ok(true)) {
+                return Ok(Some((pair.0, pair.1, admission.reading.programmed)));
+            }
+            Some(availability)
+        } else {
+            None
+        };
         if let Some(frequency) = frequency {
             if let Err(error) = verify_adc3_rate_route(&claimed.handle, &pair.1).and_then(|()| {
                 restore_adc3_frequency(
@@ -3048,7 +3053,7 @@ pub(super) fn select_standalone_adc3_capture(
                         Ok(true)
                     };
                     if matches!(&availability, Ok(true)) {
-                        return Ok(Some(pair));
+                        return Ok(Some((pair.0, pair.1, false)));
                     }
                     // Retain acquired power while handing back the selector
                     // and source-frequency transaction before the next choice.

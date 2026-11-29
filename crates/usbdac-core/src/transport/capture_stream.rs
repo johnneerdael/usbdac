@@ -3094,12 +3094,19 @@ pub(crate) fn open_capture(
         )
     });
     let current = candidates.first().cloned();
+    // An acknowledged SET the ADC3 selection sent, which the activation's
+    // read-only check after the switch counts as the attempt (as UAC2 counts
+    // its route owner's, CAP2-2).
+    let mut adc3_selection_programmed = false;
     let mut endpoint = if vendor_profile.is_some() || current.as_ref().is_some_and(|candidate| candidate.protocol != 0x30) {
         current
     } else {
         adc3::select_standalone_adc3_capture(owner.claimed(), &config, request)
             .map_err(Error::Control)?
-            .map(|(candidate, route)| adc3_capture_endpoint(config.number(), request.sample_rate, candidate, route))
+            .map(|(candidate, route, programmed)| {
+                adc3_selection_programmed = programmed;
+                adc3_capture_endpoint(config.number(), request.sample_rate, candidate, route)
+            })
             .transpose().map_err(Error::Control)?
     }.ok_or_else(|| Error::Unsupported {
         reason: "no claimed standard PCM IN alternate matches the exact capture rate, width and channel map".into(), offered: vec![] })?;
@@ -3190,10 +3197,11 @@ pub(crate) fn open_capture(
             .clock_route
             .as_ref()
             .map(|route| route.expected_active_source()),
-        owner
-            .clock_route
-            .as_ref()
-            .is_some_and(|route| route.programmed()),
+        adc3_selection_programmed
+            || owner
+                .clock_route
+                .as_ref()
+                .is_some_and(|route| route.programmed()),
     )?
     else {
         // The owner still holds the clock lease and retires it normally. A
