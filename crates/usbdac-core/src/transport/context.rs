@@ -43,6 +43,8 @@ pub(crate) struct SessionContext {
     pub(super) routing: Arc<Mutex<Option<routing_hw::RecordedRouting>>>,
     pub(crate) routing_hand_back: AtomicU32,
     pub(super) routing_report: Arc<Mutex<Option<routing_hw::RoutingHandBackReport>>>,
+    /// This attachment's CTL_MSG_DELAY gap across threads (`class_gap`).
+    pub(super) class_gap: Arc<class_gap::ClassGap>,
 }
 impl SessionContext {
     #[cfg(test)]
@@ -77,6 +79,7 @@ impl SessionContext {
             routing: Arc::new(Mutex::new(None)),
             routing_hand_back: AtomicU32::new(0),
             routing_report: Arc::new(Mutex::new(None)),
+            class_gap: Arc::new(class_gap::ClassGap::new()),
         })
     }
     pub(crate) fn reserve(fd: RawFd) -> Result<Arc<Self>, Error> {

@@ -78,15 +78,24 @@ fn collection(extra: &[u8]) -> Option<Collection> {
     })
 }
 
+/// Whether an interface alternate is a UAC1 AudioControl alternate zero, with
+/// its protocol byte read as Linux's mixer reads it: an unknown byte is UAC1
+/// (mixer.c:3916-3926, card.c:341-350; `scan::alsa_ac_protocol`).
+fn is_uac1_control_alt(setting: u8, class: u8, subclass: u8, raw_protocol: u8) -> bool {
+    setting == 0 && class == 1 && subclass == 1 && super::scan::alsa_ac_protocol(raw_protocol) == 0
+}
+
 /// A streaming interface belongs to exactly one UAC1 AC alternate-zero header.
 pub(super) fn collection_owner(config: &rusb::ConfigDescriptor, stream: u8) -> Option<u8> {
     let mut owner = None;
     for interface in config.interfaces() {
         for ac in interface.descriptors().filter(|ac| {
-            ac.setting_number() == 0
-                && ac.class_code() == 1
-                && ac.sub_class_code() == 1
-                && ac.protocol_code() == 0
+            is_uac1_control_alt(
+                ac.setting_number(),
+                ac.class_code(),
+                ac.sub_class_code(),
+                ac.protocol_code(),
+            )
         }) {
             if collection(ac.extra()).is_some_and(|collection| collection.streams.contains(&stream))
             {
@@ -98,6 +107,21 @@ pub(super) fn collection_owner(config: &rusb::ConfigDescriptor, stream: u8) -> O
         }
     }
     owner
+}
+
+/// VOL-10 of the 2026-11-28 grounding review: the units a UAC1 status packet
+/// names. ALSA takes every status word whose originator is the AudioControl
+/// interface (bStatusType D3..0 = 0) and, unless D6 says memory changed,
+/// notifies the controls of the unit bOriginator names (mixer.c:3813-3828,
+/// snd_usb_mixer_notify_id; UAC1 §3.7.1.2 Table 3-1, uac1_audio10.txt:1313-1341:
+/// "If the originator is the AudioControl interface, the bOriginator field
+/// contains the TerminalID or UnitID of the Entity that caused the interrupt").
+pub(super) fn uac1_entity_notifications(packet: &[u8]) -> Vec<u8> {
+    packet
+        .chunks_exact(2)
+        .filter(|word| word[0] & 0x0f == 0 && word[0] & 0x40 == 0 && word[1] != 0)
+        .map(|word| word[1])
+        .collect()
 }
 
 pub(super) struct Uac1Status {
@@ -290,6 +314,19 @@ impl Uac1Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_audio_control_alternate_with_an_unknown_protocol_is_a_uac1_owner() {
+        // mixer.c:3916-3926: an unknown AudioControl protocol is UAC1.
+        for raw in [0x00, 0x01, 0x10, 0xff] {
+            assert!(is_uac1_control_alt(0, 1, 1, raw), "{raw:#x}");
+        }
+        assert!(!is_uac1_control_alt(0, 1, 1, 0x20));
+        assert!(!is_uac1_control_alt(0, 1, 1, 0x30));
+        assert!(!is_uac1_control_alt(1, 1, 1, 0));
+        assert!(!is_uac1_control_alt(0, 1, 2, 0));
+        assert!(!is_uac1_control_alt(0, 0xff, 1, 0));
+    }
 
     fn extra() -> Vec<u8> {
         // One AS interface, two terminals and an unrelated Feature Unit.

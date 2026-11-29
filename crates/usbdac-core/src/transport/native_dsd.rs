@@ -77,8 +77,8 @@ fn builtin_layout(id: UsbIdentity) -> Option<(u8, bool)> {
     }
 }
 
-// DEVICE_FLG and VENDOR_FLG RAW_DATA facts from Linux v7.3 quirks.c,
-// c03c1a14507dfaf8b856c2608f9ac216021fc222, lines 2426-2646.
+// DEVICE_FLG and VENDOR_FLG RAW_DATA facts from the pinned quirks.c
+// (references/linux, 7cd8495c0f16), quirk_flags_table lines 2484-2952.
 // Upstream stops at the first exact row, even when that row omits RAW_DATA.
 // These defaults interpret descriptors; explicit host policy remains separate.
 #[cfg(test)]
@@ -98,8 +98,12 @@ fn raw_data_device(id: UsbIdentity) -> bool {
         | (0x21b4, 0x0230) // Ayre QB-9 Twenty
         | (0x21b4, 0x0232) // Ayre QX-5 Twenty
         | (0x22e8, 0xca10) // Cambridge Audio streamers
+        | (0x262a, 0x0001) // Fosi Audio DS2, quirks.c:2811
         | (0x262a, 0x9302) // ddHiFi TC44C
-        | (0x32bb, 0x0004) => return true, // HiBy FC4
+        | (0x262a, 0x1a0b) // iBasso Macaron, quirks.c:2815
+        | (0x32bb, 0x0004) // HiBy FC4
+        | (0x3302, 0x39c3) // NiceHCK Octave, quirks.c:2853
+        | (0x35d8, 0x011d) => return true, // MOONDROP DAWN PRO2, quirks.c:2859
         _ => {}
     }
     // Vendor membership alone neither guesses a chipset nor authorizes writes.
@@ -472,6 +476,8 @@ pub(super) fn itf_class_control_delay(_handle: &DeviceHandle<Context>) {
 pub(super) fn class_control_delay() {
     let delay = settings().control_delay_us();
     if delay > 0 {
+        // The stream's status monitor keeps the same gap (class_gap).
+        super::class_gap::device_class_gap().note(Instant::now(), Duration::from_micros(delay));
         thread::sleep(Duration::from_micros(delay));
     }
 }
@@ -485,14 +491,11 @@ pub(super) fn itf_interface_delay(_device: &Device<Context>, _interface: u8) {
 
 fn identity(device: &Device<Context>) -> Option<UsbIdentity> {
     let d = device.device_descriptor().ok()?;
-    let v = d.device_version();
     Some(UsbIdentity {
         vendor: d.vendor_id(),
         product: d.product_id(),
-        revision: (u16::from(v.major() / 10) << 12)
-            | (u16::from(v.major() % 10) << 8)
-            | (u16::from(v.minor()) << 4)
-            | u16::from(v.sub_minor()),
+        // LIFE-7: the raw bcdDevice, not rusb's decimal Version.
+        revision: super::usbfs::device_revision(device),
     })
 }
 
@@ -1141,6 +1144,11 @@ mod tests {
             (0x21b4, 0x0230),
             (0x21b4, 0x0232),
             (0x262a, 0x9302),
+            // FMT-4: the DSD_RAW rows v7.3 lacked (quirks.c:2811-2860).
+            (0x262a, 0x0001),
+            (0x262a, 0x1a0b),
+            (0x3302, 0x39c3),
+            (0x35d8, 0x011d),
         ] {
             let id = UsbIdentity {
                 vendor,

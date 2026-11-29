@@ -87,6 +87,33 @@ impl ChannelMap {
         Self::from_mask(channels, mask, 27)
     }
 
+    /// FMT-5: a UAC1 wChannelConfig read from a device descriptor as Linux's
+    /// `convert_chmap` reads it (`references/linux/sound/usb/stream.c:303-317`):
+    /// set bits are labelled in order until `channels` positions exist, bits
+    /// past the defined table (reserved D12..15) are ignored, and the
+    /// remaining channels are unnamed. [`Self::uac1`] stays strict.
+    pub(crate) fn uac1_descriptor(channels: u16, mask: u16) -> Result<Self, CaptureError> {
+        Self::from_truncated_mask(channels, u32::from(mask), 12)
+    }
+
+    /// FMT-5: the UAC2 counterpart of [`Self::uac1_descriptor`]. Reserved bits
+    /// D27..30 and D31 (non-predefined positions) are not in Linux's table, so
+    /// they name no position and refuse nothing.
+    pub(crate) fn uac2_descriptor(channels: u16, mask: u32) -> Result<Self, CaptureError> {
+        Self::from_truncated_mask(channels, mask, 27)
+    }
+
+    fn from_truncated_mask(channels: u16, mask: u32, bits: u32) -> Result<Self, CaptureError> {
+        let mut kept = 0u32;
+        for bit in (0..bits).filter(|bit| mask & (1 << bit) != 0) {
+            if kept.count_ones() == u32::from(channels) {
+                break;
+            }
+            kept |= 1 << bit;
+        }
+        Self::from_mask(channels, kept, bits)
+    }
+
     fn from_mask(channels: u16, mask: u32, bits: u32) -> Result<Self, CaptureError> {
         use ChannelPosition::*;
         // USB bit order is the wire channel order. Keep labels explicit instead
@@ -319,9 +346,23 @@ impl CaptureStats {
         }
         for (length, packet) in submitted.iter().zip(packets) {
             if !packet.succeeded {
+                // CAP-4: an error status is counted, and the packet's whole
+                // frames are still kept, as `retire_capture_urb` only logs the
+                // status and copies the bytes (`pcm.c:1335-1373`).
                 self.failed_packets = self.failed_packets.saturating_add(1);
-            } else if packet.actual_bytes > *length || packet.actual_bytes % frame_bytes != 0 {
+                self.captured_frames = self.captured_frames.saturating_add(
+                    (packet.whole_frame_bytes(*length, frame_bytes) / frame_bytes) as u64,
+                );
+            } else if packet.actual_bytes > *length {
                 self.malformed_packets = self.malformed_packets.saturating_add(1);
+            } else if packet.actual_bytes % frame_bytes != 0 {
+                // CAP-4: the packet stays malformed, but its whole frames are
+                // kept, as `retire_capture_urb` trims to whole frames
+                // (`references/linux/sound/usb/pcm.c:1364-1366`).
+                self.malformed_packets = self.malformed_packets.saturating_add(1);
+                self.captured_frames = self
+                    .captured_frames
+                    .saturating_add((packet.actual_bytes / frame_bytes) as u64);
             } else if packet.actual_bytes == 0 {
                 self.empty_packets = self.empty_packets.saturating_add(1);
             } else {
@@ -352,6 +393,24 @@ pub struct CapturePacket {
     pub succeeded: bool,
 }
 
+impl CapturePacket {
+    /// Bytes of this packet that enter the capture queue: its whole frames.
+    ///
+    /// CAP-4: a packet is trimmed to whole frames and kept, as
+    /// `retire_capture_urb` does (`references/linux/sound/usb/pcm.c:1364-1366`,
+    /// `frames = bytes / stride; bytes = frames * stride`); a packet longer
+    /// than its request is dropped (`pcm.c:1340-1345`). A packet with an error
+    /// status is kept the same way, as Linux only logs the status and still
+    /// copies its bytes (`pcm.c:1336-1339`, no `continue`). It is counted in
+    /// `failed_packets`, and the rate proof leaves it out of its measurement.
+    pub(crate) fn whole_frame_bytes(&self, submitted: usize, frame_bytes: usize) -> usize {
+        if self.actual_bytes > submitted || frame_bytes == 0 {
+            return 0;
+        }
+        self.actual_bytes - self.actual_bytes % frame_bytes
+    }
+}
+
 /// Fixed-capacity queue of interleaved wire frames. Configure once before
 /// transfer submission; retain newest frames when the reader falls behind.
 pub struct CaptureBuffer {
@@ -376,6 +435,7 @@ pub struct DacCaptureStream {
     alternate: u8,
     endpoint: u8,
     configuration: u8,
+    rate_verified: bool,
     handle: parking_lot::Mutex<crate::transport::capture_stream::CaptureHandle>,
 }
 
@@ -391,6 +451,7 @@ impl DacCaptureStream {
             alternate: handle.endpoint.alternate,
             endpoint: handle.endpoint.address,
             configuration: handle.endpoint.configuration,
+            rate_verified: handle.rate_verified,
             handle: parking_lot::Mutex::new(handle),
         }
     }
@@ -409,6 +470,15 @@ impl DacCaptureStream {
     }
     pub fn configuration_id(&self) -> u8 {
         self.configuration
+    }
+    /// True when the capture rate is known: the device read back the
+    /// requested rate, the alternate has one fixed rate, or the live rate
+    /// proof measured it before any frame was delivered. False when the
+    /// stream opened in the rate-unverified tier (a UAC 1.0 endpoint whose
+    /// rate SET was acknowledged but could not be read back, for example on
+    /// a `GET_SAMPLE_RATE` device) and for a vendor rate request.
+    pub fn rate_verified(&self) -> bool {
+        self.rate_verified
     }
 
     /// Return whole wire frames copied. An active empty stream returns zero.
@@ -538,12 +608,9 @@ impl CaptureBuffer {
             let frame_bytes = self.format.bytes_per_frame();
             let mut offset = 0;
             for (length, packet) in submitted.iter().zip(packets) {
-                if packet.succeeded
-                    && packet.actual_bytes <= *length
-                    && packet.actual_bytes % frame_bytes == 0
-                    && packet.actual_bytes != 0
-                {
-                    self.push_frames(&data[offset..offset + packet.actual_bytes]);
+                let bytes = packet.whole_frame_bytes(*length, frame_bytes);
+                if bytes != 0 {
+                    self.push_frames(&data[offset..offset + bytes]);
                 }
                 offset += length;
             }
@@ -776,6 +843,46 @@ mod tests {
         assert_eq!(stats.captured_frames, 1);
         assert_eq!(stats.device_position_frames(), 11);
         assert_eq!(stats.overrun_frames, 0);
+    }
+
+    #[test]
+    fn a_ragged_packet_and_an_error_packet_keep_their_whole_frames() {
+        // CAP-4: pcm.c:1364-1366 (retire_capture_urb) trims a packet to whole
+        // frames (`frames = bytes / stride; bytes = frames * stride`) and keeps
+        // them, and only logs an error status (pcm.c:1336-1339, no
+        // `continue`). 16-bit stereo: four-byte frames.
+        let mut queue = CaptureBuffer::new(format(16, 2, 2), 8).unwrap();
+        let data: Vec<u8> = (1..=32).collect();
+        queue
+            .ingest_completion(
+                &data,
+                &[8, 8, 8, 8],
+                // Packet 0: one frame plus a two-byte tail. Packet 1: an error
+                // status with two whole frames, kept and counted as failed.
+                // Packet 2: an error status with a one-byte tail, trimmed.
+                // Packet 3: an error status longer than its request, dropped
+                // (pcm.c:1340-1345).
+                &[
+                    packet(8, 6, true),
+                    packet(8, 8, false),
+                    packet(8, 5, false),
+                    packet(8, 9, false),
+                ],
+                true,
+                0,
+            )
+            .unwrap();
+        let stats = queue.stats();
+        assert_eq!(stats.malformed_packets, 1);
+        assert_eq!(stats.failed_packets, 3);
+        assert_eq!(stats.captured_frames, 4);
+        assert_eq!(stats.device_position_frames(), 4);
+        let mut out = [0; 32];
+        assert_eq!(queue.read(&mut out).unwrap(), 4);
+        assert_eq!(
+            out[..16],
+            [1, 2, 3, 4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        );
     }
 
     #[test]

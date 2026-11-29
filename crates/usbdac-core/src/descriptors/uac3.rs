@@ -69,7 +69,11 @@ pub fn parse_as_header(data: &[u8]) -> Result<AsHeader, DescriptorError> {
         return Err(invalid("zero AS cluster ID"));
     }
     let formats = u64::from_le_bytes(d[10..18].try_into().unwrap());
-    if formats == 0 || d[18] == 0 || d[19] == 0 || u16::from(d[19]) > u16::from(d[18]) * 8 {
+    // bmFormats 0 and a bBitResolution wider than bSubslotSize * 8 are decoded
+    // as they are (DESC2-6): Linux plays both (format 0 as PCM,
+    // references/linux/sound/usb/format.c:91-97; the container from the
+    // subslot, 72-75 and 105-130), and the transport reads them that way.
+    if d[18] == 0 || d[19] == 0 {
         return Err(invalid("invalid AS format geometry"));
     }
     Ok(AsHeader {
@@ -302,9 +306,11 @@ impl ClockSource {
 pub fn parse_clock_source(data: &[u8]) -> Result<ClockSource, DescriptorError> {
     let d = descriptor(data, 0x0b, 12)?;
     entity(d[3])?;
-    if d[4] & !3 != 0 || d[4] == 2 {
-        return Err(invalid("invalid ADC3 clock attributes"));
-    }
+    // CAP-U3: bmAttributes D7..2 are reserved and D1 needs D0
+    // (uac3_audio30.txt:4129-4130), but nothing here acts on them, and Linux
+    // reads only D1..0 of a UAC2 source (references/linux/sound/usb/clock.c:205)
+    // and never refuses a clock over them. A source that breaks the rule is
+    // kept as described, so it cannot refuse a stream it may not even be on.
     Ok(ClockSource {
         id: d[3],
         attributes: d[4],
@@ -406,7 +412,11 @@ pub fn parse_feature_unit(data: &[u8]) -> Result<FeatureUnit, DescriptorError> {
         return Err(invalid("truncated ADC3 feature unit"));
     }
     let length = usize::from(data[0]);
-    if length < 11 || (length - 7) % 4 != 0 {
+    // VOL-11 of the 2026-11-28 grounding review: ALSA requires the header,
+    // bmaControls(0) and wFeatureDescrStr (validate.c:213-221,
+    // validate_uac3_feature_unit) and counts the control words by integer
+    // division (mixer.c:2239-2243, "channels = (ftr->bLength - 7) / 4 - 1").
+    if length < 11 {
         return Err(invalid("invalid ADC3 feature control words"));
     }
     let d = descriptor(data, 7, length)?;
@@ -415,9 +425,8 @@ pub fn parse_feature_unit(data: &[u8]) -> Result<FeatureUnit, DescriptorError> {
     Ok(FeatureUnit {
         id: d[3],
         source_id: d[4],
-        controls: (5..length - 2)
-            .step_by(4)
-            .map(|at| Controls(le32(d, at)))
+        controls: (0..(length - 7) / 4)
+            .map(|word| Controls(le32(d, 5 + word * 4)))
             .collect(),
         string_id: le16(d, length - 2),
     })
@@ -692,22 +701,28 @@ pub fn parse_cluster(data: &[u8], expected: ClusterHeader) -> Result<Cluster, De
                 if common_done || current.is_some() || !channels.is_empty() {
                     return Err(invalid("common segment inside channel block"));
                 }
-                if d[2] == 1 && length != 5 {
+                if d[2] == 1 && length < 5 {
                     return Err(invalid("invalid cluster description length"));
                 }
                 common = true;
                 block_open = true;
             }
             0x20 | 0x21 => {
-                if common || current.is_some() {
-                    return Err(invalid(
-                        "unterminated common block or duplicate channel identity",
-                    ));
+                // CAP-U3: Linux needs no End segment; it takes each
+                // Information segment as the next channel
+                // (references/linux/sound/usb/stream.c:345-361,
+                // convert_chmap_v3). A new identity closes an open Common
+                // Block or channel block, and too many channels still fail.
+                common = false;
+                if let Some(channel) = current.take() {
+                    channels.push(channel);
                 }
                 common_done = true;
                 block_open = true;
+                // A longer segment keeps its defined fields; Linux only needs
+                // `cs_len >= sizeof(*is)` (stream.c:364-365).
                 current = Some(if d[2] == 0x20 {
-                    if length != 6 {
+                    if length < 6 {
                         return Err(invalid("invalid channel information length"));
                     }
                     Channel::Information {
@@ -716,7 +731,7 @@ pub fn parse_cluster(data: &[u8], expected: ClusterHeader) -> Result<Cluster, De
                         group: d[5],
                     }
                 } else {
-                    if length != 7 {
+                    if length < 7 {
                         return Err(invalid("invalid ambisonic segment length"));
                     }
                     Channel::Ambisonic {
@@ -732,20 +747,33 @@ pub fn parse_cluster(data: &[u8], expected: ClusterHeader) -> Result<Cluster, De
                 if common {
                     return Err(invalid("channel segment inside common block"));
                 }
-                if d[2] == 0x22 && length != 5 {
+                if d[2] == 0x22 && length < 5 {
                     return Err(invalid("invalid channel description length"));
                 }
                 common_done = true;
                 block_open = true;
             }
-            _ => return Err(invalid("reserved cluster segment type")),
+            // CAP-U3: a reserved segment type is skipped by its wLength, as
+            // Linux skips every segment but Information (stream.c:345-361);
+            // it is never read as a channel identity.
+            _ => {
+                if !common {
+                    common_done = true;
+                    block_open = true;
+                }
+            }
         }
         if channels.len() > count {
             return Err(invalid("too many cluster channel blocks"));
         }
         at += length;
     }
-    if block_open || common || current.is_some() || channels.len() != count {
+    // The descriptor's end closes a last channel block that has its identity.
+    if let Some(channel) = current.take() {
+        channels.push(channel);
+        block_open = false;
+    }
+    if block_open || common || channels.len() != count {
         return Err(invalid("unterminated or missing cluster blocks"));
     }
     Ok(Cluster {

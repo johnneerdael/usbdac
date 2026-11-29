@@ -12,7 +12,7 @@ class UsbInterfacesTest {
         val idle = InterfaceInfo(0, 0, 0xff, 0, false)
         val active = InterfaceInfo(0, 1, 0xff, 0, true, true)
         for ((vendor, product) in listOf(0x2b73 to 0x000a, 0x2b73 to 0x0034,
-            0x08e4 to 0x017f, 0x08e4 to 0x0163, 0x2b73 to 0x0013)) {
+            0x08e4 to 0x017f, 0x08e4 to 0x0163, 0x2b73 to 0x0013, 0x08e4 to 0x0191)) {
             assertTrue(isVendorPcmCandidate(vendor, product))
             assertTrue(isVendorPcmCaptureCandidate(vendor, product))
             fun plan(values: List<InterfaceInfo>, ids: List<Int> = listOf(0)) =
@@ -101,6 +101,54 @@ class UsbInterfacesTest {
         assertEquals(listOf(0, 2), planCaptureClaims(standardAudio, listOf(0), listOf(2))!!.allIds)
         val separateAudioFunction = standardAudio.map { it.copy(id = it.id + 2) }
         assertFalse(hasConfigurationCapture(vendorInterfaces + separateAudioFunction, 0x2b73, 0x000e))
+    }
+
+    @Test
+    fun djmS11ClaimsItsMixerCardInterfaceAndItsSplitOutputAndInputInterfaces() {
+        // quirks-table.h:3616-3682: the standard mixer on 0, OUT 0x01 on 1, IN 0x82 on 2, an
+        // ignored AudioControl on 3, MIDI on 4 and HID on 5. snd-usb-audio builds the card on 0
+        // and attaches 1-5 to it as USB_AUDIO_IFACE_UNUSED (quirks.c:58-69), whose disconnect does
+        // nothing (card.c:1137-1138): only taking 0 tears the card down, so 0 is claimed first.
+        val mixer = InterfaceInfo(0, 0, 0xff, 0, false)
+        val outputIdle = InterfaceInfo(1, 0, 0xff, 0, false)
+        val output = InterfaceInfo(1, 1, 0xff, 0, true)
+        val inputIdle = InterfaceInfo(2, 0, 0xff, 0, false)
+        val input = InterfaceInfo(2, 1, 0xff, 0, false, true)
+        val interfaces = listOf(mixer, outputIdle, output, inputIdle, input, control(3),
+            InterfaceInfo(4, 0, 0xff, 0x03, false), hid(5))
+        assertTrue(isVendorPcmCandidate(0x2b73, 0x0037))
+        assertTrue(isVendorPcmCaptureCandidate(0x2b73, 0x0037))
+        assertFalse(isVendorPcmCandidate(0x08e4, 0x0037))
+        assertFalse(isVendorPcmCandidate(0x2b73, 0x0038))
+        val plan = planVendorPcmClaims(interfaces, 0x2b73, 0x0037)!!
+        assertEquals(listOf(0), plan.controlIds)
+        assertEquals(listOf(1, 2), plan.streamingIds)
+        assertEquals(listOf(0, 1, 2), plan.allIds)
+        assertEquals(setOf(0, 1, 2), plan.vendorPrimaryIds)
+        assertTrue(hasConfigurationCapture(interfaces, 0x2b73, 0x0037))
+        fun plan(values: List<InterfaceInfo> = interfaces, ids: List<Int> = listOf(0, 1, 2)) =
+            planVendorPcmClaims(values, 0x2b73, 0x0037, ids)
+        for (ids in listOf(emptyList(), listOf(0), listOf(1), listOf(2), listOf(1, 2), listOf(0, 1), listOf(0, 2),
+            listOf(0, 1, 1, 2), listOf(0, 1, 2, 3), listOf(0, 1, 2, 4))) {
+            assertNull(plan(ids = ids))
+        }
+        assertEquals(listOf(0, 1, 2), plan(ids = listOf(2, 1, 0))!!.allIds)
+        assertEquals(listOf(0, 1, 2), plan(interfaces + input.copy(alternateSetting = 2))!!.allIds)
+        // The class of interface 0 is not in the pinned source: any class is the card interface.
+        assertEquals(listOf(0, 1, 2), plan(interfaces - mixer + control(0))!!.allIds)
+        // Without interface 0 the composite builds the card elsewhere; this model does not apply.
+        assertNull(plan(interfaces - mixer))
+        assertNull(plan(interfaces.filterNot { it.id == 2 }))
+        assertNull(plan(interfaces + input))
+        assertNull(plan(interfaces + inputIdle))
+        assertNull(plan(interfaces - output + output.copy(hasIsochronousIn = true)))
+        assertNull(plan(interfaces - input + input.copy(hasIsochronousOut = true)))
+        assertNull(plan(interfaces - input + input.copy(interfaceClass = 1)))
+        assertNull(plan(interfaces - outputIdle + outputIdle.copy(interfaceClass = 1)))
+        assertNull(plan(interfaces - inputIdle + inputIdle.copy(hasIsochronousIn = true)))
+        // The directions swapped between the two interfaces is not this layout.
+        assertNull(plan(listOf(mixer, outputIdle, output.copy(hasIsochronousOut = false, hasIsochronousIn = true),
+            inputIdle, input.copy(hasIsochronousOut = true, hasIsochronousIn = false))))
     }
 
     @Test

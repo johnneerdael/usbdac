@@ -317,6 +317,7 @@ fn register_device_mode(device: UsbDevice, mode: RegistrationMode) -> Result<(),
         bit_perfect_verified: false,
         software_volume_active: false,
         unsynchronized_async: false,
+        pcm_truncated: false,
         hardware_volume_control: None,
         hardware_volume_generation: HARDWARE_VOLUME_GENERATION.fetch_add(1, Ordering::Relaxed),
         hardware_volume_error: None,
@@ -390,6 +391,13 @@ pub(super) fn set_usb_stream_stable(stable: bool) {
 pub(super) fn set_unsynchronized_async(active: bool) {
     if let Some(state) = SESSION_STATE.lock().as_mut() {
         state.unsynchronized_async = active;
+    }
+}
+
+pub(super) fn set_pcm_truncated(truncated: bool) {
+    if let Some(state) = SESSION_STATE.lock().as_mut() {
+        state.pcm_truncated = truncated;
+        state.bit_perfect_verified = direct_path_is_bit_perfect(state);
     }
 }
 
@@ -477,12 +485,24 @@ pub(super) fn set_clock_verification(
     if let Some(state) = SESSION_STATE.lock().as_mut() {
         state.clock_control_attempted = attempted;
         state.clock_control_succeeded = succeeded;
-        state.clock_verification_passed = passed;
+        // A SWAP_RATES device is never rate-verified, whichever path reports
+        // (references/linux/sound/usb/clock.c:672-677).
+        state.clock_verification_passed = passed && !super::clock::swap_base_rates();
         if let Some(clock_status) = state.clock_status.as_mut() {
             clock_status.reported_sample_rate = reported_sample_rate;
         }
         state.bit_perfect_verified = direct_path_is_bit_perfect(state);
     }
+}
+
+/// Whether this session's playback open sent its clock an acknowledged rate
+/// SET (`set_clock_verification`). A duplex capture on the same clock counts
+/// that SET as the attempt its rate gate needs (CAP2-2).
+pub(super) fn playback_clock_set_acknowledged() -> bool {
+    SESSION_STATE
+        .lock()
+        .as_ref()
+        .is_some_and(|state| state.clock_control_attempted && state.clock_control_succeeded)
 }
 
 pub(super) fn invalidate_clock_verification() {
@@ -528,9 +548,13 @@ pub(super) fn bit_perfect_blocker(state: &SessionState) -> Option<BitPerfectBloc
     // feedback, no lost audio (checked above), and a live wire payload that
     // passed the audit (the PCM payload audit, or for DSD the DoP-marker /
     // native-byte audit).
+    // A PCM alternate with fewer significant bits than the request
+    // (`capabilities::pcm_request_depth`) keeps only its top bits: the DAC
+    // does not receive the values written.
     if requested.sample_rate != effective.sample_rate
         || requested.bit_depth != effective.bit_depth
         || requested.channels != effective.channels
+        || state.pcm_truncated
     {
         return Some(BitPerfectBlocker::FormatChanged);
     }
@@ -675,6 +699,7 @@ impl SessionState {
         self.stream_active = active;
         if !active {
             self.unsynchronized_async = false;
+            self.pcm_truncated = false;
         }
         if !active && !idle_lock_held {
             self.hardware_volume_control = None;
@@ -786,6 +811,7 @@ pub(super) fn test_state(runtime_stats: Option<Arc<RuntimeStats>>) -> SessionSta
         bit_perfect_verified: false,
         software_volume_active: false,
         unsynchronized_async: false,
+        pcm_truncated: false,
         hardware_volume_control: None,
         hardware_volume_generation: 0,
         hardware_volume_error: None,

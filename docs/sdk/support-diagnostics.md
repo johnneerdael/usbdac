@@ -71,7 +71,7 @@ submitted, including wire silence for a paused stream; opening a handle or
 negotiating a format alone does not establish admission. A strict refusal,
 failed SET, readable rate mismatch or failed initial submission does not
 raise it. Vendor-specific rate programming and its independent cadence proof
-are separate from standard acknowledged frequency SET/GET_CUR fallback. Both tiers can apply to one stream, producing one event per tier.
+are separate from standard acknowledged frequency SET/GET_CUR fallback. Both tiers can apply to one stream, producing one event per tier. Two more admitted cases raise `unverified_clock`, each with its own reason: a PCM clock that reports Clock Validity FALSE after the alternate setting switch while `requireVerifiedRate` is off or the device has `SkipClockValidation` (otherwise the stream is refused), and a source-backed `SWAP_RATES` device, whose read-back is never taken as proof.
 
 Rust exposes `DacEvent::CompatibilityFallback` and
 `CompatibilityFallbackTier`; a DAC listener and a distinct stream listener each
@@ -241,6 +241,9 @@ lock or analog output unless the operator adds an independent observation.
 | Implicit feedback stopped delivering usable patterns | Inspect the selected IN interface and alternate, packet statuses and lengths, and the implicit FIFO, waits and invalid packet counters |
 | Feedback stayed locked but playback dropped out | Compare app writes, buffer fill, underruns, lost frames and OUT transfer timeouts |
 | Clock or route changes fail during a format switch | Compare the last working and first failing requests, alternates, clock readbacks and feedback lock transitions in the same timeline |
+| `SET_INTERFACE protocol error (...); retry n/5 in m ms` | A transient protocol error on the control pipe, retried as Linux does (5, 10, 20, 40, 80 ms). Repeated retries point at the cable, hub or the device's firmware after a rate change |
+| `Valid Alternate Settings unavailable (...)` or `AS_GENERAL bmControls ignored (...)` | The device advertises the optional alternate-setting controls but stalls them or replies out of spec. The stream uses the alternate the descriptors chose; only a well-formed reply that clears the alternate refuses it |
+| `flush: FORCE_IFACE_RESET interface i reset to alt 0 and back to alt n ...` | A flush on a device whose source-backed row has `FORCE_IFACE_RESET`. A failure after a seek on such a device points at the reset (alternate or UAC 1.0 rate read-back); `flush: FORCE_IFACE_RESET device; this stream cannot restart its interface in place` means the queue played out instead; `flush: FORCE_IFACE_RESET device under the default quirk policy` means the queue played out because the reset needs `SourceBacked`; `FORCE_IFACE_RESET cancelled n music frame(s) of the new position` counts audio written after the flush that the reset took off the bus before it played (`flush_discarded_new_music_frames`), not transport loss |
 
 The trace keeps the first 128 and most recent 2,048 observations and reports discarded
 entries in `dropped_entries`. Save the report promptly after the failure to

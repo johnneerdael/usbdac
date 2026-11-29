@@ -101,6 +101,14 @@ fn hex(bytes: &[u8]) -> String {
     result
 }
 
+// LIFE-7: bcdDevice's own nibbles (JJ.M.N), from the raw descriptor field
+// (`usbfs::device_revision`). rusb's `Version` folds the high byte into a
+// decimal major, so 0x0A00 printed as "10.0.0". A valid BCD value prints as
+// it always did ("01.0.0" for 0x0100).
+fn firmware_bcd_text(raw: u16) -> String {
+    format!("{:02x}.{:x}.{:x}", raw >> 8, (raw >> 4) & 0xf, raw & 0xf)
+}
+
 fn usb_error(error: rusb::Error) -> serde_json::Value {
     let kind = match error {
         rusb::Error::Access => "access_denied",
@@ -138,11 +146,11 @@ pub fn descriptor_evidence(attachment: &Attachment) -> Vec<DescriptorRecord> {
             }]
         }
     };
-    let firmware = descriptor.device_version();
+    let firmware = firmware_bcd_text(crate::transport::usbfs::device_revision(usb));
     let usb_version = descriptor.usb_version();
     records.push(DescriptorRecord { kind: "descriptor_device", value: json!({
         "vendor_id":descriptor.vendor_id(), "product_id":descriptor.product_id(),
-        "firmware_bcd":format!("{:02}.{}.{}", firmware.major(), firmware.minor(), firmware.sub_minor()),
+        "firmware_bcd":firmware,
         "usb_version":format!("{:02}.{}.{}", usb_version.major(), usb_version.minor(), usb_version.sub_minor()),
         "class":descriptor.class_code(), "subclass":descriptor.sub_class_code(), "protocol":descriptor.protocol_code(),
         "max_packet_size":descriptor.max_packet_size(), "num_configurations":descriptor.num_configurations(),
@@ -265,6 +273,26 @@ pub fn unselected_candidate_summary(attachment: &Attachment) -> serde_json::Valu
             json!({"evidence":attachment.evidence, "active_configuration":config.number(),
                 "alternates":alternatives, "alternates_truncated":truncated,
                 "limits":{"alternates":MAX_ALTERNATES, "endpoints_per_alternate":MAX_ENDPOINTS}})
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // LIFE-7: the diagnostic firmware_bcd shows bcdDevice's own nibbles, so a
+    // high byte of 0x0A-0xFF is not rebuilt as a decimal major.
+    #[test]
+    fn firmware_bcd_shows_the_raw_bcd_device() {
+        for (raw, text) in [
+            (0x0100, "01.0.0"),
+            (0x1234, "12.3.4"),
+            (0x0A00, "0a.0.0"),
+            (0x1A2B, "1a.2.b"),
+            (0xFFFF, "ff.f.f"),
+        ] {
+            assert_eq!(firmware_bcd_text(raw), text, "{raw:#06x}");
         }
     }
 }

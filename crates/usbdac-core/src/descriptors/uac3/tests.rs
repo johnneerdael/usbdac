@@ -29,6 +29,22 @@ fn as_header_keeps_all_format_bits_and_control_words() {
     d[0] = 16;
     assert!(parse_as_header(&d).is_err()); // A UAC2 header cannot pass as ADC3.
 }
+// DESC2-6: bmFormats 0 and a bBitResolution wider than the subslot are decoded
+// as they are, for the transport to read as Linux does (format.c:72-75,
+// 91-97, 105-130); only a zero subslot or resolution is no geometry at all.
+#[test]
+fn as_header_keeps_format_zero_and_wide_resolution() {
+    let mut d = vec![23, 0x24, 1, 5, 0, 0, 0, 0, 0x34, 0x12];
+    d.extend_from_slice(&0u64.to_le_bytes());
+    d.extend_from_slice(&[2, 24, 0, 0, 0]);
+    let h = parse_as_header(&d).unwrap();
+    assert_eq!((h.formats, h.subslot_size, h.bit_resolution), (0, 2, 24));
+    for (slot, bits) in [(0, 16), (2, 0)] {
+        d[18] = slot;
+        d[19] = bits;
+        assert!(parse_as_header(&d).is_err());
+    }
+}
 #[test]
 fn clusters_preserve_information_and_ambisonic_wire_order() {
     let d = cluster(
@@ -102,16 +118,38 @@ fn malformed_channel_blocks_fail_without_partial_layout() {
     for segments in [
         vec![0, 0, 0x20],                                              // zero progress
         vec![255, 255, 0x20],                                          // oversized
-        vec![6, 0, 0x20, 1, 1, 0],                                     // no end
         vec![3, 0, 0xff],                                              // identity absent
         vec![6, 0, 0x20, 1, 1, 0, 7, 0, 0x21, 0, 0, 0, 0, 3, 0, 0xff], // two identities
         vec![6, 0, 0x20, 1, 1, 0, 3, 0, 0xff, 5, 0, 0x22, 0, 0], // trailing unterminated block
-        vec![5, 0, 1, 0, 0, 6, 0, 0x20, 1, 1, 0, 3, 0, 0xff],    // unterminated common
+        vec![5, 0, 0x20, 1, 1, 3, 0, 0xff],                      // short information
     ] {
         assert!(decode(&cluster(1, &segments)).is_err(), "{segments:?}");
     }
     assert!(decode(&cluster(2, &[6, 0, 0x20, 1, 1, 0, 3, 0, 0xff])).is_err());
     assert!(decode(&cluster(0, &[3, 0, 0xff])).is_err());
+}
+// CAP-U3: Linux reads a cluster leniently (stream.c:345-361, convert_chmap_v3):
+// no End segment is needed, a reserved segment is skipped and a longer
+// Information segment keeps its defined fields.
+#[test]
+fn sloppy_optional_cluster_segments_keep_the_channels() {
+    let expected = decode(&cluster(1, &[6, 0, 0x20, 1, 1, 0, 3, 0, 0xff])).unwrap();
+    for segments in [
+        vec![6, 0, 0x20, 1, 1, 0],                            // no end
+        vec![5, 0, 1, 0, 0, 6, 0, 0x20, 1, 1, 0, 3, 0, 0xff], // unterminated common
+        vec![6, 0, 0x20, 1, 1, 0, 4, 0, 0x30, 9, 3, 0, 0xff], // reserved segment type
+        vec![4, 0, 0x40, 9, 6, 0, 0x20, 1, 1, 0, 3, 0, 0xff], // reserved before identity
+        vec![8, 0, 0x20, 1, 1, 0, 7, 7, 3, 0, 0xff],          // longer information
+    ] {
+        assert_eq!(
+            decode(&cluster(1, &segments)),
+            Ok(expected.clone()),
+            "{segments:?}"
+        );
+    }
+    // Two channels without End segments.
+    let two = decode(&cluster(2, &[6, 0, 0x20, 1, 2, 0, 6, 0, 0x20, 1, 3, 0])).unwrap();
+    assert_eq!(two.channels.len(), 2);
 }
 #[test]
 fn adc3_entities_keep_control_and_string_widths_and_clock_semantics() {
@@ -144,7 +182,13 @@ fn adc3_entities_keep_control_and_string_widths_and_clock_semantics() {
         (10, 0x8000_0005, 0x1234)
     );
     assert!(parse_clock_selector(&[11, 0x24, 0x0c, 10, 0, 0, 0, 0, 0, 0, 0]).is_err());
-    assert!(parse_clock_source(&[12, 0x24, 0x0b, 9, 2, 7, 0, 0, 0, 0, 0, 0]).is_err());
+    // CAP-U3: reserved or contradictory bmAttributes do not refuse the source.
+    for attributes in [2, 0xfd] {
+        let source =
+            parse_clock_source(&[12, 0x24, 0x0b, 9, attributes, 7, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(source.attributes, attributes);
+    }
+    assert!(parse_clock_source(&[12, 0x24, 0x0b, 0, 1, 7, 0, 0, 0, 0, 0, 0]).is_err());
 }
 #[test]
 fn power_domain_members_and_recovery_are_bounded() {
@@ -371,7 +415,17 @@ fn adc3_feature_unit_keeps_master_channel_controls_and_wide_string_id() {
     for len in 0..d.len() {
         assert!(parse_feature_unit(&d[..len]).is_err());
     }
-    let mut invalid = d;
-    invalid[0] = 14;
-    assert!(parse_feature_unit(&invalid).is_err());
+    // VOL-11: a length that is no whole number of control words is read as
+    // ALSA reads it (mixer.c:2239-2243, "(ftr->bLength - 7) / 4"): the whole
+    // words, then the string ID in the last two bytes.
+    let mut padded = d;
+    padded[0] = 14;
+    let unit = parse_feature_unit(&padded).unwrap();
+    assert_eq!(unit.controls, [Controls(0x8000_0003)]);
+    assert_eq!(unit.string_id, 0x3440);
+    // Below the header, bmaControls(0) and wFeatureDescrStr it is invalid
+    // (validate.c:213-221).
+    let mut short = d;
+    short[0] = 10;
+    assert!(parse_feature_unit(&short).is_err());
 }

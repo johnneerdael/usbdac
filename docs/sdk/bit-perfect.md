@@ -5,8 +5,9 @@
 On a direct USB stream the library never resamples, dithers or scales samples. PCM samples you `write` use the DAC's wire layout. DoP markers and native DSD packing are handled by the library, so byte-for-byte identity between the write buffer and USB packets is not a promise for every encoding. These are the transformations:
 
 - **Software gain**, when you ask for it with `setSoftwareGain` and a value other than exactly 1.0.
-- **The DoP marker byte.** The library owns the `0x05`/`0xFA` alternation and overwrites the marker you write, so the phase survives pause, flush and underrun.
+- **The DoP marker byte.** The library owns the `0x05`/`0xFA` alternation and overwrites the marker you write, so the phase survives pause, flush and underrun. When a flush cancels transfers already on the bus, the phase continues from the last frame that reached the DAC, not from the cancelled ones.
 - **The grouping of native DSD bytes** into the DAC's wire words, in the byte order the DAC wants (and with the bits reversed for a DAC that expects the other order). The DSD data is not changed.
+- **The byte order of PCM on big-endian alternates.** The M-Audio Audiophile USB (`0763:2003`, every alternate), Fast Track Pro (`0763:2012`) and Quattro (`0763:2001`, alternates 2, 3, 5 and 6 on both) send and expect 16- and 24-bit PCM most-significant byte first, which their descriptors do not say. You still write little-endian samples; the library reverses the bytes of each subslot on the wire (and on capture reads), as Linux does. The sample values are unchanged, so this does not affect the bit-perfect status. DoP and native DSD are refused on those alternates.
 
 Silence inserted while paused, flushed or underrun is zeros (or the DSD idle pattern), not a processed version of your audio.
 
@@ -49,7 +50,7 @@ The claim is about the transport. It is not a hash of the source.
 
 ## PCM
 
-Write the samples as the DAC will receive them: 16-bit as `i16`, 24-bit packed in a 3-byte slot or in the upper three bytes of a 4-byte slot, 32-bit as `i32`, little-endian, channels interleaved. `negotiate` needs an alternate setting whose valid bits equal the requested depth (`StreamRequest.pcm(rate, channels, bits)`); the library chooses among those, and `StreamFormat.validBits` and `subslotBytes` tell you the layout. A 16-bit request on a DAC that has only 24-bit alternate settings fails with `UNSUPPORTED`. Request 24 bits and pad the low bits of each sample with zeros, which keeps every value, or let `OutputSelector` do it (`allowWidening`, on by default). See [the native API document](native-api.html#4-sample-layouts) for the table.
+Write the samples as the DAC will receive them: 16-bit as `i16`, 24-bit packed in a 3-byte slot or in the upper three bytes of a 4-byte slot, 32-bit as `i32`, little-endian, channels interleaved. `negotiate` needs an alternate setting whose valid bits equal the requested depth (`StreamRequest.pcm(rate, channels, bits)`); the library chooses among those, and `StreamFormat.validBits` and `subslotBytes` tell you the layout. A 16-bit request on a DAC that has only 24-bit alternate settings fails with `UNSUPPORTED`. An alternate with a resolution other than 16, 24 or 32 bits (for example 20 bits in a 3-byte subslot) is opened by the next standard depth that fits its subslot (24 here); the library keeps the top 20 bits of each sample, `validBits` reports 20, and the stream is never bit-perfect because the low bits you wrote do not reach the DAC. `OutputSelector` plans such an alternate as a conversion to 20 significant bits, so its fidelity says whether your source fits. Request 24 bits and pad the low bits of each sample with zeros, which keeps every value, or let `OutputSelector` do it (`allowWidening`, on by default). See [the native API document](native-api.html#4-sample-layouts) for the table.
 
 ## DSD
 

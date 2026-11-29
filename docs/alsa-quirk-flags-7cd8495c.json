@@ -1,0 +1,2320 @@
+{
+  "source_commit": "7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046",
+  "source_path": "sound/usb/quirks.c",
+  "entries": [
+    {
+      "vendor_id": 1452,
+      "product_id": 4363,
+      "match": "DEVICE_STRING_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2486,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2486"
+    },
+    {
+      "vendor_id": 31,
+      "product_id": 2849,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2491,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2491"
+    },
+    {
+      "vendor_id": 31,
+      "product_id": 2851,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2493,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2493"
+    },
+    {
+      "vendor_id": 32,
+      "product_id": 2849,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2495,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2495"
+    },
+    {
+      "vendor_id": 292,
+      "product_id": 3105,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2497,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2497"
+    },
+    {
+      "vendor_id": 292,
+      "product_id": 3126,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2499,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2499"
+    },
+    {
+      "vendor_id": 1008,
+      "product_id": 3158,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FIXED_RATE"
+      ],
+      "source_line": 2501,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2501"
+    },
+    {
+      "vendor_id": 1008,
+      "product_id": 25930,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE",
+        "MIC_RES_16"
+      ],
+      "source_line": 2503,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2503"
+    },
+    {
+      "vendor_id": 1054,
+      "product_id": 12288,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "IGNORE_CTL_ERROR"
+      ],
+      "source_line": 2505,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2505"
+    },
+    {
+      "vendor_id": 1054,
+      "product_id": 12877,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2507,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2507"
+    },
+    {
+      "vendor_id": 1054,
+      "product_id": 16512,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2509,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2509"
+    },
+    {
+      "vendor_id": 1118,
+      "product_id": 2108,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE",
+        "CTL_MSG_DELAY",
+        "DISABLE_AUTOSUSPEND"
+      ],
+      "source_line": 2511,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2511"
+    },
+    {
+      "vendor_id": 1118,
+      "product_id": 1807,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2514,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2514"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2050,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIC_RES_384"
+      ],
+      "source_line": 2516,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2516"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2055,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIC_RES_384"
+      ],
+      "source_line": 2518,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2518"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2056,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIC_RES_384"
+      ],
+      "source_line": 2520,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2520"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2057,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIC_RES_384"
+      ],
+      "source_line": 2522,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2522"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2073,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIC_RES_384"
+      ],
+      "source_line": 2524,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2524"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2075,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIC_RES_384"
+      ],
+      "source_line": 2526,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2526"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2077,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIC_RES_384"
+      ],
+      "source_line": 2528,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2528"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2085,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIC_RES_384"
+      ],
+      "source_line": 2530,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2530"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2086,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIC_RES_384"
+      ],
+      "source_line": 2532,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2532"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2124,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE",
+        "CTL_MSG_DELAY_1M"
+      ],
+      "source_line": 2534,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2534"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2250,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIC_RES_384"
+      ],
+      "source_line": 2536,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2536"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2277,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2538,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2538"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2380,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIC_RES_384"
+      ],
+      "source_line": 2540,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2540"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2449,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "IGNORE_CTL_ERROR",
+        "MIC_RES_384"
+      ],
+      "source_line": 2542,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2542"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2466,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIC_RES_384"
+      ],
+      "source_line": 2545,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2545"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2468,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "IGNORE_CTL_ERROR"
+      ],
+      "source_line": 2547,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2547"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2703,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2549,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2549"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2746,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_GET_CUR_OK",
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2552,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2552"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": 2807,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "SKIP_IFACE_SETUP",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2555,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2555"
+    },
+    {
+      "vendor_id": 1177,
+      "product_id": 5382,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2558,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2558"
+    },
+    {
+      "vendor_id": 1177,
+      "product_id": 5385,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2560,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2560"
+    },
+    {
+      "vendor_id": 1177,
+      "product_id": 5398,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2562,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2562"
+    },
+    {
+      "vendor_id": 1177,
+      "product_id": 5988,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ALWAYS_SET_RATE"
+      ],
+      "source_line": 2564,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2564"
+    },
+    {
+      "vendor_id": 1177,
+      "product_id": 6003,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ALWAYS_SET_RATE"
+      ],
+      "source_line": 2566,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2566"
+    },
+    {
+      "vendor_id": 1177,
+      "product_id": 12552,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2568,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2568"
+    },
+    {
+      "vendor_id": 1240,
+      "product_id": 65258,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2570,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2570"
+    },
+    {
+      "vendor_id": 1256,
+      "product_id": 41041,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SKIP_CLOCK_SELECTOR",
+        "CTL_MSG_DELAY_5M"
+      ],
+      "source_line": 2572,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2572"
+    },
+    {
+      "vendor_id": 1317,
+      "product_id": 42157,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "IFACE_SKIP_CLOSE"
+      ],
+      "source_line": 2574,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2574"
+    },
+    {
+      "vendor_id": 1356,
+      "product_id": 2956,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SET_IFACE_FIRST"
+      ],
+      "source_line": 2576,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2576"
+    },
+    {
+      "vendor_id": 1366,
+      "product_id": 20,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2578,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2578"
+    },
+    {
+      "vendor_id": 1394,
+      "product_id": 6920,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2580,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2580"
+    },
+    {
+      "vendor_id": 1394,
+      "product_id": 6921,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2582,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2582"
+    },
+    {
+      "vendor_id": 1443,
+      "product_id": 37920,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2584,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2584"
+    },
+    {
+      "vendor_id": 1447,
+      "product_id": 4128,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2586,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2586"
+    },
+    {
+      "vendor_id": 1505,
+      "product_id": 1032,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2588,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2588"
+    },
+    {
+      "vendor_id": 1505,
+      "product_id": 1152,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2590,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2590"
+    },
+    {
+      "vendor_id": 1532,
+      "product_id": 561,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_LINEAR_VOL",
+        "MIXER_CAPTURE_LINEAR_VOL",
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2592,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2592"
+    },
+    {
+      "vendor_id": 1572,
+      "product_id": 15679,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2595,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2595"
+    },
+    {
+      "vendor_id": 1604,
+      "product_id": 32835,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2597,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2597"
+    },
+    {
+      "vendor_id": 1604,
+      "product_id": 32836,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY",
+        "IFACE_DELAY",
+        "FORCE_IFACE_RESET"
+      ],
+      "source_line": 2600,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2600"
+    },
+    {
+      "vendor_id": 1604,
+      "product_id": 32839,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY",
+        "IFACE_DELAY",
+        "FORCE_IFACE_RESET"
+      ],
+      "source_line": 2603,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2603"
+    },
+    {
+      "vendor_id": 1604,
+      "product_id": 32842,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2606,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2606"
+    },
+    {
+      "vendor_id": 1604,
+      "product_id": 32863,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET"
+      ],
+      "source_line": 2609,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2609"
+    },
+    {
+      "vendor_id": 1604,
+      "product_id": 32875,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY",
+        "IFACE_DELAY",
+        "FORCE_IFACE_RESET"
+      ],
+      "source_line": 2611,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2611"
+    },
+    {
+      "vendor_id": 1604,
+      "product_id": 32893,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY",
+        "IFACE_DELAY",
+        "FORCE_IFACE_RESET"
+      ],
+      "source_line": 2614,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2614"
+    },
+    {
+      "vendor_id": 1604,
+      "product_id": 32876,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY",
+        "IFACE_DELAY",
+        "FORCE_IFACE_RESET"
+      ],
+      "source_line": 2617,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2617"
+    },
+    {
+      "vendor_id": 1633,
+      "product_id": 2179,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2620,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2620"
+    },
+    {
+      "vendor_id": 1638,
+      "product_id": 2176,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY",
+        "CTL_MSG_DELAY_5M"
+      ],
+      "source_line": 2622,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2622"
+    },
+    {
+      "vendor_id": 1784,
+      "product_id": 45056,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "IGNORE_CTL_ERROR"
+      ],
+      "source_line": 2625,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2625"
+    },
+    {
+      "vendor_id": 1784,
+      "product_id": 53250,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "IGNORE_CTL_ERROR"
+      ],
+      "source_line": 2627,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2627"
+    },
+    {
+      "vendor_id": 1809,
+      "product_id": 22528,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2629,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2629"
+    },
+    {
+      "vendor_id": 1869,
+      "product_id": 13651,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2631,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2631"
+    },
+    {
+      "vendor_id": 1891,
+      "product_id": 8240,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2633,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2633"
+    },
+    {
+      "vendor_id": 1891,
+      "product_id": 8241,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2635,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2635"
+    },
+    {
+      "vendor_id": 1891,
+      "product_id": 8320,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2637,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2637"
+    },
+    {
+      "vendor_id": 1891,
+      "product_id": 8321,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2639,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2639"
+    },
+    {
+      "vendor_id": 1891,
+      "product_id": 8324,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE",
+        "DISABLE_AUTOSUSPEND"
+      ],
+      "source_line": 2641,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2641"
+    },
+    {
+      "vendor_id": 2045,
+      "product_id": 11,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M"
+      ],
+      "source_line": 2643,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2643"
+    },
+    {
+      "vendor_id": 2235,
+      "product_id": 9986,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "IGNORE_CTL_ERROR"
+      ],
+      "source_line": 2645,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2645"
+    },
+    {
+      "vendor_id": 2385,
+      "product_id": 5805,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M"
+      ],
+      "source_line": 2647,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2647"
+    },
+    {
+      "vendor_id": 2675,
+      "product_id": 58,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ALWAYS_SET_RATE"
+      ],
+      "source_line": 2649,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2649"
+    },
+    {
+      "vendor_id": 2821,
+      "product_id": 6182,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DISABLE_AUTOSUSPEND"
+      ],
+      "source_line": 2651,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2651"
+    },
+    {
+      "vendor_id": 2821,
+      "product_id": 6183,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DISABLE_AUTOSUSPEND"
+      ],
+      "source_line": 2653,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2653"
+    },
+    {
+      "vendor_id": 2821,
+      "product_id": 6310,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_CAPTURE_MIN_MUTE"
+      ],
+      "source_line": 2655,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2655"
+    },
+    {
+      "vendor_id": 2830,
+      "product_id": 841,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M"
+      ],
+      "source_line": 2657,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2657"
+    },
+    {
+      "vendor_id": 3034,
+      "product_id": 18826,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE",
+        "MIXER_CAPTURE_MIN_MUTE"
+      ],
+      "source_line": 2659,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2659"
+    },
+    {
+      "vendor_id": 3034,
+      "product_id": 34824,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2661,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2661"
+    },
+    {
+      "vendor_id": 3141,
+      "product_id": 25408,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2663,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2663"
+    },
+    {
+      "vendor_id": 3141,
+      "product_id": 25451,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2665,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2665"
+    },
+    {
+      "vendor_id": 3468,
+      "product_id": 12,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2667,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2667"
+    },
+    {
+      "vendor_id": 3468,
+      "product_id": 18,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2669,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2669"
+    },
+    {
+      "vendor_id": 3468,
+      "product_id": 20,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M",
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2671,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2671"
+    },
+    {
+      "vendor_id": 3468,
+      "product_id": 258,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2673,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2673"
+    },
+    {
+      "vendor_id": 3504,
+      "product_id": 41075,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SKIP_IFACE_SETUP"
+      ],
+      "source_line": 2675,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2675"
+    },
+    {
+      "vendor_id": 3595,
+      "product_id": 64001,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE",
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2677,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2677"
+    },
+    {
+      "vendor_id": 3787,
+      "product_id": 8284,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FIXED_RATE"
+      ],
+      "source_line": 2679,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2679"
+    },
+    {
+      "vendor_id": 3787,
+      "product_id": 8485,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FIXED_RATE"
+      ],
+      "source_line": 2681,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2681"
+    },
+    {
+      "vendor_id": 3787,
+      "product_id": 8297,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FIXED_RATE"
+      ],
+      "source_line": 2683,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2683"
+    },
+    {
+      "vendor_id": 4057,
+      "product_id": 8,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2685,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2685"
+    },
+    {
+      "vendor_id": 4057,
+      "product_id": 112,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2687,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2687"
+    },
+    {
+      "vendor_id": 4057,
+      "product_id": 166,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2689,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2689"
+    },
+    {
+      "vendor_id": 4152,
+      "product_id": 4756,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2691,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2691"
+    },
+    {
+      "vendor_id": 4353,
+      "product_id": 3,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2693,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2693"
+    },
+    {
+      "vendor_id": 4663,
+      "product_id": 6072,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2695,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2695"
+    },
+    {
+      "vendor_id": 4817,
+      "product_id": 14855,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE",
+        "MIXER_CAPTURE_MIN_MUTE",
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2697,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2697"
+    },
+    {
+      "vendor_id": 4644,
+      "product_id": 10789,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE",
+        "MIC_RES_16"
+      ],
+      "source_line": 2700,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2700"
+    },
+    {
+      "vendor_id": 5013,
+      "product_id": 29706,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2702,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2702"
+    },
+    {
+      "vendor_id": 5015,
+      "product_id": 1287,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "PLAYBACK_FIRST",
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2704,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2704"
+    },
+    {
+      "vendor_id": 5015,
+      "product_id": 1288,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "PLAYBACK_FIRST",
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2706,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2706"
+    },
+    {
+      "vendor_id": 5015,
+      "product_id": 1289,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "PLAYBACK_FIRST",
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2708,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2708"
+    },
+    {
+      "vendor_id": 5015,
+      "product_id": 1292,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "IFB_SILENCE_ON_EMPTY"
+      ],
+      "source_line": 2710,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2710"
+    },
+    {
+      "vendor_id": 5015,
+      "product_id": 1296,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "PLAYBACK_FIRST",
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2712,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2712"
+    },
+    {
+      "vendor_id": 5093,
+      "product_id": 1,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "IGNORE_CTL_ERROR"
+      ],
+      "source_line": 2714,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2714"
+    },
+    {
+      "vendor_id": 5418,
+      "product_id": 34269,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW",
+        "DISABLE_AUTOSUSPEND",
+        "SKIP_IFACE_SETUP"
+      ],
+      "source_line": 2716,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2716"
+    },
+    {
+      "vendor_id": 5418,
+      "product_id": 34826,
+      "match": "DEVICE_FLG",
+      "flags": [],
+      "source_line": 2719,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2719"
+    },
+    {
+      "vendor_id": 5426,
+      "product_id": 1374,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2721,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2721"
+    },
+    {
+      "vendor_id": 5454,
+      "product_id": 4098,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY"
+      ],
+      "source_line": 2723,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2723"
+    },
+    {
+      "vendor_id": 5454,
+      "product_id": 4099,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY"
+      ],
+      "source_line": 2725,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2725"
+    },
+    {
+      "vendor_id": 5454,
+      "product_id": 12293,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY"
+      ],
+      "source_line": 2727,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2727"
+    },
+    {
+      "vendor_id": 5454,
+      "product_id": 12294,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY"
+      ],
+      "source_line": 2729,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2729"
+    },
+    {
+      "vendor_id": 5454,
+      "product_id": 12299,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2731,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2731"
+    },
+    {
+      "vendor_id": 5454,
+      "product_id": 20494,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "IGNORE_CLOCK_SOURCE"
+      ],
+      "source_line": 2733,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2733"
+    },
+    {
+      "vendor_id": 5766,
+      "product_id": 221,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "TX_LENGTH",
+        "CTL_MSG_DELAY_1M"
+      ],
+      "source_line": 2735,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2735"
+    },
+    {
+      "vendor_id": 5840,
+      "product_id": 2737,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2737,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2737"
+    },
+    {
+      "vendor_id": 5840,
+      "product_id": 60577,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2739,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2739"
+    },
+    {
+      "vendor_id": 6058,
+      "product_id": 4166,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DISABLE_AUTOSUSPEND"
+      ],
+      "source_line": 2741,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2741"
+    },
+    {
+      "vendor_id": 6058,
+      "product_id": 4173,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DISABLE_AUTOSUSPEND"
+      ],
+      "source_line": 2743,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2743"
+    },
+    {
+      "vendor_id": 6127,
+      "product_id": 12419,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2745,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2745"
+    },
+    {
+      "vendor_id": 6226,
+      "product_id": 20578,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY"
+      ],
+      "source_line": 2747,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2747"
+    },
+    {
+      "vendor_id": 6226,
+      "product_id": 20581,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY"
+      ],
+      "source_line": 2749,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2749"
+    },
+    {
+      "vendor_id": 6401,
+      "product_id": 401,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2751,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2751"
+    },
+    {
+      "vendor_id": 6479,
+      "product_id": 769,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2753,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2753"
+    },
+    {
+      "vendor_id": 6647,
+      "product_id": 3,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2755,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2755"
+    },
+    {
+      "vendor_id": 6647,
+      "product_id": 53,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2757,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2757"
+    },
+    {
+      "vendor_id": 7119,
+      "product_id": 8833,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE",
+        "MIC_RES_16"
+      ],
+      "source_line": 2759,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2759"
+    },
+    {
+      "vendor_id": 7119,
+      "product_id": 8835,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE",
+        "MIC_RES_16"
+      ],
+      "source_line": 2761,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2761"
+    },
+    {
+      "vendor_id": 7691,
+      "product_id": 53278,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "PLAYBACK_URB_FIXUP"
+      ],
+      "source_line": 2763,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2763"
+    },
+    {
+      "vendor_id": 8183,
+      "product_id": 3969,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2765,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2765"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29184,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2767,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2767"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29185,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2769,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2769"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29200,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2771,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2771"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29201,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2773,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2773"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29203,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2775,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2775"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29207,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2777,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2777"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29211,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2779,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2779"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29214,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2781,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2781"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29215,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2783,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2783"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29248,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2785,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2785"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29280,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2787,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2787"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29296,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2789,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2789"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29312,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2791,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2791"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 29313,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2793,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2793"
+    },
+    {
+      "vendor_id": 8369,
+      "product_id": 8201,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SKIP_IMPLICIT_FB",
+        "DSD_RAW"
+      ],
+      "source_line": 2795,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2795"
+    },
+    {
+      "vendor_id": 8256,
+      "product_id": 33280,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SHARE_MEDIA_DEVICE",
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2797,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2797"
+    },
+    {
+      "vendor_id": 8628,
+      "product_id": 129,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2799,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2799"
+    },
+    {
+      "vendor_id": 8628,
+      "product_id": 560,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2801,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2801"
+    },
+    {
+      "vendor_id": 8628,
+      "product_id": 562,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2803,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2803"
+    },
+    {
+      "vendor_id": 8936,
+      "product_id": 51728,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2805,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2805"
+    },
+    {
+      "vendor_id": 9506,
+      "product_id": 7,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SET_IFACE_FIRST"
+      ],
+      "source_line": 2807,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2807"
+    },
+    {
+      "vendor_id": 9642,
+      "product_id": 24587,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2809,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2809"
+    },
+    {
+      "vendor_id": 9770,
+      "product_id": 1,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2811,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2811"
+    },
+    {
+      "vendor_id": 9770,
+      "product_id": 37634,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2813,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2813"
+    },
+    {
+      "vendor_id": 9770,
+      "product_id": 6667,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2815,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2815"
+    },
+    {
+      "vendor_id": 10098,
+      "product_id": 1282,
+      "match": "DEVICE_FLG",
+      "flags": [],
+      "source_line": 2817,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2817"
+    },
+    {
+      "vendor_id": 10514,
+      "product_id": 12488,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2819,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2819"
+    },
+    {
+      "vendor_id": 10864,
+      "product_id": 6273,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE",
+        "MIXER_CAPTURE_MIN_MUTE"
+      ],
+      "source_line": 2821,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2821"
+    },
+    {
+      "vendor_id": 11091,
+      "product_id": 35,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2823,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2823"
+    },
+    {
+      "vendor_id": 11091,
+      "product_id": 36,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2825,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2825"
+    },
+    {
+      "vendor_id": 11091,
+      "product_id": 49,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2827,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2827"
+    },
+    {
+      "vendor_id": 11123,
+      "product_id": 71,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "PLAYBACK_FIRST",
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2829,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2829"
+    },
+    {
+      "vendor_id": 11231,
+      "product_id": 640,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M"
+      ],
+      "source_line": 2831,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2831"
+    },
+    {
+      "vendor_id": 11669,
+      "product_id": 32785,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M"
+      ],
+      "source_line": 2833,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2833"
+    },
+    {
+      "vendor_id": 11669,
+      "product_id": 32801,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M"
+      ],
+      "source_line": 2835,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2835"
+    },
+    {
+      "vendor_id": 11673,
+      "product_id": 38,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2837,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2837"
+    },
+    {
+      "vendor_id": 12230,
+      "product_id": 61547,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY"
+      ],
+      "source_line": 2839,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2839"
+    },
+    {
+      "vendor_id": 12230,
+      "product_id": 61621,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M"
+      ],
+      "source_line": 2841,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2841"
+    },
+    {
+      "vendor_id": 12230,
+      "product_id": 61623,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M"
+      ],
+      "source_line": 2843,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2843"
+    },
+    {
+      "vendor_id": 12478,
+      "product_id": 257,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "IGNORE_CTL_ERROR"
+      ],
+      "source_line": 2845,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2845"
+    },
+    {
+      "vendor_id": 12885,
+      "product_id": 0,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ITF_USB_DSD_DAC",
+        "CTL_MSG_DELAY"
+      ],
+      "source_line": 2847,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2847"
+    },
+    {
+      "vendor_id": 12987,
+      "product_id": 4,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2849,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2849"
+    },
+    {
+      "vendor_id": 13058,
+      "product_id": 6082,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2851,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2851"
+    },
+    {
+      "vendor_id": 13058,
+      "product_id": 14787,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2853,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2853"
+    },
+    {
+      "vendor_id": 13211,
+      "product_id": 14855,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_MIN_MUTE"
+      ],
+      "source_line": 2855,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2855"
+    },
+    {
+      "vendor_id": 13379,
+      "product_id": 37645,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE",
+        "MIC_RES_16"
+      ],
+      "source_line": 2857,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2857"
+    },
+    {
+      "vendor_id": 13784,
+      "product_id": 285,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2859,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2859"
+    },
+    {
+      "vendor_id": 14073,
+      "product_id": 49161,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2861,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2861"
+    },
+    {
+      "vendor_id": 14083,
+      "product_id": 8192,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "SWAP_RATES"
+      ],
+      "source_line": 2863,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2863"
+    },
+    {
+      "vendor_id": 15392,
+      "product_id": 15649,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "FORCE_IFACE_RESET",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2865,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2865"
+    },
+    {
+      "vendor_id": 16700,
+      "product_id": 42246,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2867,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2867"
+    },
+    {
+      "vendor_id": 21325,
+      "product_id": 33,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2869,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2869"
+    },
+    {
+      "vendor_id": 21325,
+      "product_id": 8457,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "ALIGN_TRANSFER"
+      ],
+      "source_line": 2871,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2871"
+    },
+    {
+      "vendor_id": 34031,
+      "product_id": 42,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "GENERIC_IMPLICIT_FB"
+      ],
+      "source_line": 2873,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2873"
+    },
+    {
+      "vendor_id": 34031,
+      "product_id": 130,
+      "match": "DEVICE_FLG",
+      "flags": [
+        "MIXER_PLAYBACK_LINEAR_VOL",
+        "MIXER_CAPTURE_LINEAR_VOL"
+      ],
+      "source_line": 2875,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2875"
+    },
+    {
+      "vendor_id": 4661,
+      "product_id": null,
+      "match": "VENDOR_STRING_FLG",
+      "flags": [],
+      "source_line": 2879,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2879"
+    },
+    {
+      "vendor_id": 1118,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2884,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2884"
+    },
+    {
+      "vendor_id": 1133,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "CTL_MSG_DELAY_1M"
+      ],
+      "source_line": 2886,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2886"
+    },
+    {
+      "vendor_id": 1151,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE",
+        "CTL_MSG_DELAY"
+      ],
+      "source_line": 2888,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2888"
+    },
+    {
+      "vendor_id": 1604,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "CTL_MSG_DELAY",
+        "IFACE_DELAY"
+      ],
+      "source_line": 2890,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2890"
+    },
+    {
+      "vendor_id": 2045,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "VALIDATE_RATES"
+      ],
+      "source_line": 2892,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2892"
+    },
+    {
+      "vendor_id": 4661,
+      "product_id": 32774,
+      "match": "DEVICE_FLG",
+      "flags": [],
+      "source_line": 2894,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2894"
+    },
+    {
+      "vendor_id": 4661,
+      "product_id": 32778,
+      "match": "DEVICE_FLG",
+      "flags": [],
+      "source_line": 2895,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2895"
+    },
+    {
+      "vendor_id": 4661,
+      "product_id": 32780,
+      "match": "DEVICE_FLG",
+      "flags": [],
+      "source_line": 2896,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2896"
+    },
+    {
+      "vendor_id": 4661,
+      "product_id": 32790,
+      "match": "DEVICE_FLG",
+      "flags": [],
+      "source_line": 2897,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2897"
+    },
+    {
+      "vendor_id": 4661,
+      "product_id": 32796,
+      "match": "DEVICE_FLG",
+      "flags": [],
+      "source_line": 2898,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2898"
+    },
+    {
+      "vendor_id": 4661,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "SKIP_CLOCK_SELECTOR",
+        "SKIP_IFACE_SETUP"
+      ],
+      "source_line": 2899,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2899"
+    },
+    {
+      "vendor_id": 5393,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2902,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2902"
+    },
+    {
+      "vendor_id": 5418,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2904,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2904"
+    },
+    {
+      "vendor_id": 6353,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2906,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2906"
+    },
+    {
+      "vendor_id": 7655,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "GET_SAMPLE_RATE"
+      ],
+      "source_line": 2908,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2908"
+    },
+    {
+      "vendor_id": 8369,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2910,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2910"
+    },
+    {
+      "vendor_id": 8685,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2912,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2912"
+    },
+    {
+      "vendor_id": 8921,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2914,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2914"
+    },
+    {
+      "vendor_id": 9146,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "CTL_MSG_DELAY",
+        "IFACE_DELAY",
+        "DSD_RAW"
+      ],
+      "source_line": 2916,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2916"
+    },
+    {
+      "vendor_id": 9678,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2919,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2919"
+    },
+    {
+      "vendor_id": 9762,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2921,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2921"
+    },
+    {
+      "vendor_id": 9992,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "IGNORE_CTL_ERROR"
+      ],
+      "source_line": 2923,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2923"
+    },
+    {
+      "vendor_id": 10098,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2925,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2925"
+    },
+    {
+      "vendor_id": 10123,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2927,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2927"
+    },
+    {
+      "vendor_id": 10539,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2929,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2929"
+    },
+    {
+      "vendor_id": 10610,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2931,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2931"
+    },
+    {
+      "vendor_id": 10934,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2933,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2933"
+    },
+    {
+      "vendor_id": 11005,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2935,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2935"
+    },
+    {
+      "vendor_id": 11655,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2937,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2937"
+    },
+    {
+      "vendor_id": 12230,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2939,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2939"
+    },
+    {
+      "vendor_id": 13110,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2941,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2941"
+    },
+    {
+      "vendor_id": 13139,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2943,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2943"
+    },
+    {
+      "vendor_id": 13812,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2945,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2945"
+    },
+    {
+      "vendor_id": 14402,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2947,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2947"
+    },
+    {
+      "vendor_id": 50434,
+      "product_id": null,
+      "match": "VENDOR_FLG",
+      "flags": [
+        "DSD_RAW"
+      ],
+      "source_line": 2949,
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2949"
+    }
+  ]
+}

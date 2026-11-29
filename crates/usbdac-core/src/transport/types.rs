@@ -94,7 +94,11 @@ pub(super) struct SessionState {
     /// feedback endpoint (`DacConfig::allow_unsynchronized_async`): host-paced
     /// at the nominal rate, never bit-perfect.
     pub(super) unsynchronized_async: bool,
-    pub(super) hardware_volume_control: Option<HardwareVolumeControl>,
+    /// The open PCM stream runs on an alternate with fewer significant bits
+    /// than the request (`capabilities::pcm_request_depth`): the encoder drops
+    /// the request's low bits, so the stream is never bit-perfect.
+    pub(super) pcm_truncated: bool,
+    pub(super) hardware_volume_control: Option<HardwareVolumeRoute>,
     pub(super) hardware_volume_generation: u64,
     pub(super) hardware_volume_error: Option<String>,
     /// The last level read from or written to the DAC.
@@ -149,9 +153,18 @@ pub(super) struct ClockApplyOutcome {
     pub(super) set_cur_succeeded: bool,
     pub(super) write_attempted: bool,
     pub(super) uncertain_write_seen: bool,
+    /// Clock Validity read FALSE once the rate was in place. ALSA fails the
+    /// open (clock.c:692-694, -ENXIO); no fallback may soften it.
+    pub(super) clock_invalid: bool,
+    /// The rate read back exact once programmed, but Clock Validity could
+    /// not be established: the advertised control did not answer or uses a
+    /// reserved encoding. ALSA fails the open on it (clock.c:279-287,
+    /// 692-694) (CLK2-2).
+    pub(super) validity_unestablished: bool,
     pub(super) message: Option<String>,
 }
 
+/// One Feature Unit of a [`HardwareVolumeRoute`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HardwareVolumeControl {
     pub(super) interface_number: u8,
@@ -163,6 +176,13 @@ pub(crate) struct HardwareVolumeControl {
     pub(super) min_volume_raw: i16,
     pub(super) max_volume_raw: i16,
     pub(super) resolution_raw: i16,
+    /// The dB scale of this unit where an ALSA correction gives it one
+    /// (VOL-6); `None` follows the device's quirks (`playback_volume_curve`).
+    pub(super) curve_override: Option<VolumeCurve>,
+    /// The RANGE the DAC reported, where an ALSA correction replaced it in
+    /// `ranges`: a level read back within it (below a raised minimum, say)
+    /// is the DAC's own state, not an error.
+    pub(super) device_ranges: Option<Vec<RawRange>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -205,6 +225,10 @@ pub(super) struct IsoStreamCandidate {
     /// UAC2 topology to the correct Clock Entity.
     pub(super) terminal_link: Option<u8>,
     pub(super) is_uac1: bool,
+    /// The device sends this alternate's PCM subslots most-significant byte
+    /// first (`encode::big_endian_pcm_alternate`); the encoder swaps each
+    /// subslot after packing it little-endian.
+    pub(super) pcm_big_endian: bool,
 }
 
 /// A proven audio IN source; mutually exclusive with the explicit feedback pipe.
@@ -234,7 +258,7 @@ pub(super) struct AudioControlClock {
     pub(super) clock_id: u8,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SamplingFrequencySubrange {
     pub(super) min: u32,
     pub(super) max: u32,

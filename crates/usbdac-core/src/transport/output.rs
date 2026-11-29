@@ -1,12 +1,29 @@
 use super::*;
 
+/// Wire byte of PCM digital silence for a PLAYBACK_FIRST bootstrap.
+///
+/// FMT-6: Type I U8 is offset binary, so its silence is 0x80
+/// (`uac2_frmts20.txt` §2.3.1.7.2; ALSA `endpoint.c:1135-1136` sets
+/// `silence_value = 0x80` for SNDRV_PCM_FORMAT_U8 and fills silent packets
+/// with it at `endpoint.c:309-310`). Signed PCM silence is all-zero bytes.
+/// DSD never takes this path (the PLAYBACK_FIRST gate requires PCM).
+pub(super) fn bootstrap_silence_byte(format_tag: u16) -> u8 {
+    if format_tag == FORMAT_TAG_PCM8 {
+        0x80
+    } else {
+        0
+    }
+}
+
 /// Bootstrap the exact PLAYBACK_FIRST pair without touching application PCM,
-/// playback position, loss accounting, or payload verification.
+/// playback position, loss accounting, or payload verification. Every byte is
+/// `silence` ([`bootstrap_silence_byte`]).
 pub(super) fn nominal_pcm_silence(
     scheduler: &mut IsoPacketScheduler,
     max_packet: usize,
     stride: usize,
     epoch: u64,
+    silence: u8,
 ) -> Result<IsoTransferPayload, String> {
     let packet_sizes = scheduler.next_transfer_packet_bytes();
     if stride == 0
@@ -20,13 +37,14 @@ pub(super) fn nominal_pcm_silence(
     let bytes = packet_sizes.iter().sum();
     Ok(IsoTransferPayload {
         packet_sizes,
-        transfer_buffer: vec![0; bytes],
+        transfer_buffer: vec![silence; bytes],
         packet_samples: vec![],
         underrun: false,
         held: true,
         frame_count: 0,
         music_frames: 0,
         epoch,
+        dop_span: None,
     })
 }
 
@@ -117,6 +135,37 @@ fn implicit_out_queue_failure(
         return Some("implicit_xrun: OUT continuity deadline expired");
     }
     None
+}
+
+/// Whether this batch's implicit-feedback OUT queue check waits for the
+/// implicit refill: a DoP flush rewind (`dop_phase::RewindBatch`), or, on any
+/// implicit stream, a cancelling flush whose transfers are outstanding at the
+/// start of the batch or still now (`flush_cancel::FlushBatch`).
+pub(super) fn implicit_queue_check_deferred(
+    rewind_batch: RewindBatch,
+    rewind: &DopFlushRewind,
+    flush_batch: FlushBatch,
+    cancellations_outstanding: bool,
+) -> bool {
+    rewind_batch.defers_queue_check(rewind)
+        || flush_batch.defers_queue_check(cancellations_outstanding)
+}
+
+/// `implicit_out_queue_failure` for one event batch: deferred while a
+/// cancelling flush empties the queue by design
+/// ([`implicit_queue_check_deferred`]), so the implicit refill runs first.
+pub(super) fn implicit_out_queue_failure_this_batch(
+    rewind_window: bool,
+    now: Instant,
+    last_valid: Instant,
+    active_slots: usize,
+    pending_submissions: impl Iterator<Item = Instant>,
+    geometry: &IsoQueueGeometry,
+) -> Option<&'static str> {
+    if rewind_window {
+        return None;
+    }
+    implicit_out_queue_failure(now, last_valid, active_slots, pending_submissions, geometry)
 }
 
 #[cfg(test)]
@@ -226,8 +275,10 @@ fn prepare_iso_transfer_payload_held(
     // clock lock) running. They neither consume the ring nor count as an
     // underrun, and they skip the payload audit: silence is expected there and
     // must not clear the verified state.
-    let (underrun, held, music_samples, epoch) = {
+    let (underrun, held, music_samples, epoch, dop_span) = {
         let mut guard = pcm_buffer.lock();
+        let dop_span =
+            (dsd_transport == DsdTransportMode::DoP).then(|| guard.next_dop_span(total_samples));
         // After a flush, wait for the same small threshold that starts the
         // stream (never less than one whole transfer), not the deep target.
         // A draining stream plays out whatever is left, however short.
@@ -236,7 +287,20 @@ fn prepare_iso_transfer_payload_held(
         } else {
             total_samples.max(runtime_stats.start_threshold_samples)
         };
-        let held = force_held || paused || guard.awaiting_refill(refill_samples);
+        // ISO2-3 / FMT2-4: a DoP refill after a flush the output loop has not
+        // handled yet would stamp new-position music as if the old frames it
+        // is about to cancel had played. Hold it instead: held silence of the
+        // new epoch is cancelled with them (`with_held_dop_transfers`) and
+        // prepared again from the rewound phase, and no music is consumed.
+        // Linux needs no such hold: it never cancels queued URBs and stamps
+        // at fill time (references/linux/sound/usb/pcm.c:1446-1457).
+        let handled_epoch = runtime_stats
+            .dop_handled_flush_epoch
+            .load(Ordering::Acquire);
+        let flush_unhandled = dsd_transport == DsdTransportMode::DoP
+            && handled_epoch != u64::MAX
+            && guard.flush_epoch() != handled_epoch;
+        let held = force_held || paused || flush_unhandled || guard.awaiting_refill(refill_samples);
         let (underrun, held, music_samples) = if held {
             guard.fill_wire_silence(&mut packet_samples, dsd_transport);
             (false, true, 0)
@@ -258,7 +322,7 @@ fn prepare_iso_transfer_payload_held(
         runtime_stats
             .buffered_samples
             .store(guard.len_samples(), Ordering::Release);
-        (underrun, held, music_samples, guard.flush_epoch())
+        (underrun, held, music_samples, guard.flush_epoch(), dop_span)
     };
     runtime_stats
         .last_transfer_held
@@ -287,6 +351,14 @@ fn prepare_iso_transfer_payload_held(
             dsd_big_endian,
             dsd_bit_reverse,
         )?;
+        // M-Audio big-endian alternates (encode::big_endian_pcm_alternate,
+        // references/linux/sound/usb/quirks.c:1809-1831): the same sample
+        // values, most-significant byte first. Every PCM write path, the
+        // host's wire bytes included, reaches the wire through here, so the
+        // bit-perfect path carries the swap too.
+        if candidate.pcm_big_endian && dsd_transport == DsdTransportMode::None {
+            swap_pcm_subslots(&mut transfer_buffer, candidate.subslot_size);
+        }
     }
     if held {
         // Expected silence: leave the audit latch alone.
@@ -314,6 +386,7 @@ fn prepare_iso_transfer_payload_held(
         held,
         music_frames: music_samples / channels.max(1),
         epoch,
+        dop_span,
     }))
 }
 
@@ -464,9 +537,10 @@ pub(super) fn drain_feedback_transfer_slots(context: &Context, slots: &mut [Feed
     }
 }
 
-/// Cancels the transfers the flush left on the bus and waits until libusb has
-/// handed every one back. Returns how many were cancelled (0 when the bus holds
-/// nothing of the old position, see `flush_cancel_targets`).
+/// Cancels `targets`, the transfers the flush left on the bus
+/// (`flush_cancel_targets`, plus `with_held_dop_transfers` on DoP), and waits
+/// until libusb has handed every one back. Returns how many were cancelled (0
+/// when the bus holds nothing of the old position).
 ///
 /// The cancelled slots are only flagged here: their completions are taken by
 /// the output loop, which recognises them (`classify_completion`), skips loss
@@ -477,18 +551,12 @@ pub(super) fn drain_feedback_transfer_slots(context: &Context, slots: &mut [Feed
 pub(super) fn cancel_stale_transfers_for_flush(
     context: &Context,
     slots: &mut [IsoTransferSlot],
-    current_epoch: u64,
+    targets: &[usize],
 ) -> Result<usize, String> {
-    let targets = flush_cancel_targets(
-        current_epoch,
-        slots
-            .iter()
-            .map(|slot| (slot.in_flight, slot.queued_epoch, slot.queued_music_frames)),
-    );
     if targets.is_empty() {
         return Ok(0);
     }
-    for &index in &targets {
+    for &index in targets {
         slots[index].cancel_for_flush();
     }
     let slots_ref: &[IsoTransferSlot] = slots;
@@ -507,6 +575,71 @@ pub(super) fn cancel_stale_transfers_for_flush(
         FLUSH_CANCEL_TIMEOUT,
     )?;
     Ok(targets.len())
+}
+
+/// The flush of a `FORCE_IFACE_RESET` device (`iface_reset`): cancels
+/// `targets` (every OUT transfer in flight) and the explicit feedback
+/// transfers, waits until libusb has handed every one back (the
+/// SET_INTERFACE would otherwise end them under libusb, which reports that as
+/// a gone device), then sends alternate 0 and the stream's alternate
+/// (`reset_interface`). The OUT completions are retired by the output loop as
+/// for any flush, after the reset; the caller restarts the feedback pipe.
+pub(super) fn restart_with_interface_reset(
+    context: &Context,
+    claimed: &ClaimedHandle,
+    slots: &mut [IsoTransferSlot],
+    targets: &[usize],
+    mut feedback: Option<&mut FeedbackTransfers>,
+    plan: &InterfaceResetPlan,
+) -> Result<ResetOutcome, String> {
+    for &index in targets {
+        slots[index].cancel_for_flush();
+    }
+    if let Some(transfers) = feedback.as_deref_mut() {
+        transfers.cancel_for_restart();
+    }
+    let slots_ref: &[IsoTransferSlot] = slots;
+    wait_for_acknowledgements(
+        || {
+            targets
+                .iter()
+                .filter(|&&index| !slots_ref[index].completion_ready())
+                .count()
+                + feedback
+                    .as_deref_mut()
+                    .map_or(0, |transfers| transfers.retire_for_restart())
+        },
+        || {
+            context
+                .handle_events(Some(Duration::from_millis(10)))
+                .map_err(|error| format!("libusb_handle_events failed: {}", error))
+        },
+        FLUSH_CANCEL_TIMEOUT,
+    )?;
+    reset_interface(plan, &mut ClaimedResetBus(claimed))
+}
+
+/// The interface reset's requests on the stream's claimed handle.
+struct ClaimedResetBus<'a>(&'a ClaimedHandle);
+
+impl PitchIo for ClaimedResetBus<'_> {
+    fn set_pitch(&mut self, endpoint: u8, request: PitchRequest) -> Result<(), String> {
+        set_endpoint_pitch(&self.0.handle, endpoint, request)
+    }
+}
+
+impl InterfaceResetBus for ClaimedResetBus<'_> {
+    fn set_interface(&mut self, interface: u8, alternate: u8) -> Result<(), String> {
+        self.0.set_alternate_setting(interface, alternate)
+    }
+
+    fn set_uac1_rate(&mut self, interface: u8, endpoint: u8, rate: u32) -> Result<(), String> {
+        set_uac1_sampling_frequency(&self.0.handle, interface, endpoint, rate)
+    }
+
+    fn get_uac1_rate(&mut self, interface: u8, endpoint: u8) -> Result<u32, String> {
+        get_uac1_sampling_frequency(&self.0.handle, interface, endpoint)
+    }
 }
 
 // LIBUSB_ERROR_OTHER hides several IOKit errors. A fresh submit lets Darwin
@@ -900,6 +1033,14 @@ fn poll_playback_status(
     shared: &StreamShared,
 ) -> Result<(), Error> {
     let result = status.poll(claimed);
+    // VOL-10: a Feature Unit of the volume route changed on the DAC (a knob,
+    // a button); it is read again off this thread.
+    let notified = status.take_control_notifications();
+    if !notified.is_empty() {
+        shared
+            .volume_notifications
+            .notify(&notified, &shared.events);
+    }
     let degraded = status.is_degraded();
     if shared
         .stats
@@ -951,6 +1092,7 @@ pub(super) fn run_usb_output_loop(
     status_targets: Vec<audio_status::StreamStatusTarget>,
     lock_delay: Option<endpoint_lock::LockDelay>,
     compatibility_admissions: CompatibilityAdmissions,
+    iface_reset: Option<InterfaceResetPlan>,
 ) {
     let mut lock_gate = endpoint_lock::LockDelayGate::new(lock_delay);
     let pcm_buffer = Arc::clone(&shared.ring);
@@ -1059,6 +1201,30 @@ pub(super) fn run_usb_output_loop(
         geometry,
     );
     scheduler = scheduler.with_verified_clock(super::session::stream_verdicts().clock_verified);
+    // ISO-6 / DESC-10, SourceBacked only: a UAC1 endpoint whose EP_GENERAL
+    // sets MaxPacketsOnly gets wMaxPacketSize / frame bytes audio frames in
+    // every packet, as Linux's fill_max sends (endpoint.c 163-200, 1382, 1424).
+    let fill_max_frames = match max_packets_only::selected(claimed_handle, &candidate) {
+        Ok(set) => max_packets_only::fill_frames(
+            &settings(),
+            set,
+            candidate.implicit_feedback.is_some(),
+            candidate.max_packet_bytes,
+            data_packet_prefix_bytes(),
+            bytes_per_frame,
+        ),
+        Err(error) => {
+            log_warn!("[USB] MaxPacketsOnly not read; nominal packets: {error}");
+            None
+        }
+    };
+    if let Some(frames) = fill_max_frames {
+        log_info!(
+            "[USB] MaxPacketsOnly: every packet carries {frames} frames (wMaxPacketSize {}), faster than the nominal rate, as Linux sends",
+            candidate.max_packet_bytes
+        );
+        scheduler = scheduler.with_fill_max_frames(frames);
+    }
     if candidate.sync_type == SyncType::Asynchronous
         && candidate.feedback_endpoint.is_some()
         && candidate.implicit_feedback.is_none()
@@ -1109,6 +1275,7 @@ pub(super) fn run_usb_output_loop(
                         candidate.usb_speed,
                         endpoint,
                         playback_format.sample_rate,
+                        settings().config.quirk_policy,
                     )
                 })
                 .unwrap_or_default();
@@ -1119,7 +1286,12 @@ pub(super) fn run_usb_output_loop(
             } else {
                 bus_config.bus_queue_ms
             };
-            match FeedbackTransfers::new(endpoint, feedback_window_ms, compatibility) {
+            match FeedbackTransfers::new(
+                endpoint,
+                candidate.usb_speed,
+                feedback_window_ms,
+                compatibility,
+            ) {
                 Ok(transfers) => feedback_transfers = Some(transfers),
                 Err(error) => {
                     feedback_start_error =
@@ -1158,13 +1330,21 @@ pub(super) fn run_usb_output_loop(
     feedback_counters.infer_service_interval =
         post_alt_readback_hz == Some(playback_format.sample_rate);
     let mut feedback_stale_warned = false;
+    let mut feedback_deadline_noted = false;
     let feedback_health = feedback_endpoint
         .filter(|_| candidate.sync_type == SyncType::Asynchronous)
         .map(|endpoint| {
-            ExplicitFeedbackHealth::new(
+            let health = ExplicitFeedbackHealth::new(
                 endpoint.service_interval_us,
                 candidate.is_uac1.then_some(endpoint.refresh),
-            )
+            );
+            // ISO-6: filled packets do not follow feedback, so a stopped
+            // feedback pipe is a diagnostic, not a stream end, as on Linux.
+            if fill_max_frames.is_some() {
+                health.diagnostic_only()
+            } else {
+                health
+            }
         });
     let mut feedback_route = feedback_endpoint
         .filter(|_| {
@@ -1237,6 +1417,10 @@ pub(super) fn run_usb_output_loop(
         bytes_per_frame,
     )
     .with_packet_prefix(data_packet_prefix_bytes());
+    let acceptance = match fill_max_frames {
+        Some(frames) => acceptance.with_fill_max(frames * bytes_per_frame),
+        None => acceptance,
+    };
     // Lost audio is counted in the unit `consumer_frames` uses, which for native
     // DSD is one byte per channel rather than a transport frame.
     let ring_frame_bytes = ring_bytes_per_frame(
@@ -1254,6 +1438,8 @@ pub(super) fn run_usb_output_loop(
     let mut loss_log_gate = LossLogGate::new(USB_LOSS_LOG_BURST, USB_LOSS_LOG_MIN_INTERVAL_MS);
     let mut repacketised_log_gate =
         LossLogGate::new(USB_LOSS_LOG_BURST, USB_LOSS_LOG_MIN_INTERVAL_MS);
+    let mut discarded_music_log_gate =
+        LossLogGate::new(USB_LOSS_LOG_BURST, USB_LOSS_LOG_MIN_INTERVAL_MS);
     let transfer_buffer_capacity = scheduler.packets_per_transfer().saturating_mul(
         candidate
             .max_packet_bytes
@@ -1264,11 +1450,43 @@ pub(super) fn run_usb_output_loop(
     let mut active_slots = 0usize;
     let mut explicit_feedback_fault = feedback_start_error.is_some();
     let mut out_flush_deadline: Option<Instant> = None;
+    // DoP marker phase across a flush that cancels transfers (`dop_phase`).
+    let dop_stream = playback_format.dsd_transport == DsdTransportMode::DoP;
+    let mut dop_rewind = DopFlushRewind::default();
     let mut fatal_error: Option<String> = feedback_start_error;
     let mut implicit_feedback_fault = false;
     let mut capture_failure: Option<Error> = None;
     let mut device_lost = false;
     let mut was_underrun = false;
+    // A FORCE_IFACE_RESET device resets its interface when a flush stops the
+    // OUT endpoint (`iface_reset`). Only a stream this loop can restart in
+    // place is stopped; another one keeps the bus running.
+    // The plan exists exactly when the row applies with its reset; a reset
+    // tier without one never stops the endpoint unreset.
+    let reset_tier = match (iface_reset.is_some(), settings().interface_reset_tier()) {
+        (true, _) => InterfaceResetTier::Reset,
+        (false, InterfaceResetTier::Off) => InterfaceResetTier::Off,
+        (false, InterfaceResetTier::PlayOut | InterfaceResetTier::Reset) => {
+            InterfaceResetTier::PlayOut
+        }
+    };
+    let flush_mode = flush_restart(
+        bus_config.cancel_in_flight_on_flush,
+        reset_tier,
+        capture.is_none() && candidate.implicit_feedback.is_none() && !playback_first,
+    );
+    let mut logged_play_out_without_reset = false;
+    // Only a flush that cancels the bus breaks the DoP phase (`dop_phase`).
+    let dop_holds_unhandled_flush = dop_stream
+        && matches!(
+            flush_mode,
+            FlushRestart::CancelStale | FlushRestart::ResetInterface
+        );
+    if dop_holds_unhandled_flush {
+        runtime_stats
+            .dop_handled_flush_epoch
+            .store(handled_flush_epoch, Ordering::Release);
+    }
 
     let priming_target = runtime_stats.start_threshold_samples;
     log_info!(
@@ -1359,6 +1577,7 @@ pub(super) fn run_usb_output_loop(
                 candidate.max_packet_bytes,
                 bytes_per_frame,
                 runtime_stats.flush_epoch.load(Ordering::Acquire),
+                bootstrap_silence_byte(candidate.format_tag),
             )
             .and_then(|payload| slot.submit(handle, candidate.endpoint_address, payload));
             match result {
@@ -1380,6 +1599,9 @@ pub(super) fn run_usb_output_loop(
     }
 
     let stream_started_at = Instant::now();
+    // The explicit feedback lease's epoch: the stream start, or the last
+    // restart of the pipe by an interface reset.
+    let mut feedback_started_at = stream_started_at;
     let mut capture_pool = None;
     if let Some(attachment) = capture
         .as_ref()
@@ -1527,6 +1749,7 @@ pub(super) fn run_usb_output_loop(
                                             candidate.max_packet_bytes,
                                             bytes_per_frame,
                                             runtime_stats.flush_epoch.load(Ordering::Acquire),
+                                            bootstrap_silence_byte(candidate.format_tag),
                                         )
                                         .and_then(|payload| {
                                             slot.submit(handle, candidate.endpoint_address, payload)
@@ -1794,23 +2017,143 @@ pub(super) fn run_usb_output_loop(
             }
         }
         // A flush since the last look: cut what is still queued of the old
-        // position. Only transfers filled before the flush are touched; their
-        // completions come back below as `CancelledByFlush`.
+        // position. Only transfers filled before the flush are touched (and,
+        // on DoP, held silence filled after it, `with_held_dop_transfers`);
+        // their completions come back below as `CancelledByFlush`. On a
+        // FORCE_IFACE_RESET device everything on the bus is cancelled and the
+        // interface is reset before anything is resubmitted (`iface_reset`).
         let flush_epoch = runtime_stats.flush_epoch.load(Ordering::Acquire);
         if flush_epoch != handled_flush_epoch {
             handled_flush_epoch = flush_epoch;
-            if bus_config.cancel_in_flight_on_flush {
+            if dop_holds_unhandled_flush {
+                // Refills from here on see the flush handled: this pass
+                // cancels and the rewind holds them until the phase is known.
+                runtime_stats
+                    .dop_handled_flush_epoch
+                    .store(flush_epoch, Ordering::Release);
+            }
+            if flush_mode == FlushRestart::PlayOutWithoutReset && !logged_play_out_without_reset {
+                logged_play_out_without_reset = true;
+                if reset_tier == InterfaceResetTier::PlayOut {
+                    log_info!(
+                        "[USB] flush: FORCE_IFACE_RESET device under the default quirk policy; the interface reset needs QuirkPolicy::SourceBacked, so the transfers on the bus play out"
+                    );
+                } else {
+                    log_info!(
+                        "[USB] flush: FORCE_IFACE_RESET device; this stream cannot restart its interface in place, so the transfers on the bus play out"
+                    );
+                }
+            }
+            if matches!(
+                flush_mode,
+                FlushRestart::CancelStale | FlushRestart::ResetInterface
+            ) {
                 let started = Instant::now();
-                let cancel_result = if implicit.is_some()
+                let slot_state = |slots: &[IsoTransferSlot]| {
+                    slots
+                        .iter()
+                        .map(|slot| (slot.in_flight, slot.queued_epoch, slot.queued_music_frames))
+                        .collect::<Vec<_>>()
+                };
+                let mut targets = flush_cancel_targets(flush_epoch, slot_state(&slots));
+                // Nothing of the old position to cut: nothing stops, so there
+                // is nothing to reset either.
+                let reset_plan = iface_reset
+                    .filter(|_| flush_mode == FlushRestart::ResetInterface && !targets.is_empty());
+                if reset_plan.is_some() {
+                    targets = reset_targets(&targets, slots.iter().map(|slot| slot.in_flight));
+                } else if dop_stream {
+                    targets = with_held_dop_transfers(targets, flush_epoch, slot_state(&slots));
+                }
+                // usbfs cancels one URB at a time while the controller plays
+                // the rest: newest first, what plays stays a prefix of the
+                // queue (flush_cancel::newest_first, FMT-1).
+                let targets =
+                    crate::flush_cancel::newest_first(targets, |index| slots[index].submitted_at);
+                if dop_stream {
+                    // Record the marker phase of everything on the bus before
+                    // any of it comes back; refills wait until it all has. A
+                    // reset cancels everything, so it keeps nothing.
+                    dop_rewind.begin(
+                        targets
+                            .iter()
+                            .map(|&index| (slots[index].slot_index, slots[index].queued_dop_span)),
+                        slots
+                            .iter()
+                            .enumerate()
+                            .filter(|(index, slot)| slot.in_flight && !targets.contains(index))
+                            .map(|(_, slot)| slot.queued_dop_span),
+                    );
+                }
+                let cancel_result = if let Some(plan) = reset_plan.as_ref() {
+                    let result = restart_with_interface_reset(
+                        context,
+                        claimed_handle,
+                        &mut slots,
+                        &targets,
+                        feedback_transfers.as_mut(),
+                        plan,
+                    );
+                    match result {
+                        Ok(outcome) => {
+                            let admitted = if let ResetOutcome::RateUnverified(proof) = &outcome {
+                                // Honest reporting: the rate the open proved
+                                // is no longer proven.
+                                invalidate_clock_verification();
+                                shared.note_bit_perfect();
+                                admit_unverified_after_reset(
+                                    proof,
+                                    playback_format.sample_rate,
+                                    playback_format.dsd_transport != DsdTransportMode::None,
+                                )
+                                .inspect(|()| {
+                                    log_warn!(
+                                        "[USB] flush: {}; the stream continues rate-unverified",
+                                        proof.reason
+                                    )
+                                })
+                            } else {
+                                Ok(())
+                            };
+                            log_info!(
+                                "[USB] flush: FORCE_IFACE_RESET interface {} reset to alt 0 and back to alt {} after cancelling {} transfer(s), in {} us",
+                                plan.interface,
+                                plan.alternate,
+                                targets.len(),
+                                started.elapsed().as_micros(),
+                            );
+                            // The feedback pipe restarts as at stream start,
+                            // with a fresh lease (`restart_lease`).
+                            if let Err(error) = admitted {
+                                Err(error)
+                            } else if let Some(transfers) = feedback_transfers.as_mut() {
+                                feedback_counters.restart_lease();
+                                feedback_started_at = Instant::now();
+                                match transfers.start(claimed_handle, &mut feedback_counters) {
+                                    Ok(()) => Ok(targets.len()),
+                                    Err(FeedbackFault::DeviceLost) => {
+                                        explicit_feedback_fault = true;
+                                        device_lost = true;
+                                        Err("explicit feedback device disconnected after an interface reset".into())
+                                    }
+                                    Err(FeedbackFault::Transfer(error)) => {
+                                        explicit_feedback_fault = true;
+                                        Err(error)
+                                    }
+                                }
+                            } else {
+                                Ok(targets.len())
+                            }
+                        }
+                        Err(error) => {
+                            device_lost = crate::error::is_device_gone(&error);
+                            Err(error)
+                        }
+                    }
+                } else if implicit.is_some()
                     || feedback_transfers.is_some()
                     || capture_uses_implicit_feedforward
                 {
-                    let targets = flush_cancel_targets(
-                        flush_epoch,
-                        slots.iter().map(|slot| {
-                            (slot.in_flight, slot.queued_epoch, slot.queued_music_frames)
-                        }),
-                    );
                     for &index in &targets {
                         slots[index].cancel_for_flush();
                     }
@@ -1819,7 +2162,7 @@ pub(super) fn run_usb_output_loop(
                     }
                     Ok(targets.len())
                 } else {
-                    cancel_stale_transfers_for_flush(context, &mut slots, flush_epoch)
+                    cancel_stale_transfers_for_flush(context, &mut slots, &targets)
                 };
                 intentional_wait += started.elapsed();
                 // Synchronous flush retirement can pump another event batch.
@@ -1897,7 +2240,7 @@ pub(super) fn run_usb_output_loop(
                 &mut feedback_counters,
                 &stop,
                 feedback_health.expect("selected explicit pipe has health deadlines"),
-                stream_started_at,
+                feedback_started_at,
             );
             // Commit the hint only once live timing has accepted a timely
             // report. A conforming report removes an older alternate hint.
@@ -1927,11 +2270,8 @@ pub(super) fn run_usb_output_loop(
                 break;
             }
             if let Some(health) = feedback_health {
-                let (locked, stale, terminal) = health.state(
-                    Instant::now(),
-                    stream_started_at,
-                    feedback_counters.last_report_at,
-                );
+                let (locked, stale, terminal) =
+                    health.counters_state(Instant::now(), feedback_started_at, &feedback_counters);
                 let old_lock = runtime_stats.feedback_locked.swap(locked, Ordering::AcqRel);
                 let old_stale = runtime_stats.feedback_stale.swap(stale, Ordering::AcqRel);
                 if old_lock != locked || old_stale != stale {
@@ -1949,13 +2289,19 @@ pub(super) fn run_usb_output_loop(
                 }
                 feedback_stale_warned = stale;
                 shared.note_bit_perfect();
-                if terminal {
+                if health.ends_stream(terminal) {
                     explicit_feedback_fault = true;
                     fatal_error = Some(
                         "explicit feedback deadline expired without a valid rate report".into(),
                     );
                     break;
                 }
+                if terminal && !feedback_deadline_noted {
+                    log_warn!(
+                        "[USB] Explicit feedback deadline expired without a valid rate report; MaxPacketsOnly sizes every packet, so the stream continues (diagnostic only)"
+                    );
+                }
+                feedback_deadline_noted = terminal;
             }
         }
 
@@ -2020,6 +2366,15 @@ pub(super) fn run_usb_output_loop(
         } else {
             slots.len()
         };
+        // Taken after the flush handling: a rewind or flush cancellation
+        // outstanding now, or settled by this batch's completions, defers the
+        // implicit empty-queue check.
+        let rewind_batch = dop_rewind.batch_window();
+        let flush_batch = FlushBatch::taken(flush_cancellations_outstanding(
+            slots
+                .iter()
+                .map(|slot| (slot.in_flight, slot.cancelled_for_flush)),
+        ));
         for position in 0..retirement_count {
             let index = if batch_lock_pending {
                 lock_retirement_order
@@ -2068,6 +2423,17 @@ pub(super) fn run_usb_output_loop(
                     Some("OUT flush cancellation acknowledgement deadline expired".into());
             }
 
+            // DoP: once the last transfer of a cancelling flush is back, the
+            // marker phase continues from the last frame that reached the bus
+            // (`dop_phase`). Until then nothing is refilled.
+            if dop_rewind.waits_for(slot.slot_index) {
+                let reached_bus = classify_completion(status, slot.cancelled_for_flush)
+                    != Completion::CancelledByFlush;
+                if let Some(next_is_fa) = dop_rewind.resolve(slot.slot_index, reached_bus) {
+                    pcm_buffer.lock().set_dop_marker_phase(next_is_fa);
+                }
+            }
+
             // Cancelled because the stream was flushed: the audio was never
             // played, so it is neither lost nor an underrun nor counted as
             // played, and it must not touch the loss or stability bounds. The
@@ -2081,9 +2447,36 @@ pub(super) fn run_usb_output_loop(
                 runtime_stats
                     .flush_cancelled_transfers
                     .fetch_add(1, Ordering::Relaxed);
+                // Only an interface reset cancels music of the new position.
+                let discarded = note_discarded_new_position_music(
+                    &runtime_stats,
+                    runtime_stats.flush_epoch.load(Ordering::Acquire),
+                    slot.queued_epoch,
+                    slot.queued_music_frames,
+                );
+                if discarded > 0
+                    && discarded_music_log_gate.admit(
+                        stream_started_at
+                            .elapsed()
+                            .as_millis()
+                            .min(u128::from(u64::MAX)) as u64,
+                    )
+                {
+                    log_warn!(
+                        "[USB] flush: FORCE_IFACE_RESET cancelled {} music frame(s) of the new position before they played (total {}); not counted as lost",
+                        discarded,
+                        runtime_stats
+                            .flush_discarded_new_music_frames
+                            .load(Ordering::Relaxed),
+                    );
+                }
                 slot.mark_completed();
                 active_slots = active_slots.saturating_sub(1);
-                if fatal_error.is_none() && !usb_stop_requested(&stop) && implicit.is_none() {
+                if fatal_error.is_none()
+                    && !usb_stop_requested(&stop)
+                    && implicit.is_none()
+                    && !dop_rewind.holds_refills()
+                {
                     match submit_next_transfer(
                         slot,
                         handle,
@@ -2381,6 +2774,7 @@ pub(super) fn run_usb_output_loop(
             if fatal_error.is_none()
                 && !usb_stop_requested(&stop)
                 && implicit.is_none()
+                && !dop_rewind.holds_refills()
                 && active_slots < adaptive_queue.slots
             {
                 match submit_next_transfer(
@@ -2529,7 +2923,11 @@ pub(super) fn run_usb_output_loop(
                 crate::iso_packet_scheduler::PACKET_FLIGHT_LIMIT - 1
             );
         }
-        if implicit.is_none() && fatal_error.is_none() && !usb_stop_requested(&stop) {
+        if implicit.is_none()
+            && fatal_error.is_none()
+            && !usb_stop_requested(&stop)
+            && !dop_rewind.holds_refills()
+        {
             for slot in slots.iter_mut().filter(|slot| !slot.in_flight) {
                 if active_slots >= adaptive_queue.slots {
                     break;
@@ -2583,7 +2981,18 @@ pub(super) fn run_usb_output_loop(
         if fatal_error.is_none() && !usb_stop_requested(&stop) {
             if let Some(engine) = implicit.as_mut() {
                 let now = Instant::now();
-                if let Some(error) = implicit_out_queue_failure(
+                let deferred = implicit_queue_check_deferred(
+                    rewind_batch,
+                    &dop_rewind,
+                    flush_batch,
+                    flush_cancellations_outstanding(
+                        slots
+                            .iter()
+                            .map(|slot| (slot.in_flight, slot.cancelled_for_flush)),
+                    ),
+                );
+                if let Some(error) = implicit_out_queue_failure_this_batch(
+                    deferred,
                     now,
                     engine.last_valid,
                     active_slots,
@@ -2600,7 +3009,12 @@ pub(super) fn run_usb_output_loop(
                     fatal_error = Some(error.into());
                     break;
                 }
-                for slot in slots.iter_mut().filter(|slot| !slot.in_flight) {
+                // DoP flush rewind outstanding: no marker phase to stamp yet.
+                let refill_held = dop_rewind.holds_refills();
+                for slot in slots
+                    .iter_mut()
+                    .filter(|slot| !slot.in_flight && !refill_held)
+                {
                     if usb_stop_requested(&stop) {
                         break;
                     }
@@ -3156,7 +3570,7 @@ mod playback_first_tests {
     fn nominal_bootstrap_is_wire_silence_without_application_accounting() {
         let geometry = IsoQueueGeometry::for_stream(125, 8, 4);
         let mut scheduler = IsoPacketScheduler::with_geometry(48_000, 24, 125, geometry);
-        let payload = nominal_pcm_silence(&mut scheduler, 168, 24, 17).unwrap();
+        let payload = nominal_pcm_silence(&mut scheduler, 168, 24, 17, 0).unwrap();
         assert!(payload.packet_sizes.iter().all(|&n| n == 144));
         assert_eq!(
             payload.transfer_buffer.len(),
@@ -3172,6 +3586,24 @@ mod playback_first_tests {
         );
     }
     #[test]
+    fn unsigned8_bootstrap_is_the_encoders_0x80_silence() {
+        // FMT-6: endpoint.c:1135-1136 sets silence_value 0x80 for U8 and
+        // fills every silent packet with it (endpoint.c:309-310).
+        let geometry = IsoQueueGeometry::for_stream(1_000, 8, 4);
+        let mut scheduler = IsoPacketScheduler::with_geometry(48_000, 2, 1_000, geometry);
+        let silence = bootstrap_silence_byte(FORMAT_TAG_PCM8);
+        let payload = nominal_pcm_silence(&mut scheduler, 98, 2, 0, silence).unwrap();
+        assert!(!payload.transfer_buffer.is_empty());
+        assert!(payload.transfer_buffer.iter().all(|&byte| byte == 0x80));
+        // The same byte the music encoder emits for a silent ring sample.
+        let mut encoded = [0u8; 1];
+        encode_unsigned8_slots(&[wire_silence_sample(DsdTransportMode::None)], &mut encoded)
+            .unwrap();
+        assert_eq!(encoded, [silence]);
+        // Signed PCM keeps all-zero bytes.
+        assert_eq!(bootstrap_silence_byte(FORMAT_TAG_PCM), 0);
+    }
+    #[test]
     fn roland_nominal_silence_preserves_44100_fractional_frame_cadence() {
         let geometry = IsoQueueGeometry::for_stream(125, 8, 4);
         for channels in [4, 10] {
@@ -3180,7 +3612,8 @@ mod playback_first_tests {
             // 8000 microframes represent exactly one second, independent of URB boundaries.
             let mut sizes = Vec::new();
             for _ in 0..8000 / geometry.packets_per_transfer {
-                let payload = nominal_pcm_silence(&mut scheduler, 7 * stride, stride, 0).unwrap();
+                let payload =
+                    nominal_pcm_silence(&mut scheduler, 7 * stride, stride, 0, 0).unwrap();
                 assert!(payload.transfer_buffer.iter().all(|&byte| byte == 0));
                 assert_eq!((payload.frame_count, payload.music_frames), (0, 0));
                 sizes.extend(payload.packet_sizes);
@@ -3195,8 +3628,8 @@ mod playback_first_tests {
     fn nominal_bootstrap_rejects_capacity_or_frame_mismatch() {
         let geometry = IsoQueueGeometry::for_stream(125, 8, 4);
         let mut scheduler = IsoPacketScheduler::with_geometry(48_000, 24, 125, geometry);
-        assert!(nominal_pcm_silence(&mut scheduler, 143, 24, 0).is_err());
-        assert!(nominal_pcm_silence(&mut scheduler, 168, 25, 0).is_err());
-        assert!(nominal_pcm_silence(&mut scheduler, 168, 0, 0).is_err());
+        assert!(nominal_pcm_silence(&mut scheduler, 143, 24, 0, 0).is_err());
+        assert!(nominal_pcm_silence(&mut scheduler, 168, 25, 0, 0).is_err());
+        assert!(nominal_pcm_silence(&mut scheduler, 168, 0, 0, 0).is_err());
     }
 }

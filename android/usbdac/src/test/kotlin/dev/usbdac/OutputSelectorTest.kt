@@ -114,6 +114,65 @@ class OutputSelectorTest {
             serviceIntervalUs = Int.MAX_VALUE, maxPacketBytes = Int.MAX_VALUE), request.copy(channels = Int.MAX_VALUE, bitDepth = 32)))
     }
 
+    // DESC2-1: signed PCM matches on the container, as the core's pcm_request_depth does
+    // (format.c:104-130 sizes the format from bSubslotSize alone; Frmts20 §2.3.1.3).
+    @Test
+    fun aNonStandardResolutionAlternateCarriesTheStandardDepthOfItsContainer() {
+        val alt = AltSetting(1, 1, 1, AltFormat.PCM, 2, 3, 20, emptyList(), listOf(48_000),
+            SyncType.ASYNCHRONOUS, 0x81, 1024, 125, UacVersion.V2, Pacing.ExplicitFeedback(0x81))
+        val request = StreamRequest.pcm(48_000, 2, 24)
+        assertTrue(pcmAlternateSupports(alt, request))
+        assertFalse(pcmAlternateSupports(alt, request.copy(bitDepth = 16)))
+        assertFalse(pcmAlternateSupports(alt, request.copy(bitDepth = 20)))
+        assertTrue(pcmAlternateSupports(alt.copy(subslotBytes = 4), request))
+        assertTrue(pcmAlternateSupports(alt.copy(subslotBytes = 4, validBits = 28), request.copy(bitDepth = 32)))
+        assertTrue(pcmAlternateSupports(alt.copy(subslotBytes = 2, validBits = 12), request.copy(bitDepth = 16)))
+        assertEquals(24, pcmRequestDepth(3, 20))
+        assertEquals(null, pcmRequestDepth(1, 8))
+        // PCM8 and float keep their one resolution.
+        assertFalse(pcmAlternateSupports(alt.copy(format = AltFormat.PCM_FLOAT32, subslotBytes = 4, validBits = 24),
+            StreamRequest.pcmFloat32(48_000, 2)))
+    }
+
+    @Test
+    fun aTwentyBitOnlyDacIsSelectedThroughTheTwentyFourBitRequestItCarries() {
+        val platform = FakePlatform()
+        val dac = fakeDac()
+        val link = platform.attach(dac)
+        val alt = AltSetting(1, 1, 1, AltFormat.PCM, 2, 3, 20, emptyList(), listOf(48_000),
+            SyncType.ASYNCHRONOUS, 0x81, 1024, 125, UacVersion.V2, Pacing.ExplicitFeedback(0x81))
+        link.capabilities = fakeCapabilities(depths = listOf(20)).copy(pcmSampleRates = listOf(48_000), altSettings = listOf(alt))
+        link.onNegotiate = { request ->
+            if (request.sampleRate != 48_000 || request.bitDepth != 24) throw unsupported()
+            fakeFormat(48_000, 20, 3)
+        }
+        // 16 bits fit the 20-bit wire: converted without changing a sample value.
+        platform.planKind = "bit_exact"
+        val widened = selector(platform).select(StreamRequest.pcm(48_000, 2, 16))
+        assertEquals(OutputKind.DIRECT_USB, widened.kind)
+        assertEquals(20, widened.wireFormat!!.validBits)
+        assertNotNull(widened.conversion)
+        assertEquals(listOf(StreamRequest.pcm(48_000, 2, 24)), link.negotiated)
+        // 24 bits do not fit 20: never a bit-perfect direct claim.
+        link.negotiated.clear()
+        platform.planKind = "lossy"
+        val truncated = selector(platform).select(StreamRequest.pcm(48_000, 2, 24))
+        assertEquals(OutputKind.DIRECT_USB, truncated.kind)
+        assertEquals(20, truncated.wireFormat!!.validBits)
+        assertNotNull(truncated.conversion)
+        assertEquals(Guarantee.NONE, truncated.guarantee)
+        // Without conversion the truncating wire is refused.
+        expectError(DacErrorCode.UNSUPPORTED) {
+            selector(platform, OutputPolicy(force = OutputKind.DIRECT_USB, allowConversion = false)).select(StreamRequest.pcm(48_000, 2, 24))
+        }
+        // The cached verdict: widening is processing, a truncating wire is never DIRECT.
+        val snapshotSelector = selector(platform)
+        snapshotSelector.prepareUsb(dac).close()
+        val snapshot = snapshotSelector.pcmSupportSnapshot()
+        assertEquals(OutputSelector.PcmSupport.WITH_PROCESSING, snapshot.support(StreamRequest.pcm(48_000, 2, 16)))
+        assertEquals(OutputSelector.PcmSupport.UNKNOWN, snapshot.support(StreamRequest.pcm(48_000, 2, 24)))
+    }
+
     @Test
     fun pcmCandidatesArePlannedOnceBeforeNativeCoordinator() {
         val fake = FakePlatform()
@@ -208,6 +267,7 @@ class OutputSelectorTest {
             override fun setMute(muted: Boolean): VolumeState = state.copy(muted = muted).also { state = it }
             override fun originalDb(): Double? = 0.0
             override fun handBack() = true
+            override fun control(): VolumeControlInfo? = null
         }
         val volume = DacVolume(backend, VolumeRange(-80.0, 0.0, 1.0), true, state,
             StartupVolumeReport(listOf(0.0), listOf(-40.0), 0.0, true, false, -40.0),

@@ -1,8 +1,5 @@
 use super::*;
-use alternate_controls::{
-    AlternateControls, AS_ACTIVE_ALT_SETTING_CONTROL, AS_VALID_ALT_SETTINGS_CONTROL,
-    MAX_VALID_ALTERNATES_REPLY_LEN,
-};
+use alternate_controls::{AlternateAdvertisement, AlternateBus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum DeviceKey {
@@ -19,6 +16,33 @@ impl DeviceKey {
             Self::Darwin(_) => None,
         }
     }
+}
+
+// LIFE-7: bcdDevice exactly as the device descriptor carries it. rusb's
+// `Version::from_bcd` folds the high byte into a decimal major
+// (`major = (raw >> 8 & 0xf) + 10 * (raw >> 12)`), so re-encoding it loses
+// revisions whose high byte has a nibble of 0xA-0xF (0x0A00 became 0x1000).
+// Linux compares the raw `le16_to_cpu(dev->descriptor.bcdDevice)`
+// (references/linux/sound/usb/quirks.c, the Amanero bcdDevice switch).
+pub(super) fn descriptor_revision(raw: &libusb1_sys::libusb_device_descriptor) -> u16 {
+    raw.bcdDevice
+}
+
+/// The raw bcdDevice of `device` (LIFE-7), read through libusb's cached
+/// device descriptor rather than rusb's decimal `Version`.
+pub(crate) fn device_revision<T: rusb::UsbContext>(device: &rusb::Device<T>) -> u16 {
+    let mut raw = std::mem::MaybeUninit::<libusb1_sys::libusb_device_descriptor>::uninit();
+    // SAFETY: `device` keeps its libusb_device referenced for this borrow, and
+    // libusb_get_device_descriptor only copies the cached descriptor into
+    // `raw` (it always succeeds since libusb 1.0.16).
+    let status =
+        unsafe { libusb1_sys::libusb_get_device_descriptor(device.as_raw(), raw.as_mut_ptr()) };
+    if status != 0 {
+        dev_eprintln!("[USB] device descriptor unavailable for bcdDevice ({status})");
+        return 0;
+    }
+    // SAFETY: a zero status means libusb filled the whole descriptor.
+    descriptor_revision(unsafe { &raw.assume_init() })
 }
 
 // Connect the log at the context that owns the asynchronous transfers. Never
@@ -456,6 +480,28 @@ impl UsbDevice {
             ));
         }
         let length = u16::try_from(data.len()).map_err(std::io::Error::other)?;
+        // LIFE2-3 with VOL-10: on a delay row the gap is kept against the
+        // stream's status monitor too, which sends from another thread
+        // (`class_gap`). The turn ends with the reply; the sleep below then
+        // spaces this thread's next request as before.
+        let class_delay = if request_type & 0x60 == USB_TYPE_CLASS {
+            Duration::from_micros(settings().control_delay_us())
+        } else {
+            Duration::ZERO
+        };
+        // This attachment's record: another device's requests do not hold it.
+        let gap = (!class_delay.is_zero()).then(super::class_gap::device_class_gap);
+        let turn = if let Some(gap) = &gap {
+            let limit = bounded_delay.then(|| started + timeout);
+            Some(gap.acquire(class_delay, limit).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "routing deadline while waiting for the control delay",
+                )
+            })?)
+        } else {
+            None
+        };
         #[cfg(test)]
         {
             if let Some(result) = super::fake_dac::dispatch(
@@ -519,6 +565,7 @@ impl UsbDevice {
                 Ok(n as usize)
             }
         };
+        drop(turn);
         if request_type & 0x60 == USB_TYPE_CLASS {
             let delay = settings().control_delay_us();
             if delay > 0 {
@@ -607,9 +654,109 @@ const fn ioctl_nr<T>(read: bool, write: bool, number: u8) -> IoctlRequest {
     }
 }
 
+/// Retries of SET_INTERFACE after a protocol error, as Linux allows.
+pub(super) const SET_INTERFACE_MAX_RETRIES: u32 = 5;
+
+/// Runs `attempt` (one SET_INTERFACE) and retries it while it fails with a
+/// protocol error, at most [`SET_INTERFACE_MAX_RETRIES`] times, sleeping
+/// 5, 10, 20, 40 and 80 ms before the retries. Linux does exactly this for
+/// `-EPROTO` and nothing else (`references/linux/sound/usb/endpoint.c:937-947`,
+/// `endpoint_set_interface`): a transient protocol error on the control pipe,
+/// common right after a rate change or on a marginal cable or hub, is
+/// recovered inside the call. Any other error (a gone device, an unknown
+/// interface or alternate) returns at once.
+pub(super) fn set_interface_retrying<E: std::fmt::Display>(
+    mut attempt: impl FnMut() -> Result<(), E>,
+    is_protocol_error: impl Fn(&E) -> bool,
+    mut sleep: impl FnMut(Duration),
+) -> Result<(), E> {
+    let mut retries = 0;
+    loop {
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(error) if is_protocol_error(&error) && retries < SET_INTERFACE_MAX_RETRIES => {
+                retries += 1;
+                let delay = Duration::from_millis(5 << (retries - 1));
+                log_warn!(
+                    "[USB] SET_INTERFACE protocol error ({error}); retry {retries}/{SET_INTERFACE_MAX_RETRIES} in {} ms",
+                    delay.as_millis()
+                );
+                sleep(delay);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 pub(super) const USBDEVFS_CONTROL: IoctlRequest = ioctl_nr::<UsbfsControlTransfer>(true, true, 0);
 pub(super) const USBDEVFS_SETINTERFACE: IoctlRequest =
     ioctl_nr::<UsbfsSetInterface>(true, false, 4);
+
+/// `USBDEVFS_MAXDRIVERNAME` in linux/usbdevice_fs.h.
+const USBDEVFS_MAXDRIVERNAME: usize = 255;
+
+/// `struct usbdevfs_getdriver` in linux/usbdevice_fs.h: the interface number
+/// in, the name of the driver bound to it out.
+#[repr(C)]
+struct UsbfsGetDriver {
+    interface: libc::c_uint,
+    driver: [u8; USBDEVFS_MAXDRIVERNAME + 1],
+}
+
+/// `_IOW('U', 8, struct usbdevfs_getdriver)` in linux/usbdevice_fs.h.
+const USBDEVFS_GETDRIVER: IoctlRequest = ioctl_nr::<UsbfsGetDriver>(false, true, 8);
+// The kernel's value: (1 << 30) | (260 << 16) | ('U' << 8) | 8.
+// `IoctlRequest` is `u64` on Linux glibc and `c_int` on Android, so the cast
+// is redundant on one target only.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(clippy::unnecessary_cast)]
+const _: () = assert!(USBDEVFS_GETDRIVER as u64 == 0x4104_5508);
+
+/// The NUL-terminated name the kernel copied (`strscpy` in `proc_getdriver`),
+/// or `None` when it has no terminator or is not UTF-8.
+fn decode_driver_name(raw: &[u8]) -> Option<String> {
+    let end = raw.iter().position(|&byte| byte == 0)?;
+    std::str::from_utf8(&raw[..end]).ok().map(str::to_owned)
+}
+
+/// `ENODATA` is the kernel's "no driver bound" (`proc_getdriver` in
+/// drivers/usb/core/devio.c); every other failure stays an error.
+fn interface_driver_outcome(result: std::io::Result<&[u8]>) -> std::io::Result<Option<String>> {
+    match result {
+        Ok(raw) => decode_driver_name(raw)
+            .map(Some)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData)),
+        Err(error) if error.raw_os_error() == Some(libc::ENODATA) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The kernel driver bound to USB interface `interface`, asked with
+/// `USBDEVFS_GETDRIVER` on the usbfs descriptor `fd`: `Ok(Some(name))`, such as
+/// `"snd-usb-audio"` or `"usbfs"` (any usbfs connection's claim, another
+/// process's included), `Ok(None)` when no driver is bound, or the error when
+/// the kernel or the platform's policy refuses the request. The request reads
+/// state only; it needs no claim. Off Linux and Android it is `Unsupported`.
+///
+/// An Android host uses it before taking an interface it did not claim with
+/// `claimInterface(force = true)`, which unbinds whatever driver holds it.
+pub fn usbfs_interface_driver(fd: RawFd, interface: u8) -> std::io::Result<Option<String>> {
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    }
+    let mut request = UsbfsGetDriver {
+        interface: libc::c_uint::from(interface),
+        driver: [0; USBDEVFS_MAXDRIVERNAME + 1],
+    };
+    // SAFETY: `request` is a live, correctly laid out usbdevfs_getdriver that
+    // the kernel reads and writes only for the duration of the call.
+    let result = unsafe { libc::ioctl(fd, USBDEVFS_GETDRIVER, &mut request) };
+    interface_driver_outcome(if result < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(&request.driver)
+    })
+}
 
 impl From<IdleLock> for ClaimedHandle {
     fn from(value: IdleLock) -> Self {
@@ -683,27 +830,41 @@ impl ClaimedHandle {
         interface_number: u8,
         alternate_setting: u8,
     ) -> Result<(), String> {
-        if self.try_set_alternate_setting(interface_number, alternate_setting)? {
-            Ok(())
-        } else {
-            Err(format!(
-                "requested alternate {alternate_setting} is not currently valid"
-            ))
-        }
+        let advertisement = self.alternate_advertisement(interface_number, alternate_setting)?;
+        alternate_controls::set_alternate(
+            &mut ClaimedAlternateBus(self),
+            interface_number,
+            alternate_setting,
+            advertisement.as_ref(),
+        )
     }
 
-    /// Return false only for a validated clear availability bit, before SET.
-    /// Control errors and failures after attempting SET remain hard errors.
+    /// Return false only for a well-formed Valid Alternate Settings reply that
+    /// clears the alternate, before SET. A stalled or malformed reply, or a
+    /// reserved bmControls pair, is only logged
+    /// (`alternate_controls::live_availability`); a gone device and a failed
+    /// SET_INTERFACE remain errors.
     pub(super) fn try_set_alternate_setting(
         &self,
         interface_number: u8,
         alternate_setting: u8,
     ) -> Result<bool, String> {
-        let (controls, available) =
-            self.inspect_alternate_availability(interface_number, alternate_setting)?;
-        if !available {
-            return Ok(false);
-        }
+        let advertisement = self.alternate_advertisement(interface_number, alternate_setting)?;
+        alternate_controls::select_alternate(
+            &mut ClaimedAlternateBus(self),
+            interface_number,
+            alternate_setting,
+            advertisement.as_ref(),
+        )
+    }
+
+    /// SET_INTERFACE through the owning source, then the bookkeeping the
+    /// hand-back reset relies on and the interface delay.
+    fn send_set_interface(
+        &self,
+        interface_number: u8,
+        alternate_setting: u8,
+    ) -> Result<(), String> {
         let request = UsbfsSetInterface {
             interface: interface_number.into(),
             altsetting: alternate_setting.into(),
@@ -711,16 +872,37 @@ impl ClaimedHandle {
         // Android's fd and our dup share the usbfs claims. libusb's own
         // per-handle claim table does not, so its alt-setting helper refuses
         // these interfaces. Use the same kernel ioctl Android uses instead.
+        // Every SET_INTERFACE goes through here, so each one gets Linux's
+        // -EPROTO retry (`set_interface_retrying`). usbfs reports the kernel
+        // errno itself; libusb (the Darwin source) folds it into
+        // LIBUSB_ERROR_IO.
         if let Some(fd) = self.device_fd.usbfs() {
-            let result = unsafe { libc::ioctl(fd, USBDEVFS_SETINTERFACE, &request) };
-            if result < 0 {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
+            set_interface_retrying(
+                || {
+                    let result = unsafe { libc::ioctl(fd, USBDEVFS_SETINTERFACE, &request) };
+                    if result < 0 {
+                        Err(std::io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                },
+                |error| error.raw_os_error() == Some(libc::EPROTO),
+                thread::sleep,
+            )
+            .map_err(|error| error.to_string())?;
         } else {
-            self.handle
-                .set_alternate_setting(interface_number, alternate_setting)
-                .map_err(|error| error.to_string())?;
+            set_interface_retrying(
+                || {
+                    self.handle
+                        .set_alternate_setting(interface_number, alternate_setting)
+                },
+                |error| *error == rusb::Error::Io,
+                thread::sleep,
+            )
+            .map_err(|error| error.to_string())?;
         }
+        // Record the successful SET_INTERFACE before any later check: callers'
+        // rollback paths must reset this interface if one fails.
         let mut active = self.active_interfaces.lock();
         active.retain(|number| *number != interface_number);
         if alternate_setting != 0 {
@@ -728,18 +910,7 @@ impl ClaimedHandle {
         }
         drop(active);
         itf_interface_delay(&self.handle.device(), interface_number);
-        // Record the successful SET_INTERFACE before verification: callers'
-        // existing rollback paths must reset this interface if readback fails.
-        if controls.active {
-            let mut response = [0u8; 1];
-            let length = self.read_alternate_control(
-                interface_number,
-                AS_ACTIVE_ALT_SETTING_CONTROL,
-                &mut response,
-            )?;
-            alternate_controls::validate_active_alt(&response[..length], alternate_setting)?;
-        }
-        Ok(true)
+        Ok(())
     }
 
     /// Inspect live availability without selecting an alternate setting.
@@ -748,19 +919,26 @@ impl ClaimedHandle {
         interface: u8,
         alternate: u8,
     ) -> Result<bool, String> {
-        self.inspect_alternate_availability(interface, alternate)
-            .map(|(_, available)| available)
+        let advertisement = self.alternate_advertisement(interface, alternate)?;
+        alternate_controls::live_availability(
+            &mut ClaimedAlternateBus(self),
+            interface,
+            alternate,
+            advertisement.as_ref(),
+        )
     }
 
-    fn inspect_alternate_availability(
+    /// The descriptors' standard-control advertisement for a non-zero
+    /// AudioStreaming alternate; `None` for alternate 0 (always permitted,
+    /// for recovery even after a control failure) and other interfaces.
+    fn alternate_advertisement(
         &self,
         interface_number: u8,
         alternate_setting: u8,
-    ) -> Result<(AlternateControls, bool), String> {
+    ) -> Result<Option<AlternateAdvertisement>, String> {
         self.ensure_interface_claimed(interface_number)?;
         if alternate_setting == 0 {
-            // Always permit alt zero for recovery, even after a control failure.
-            return Ok((AlternateControls::default(), true));
+            return Ok(None);
         }
         let config = self
             .handle
@@ -780,50 +958,35 @@ impl ClaimedHandle {
                 )
             })?;
         if descriptor.class_code() != 1 || descriptor.sub_class_code() != 2 {
-            return Ok((AlternateControls::default(), true));
+            return Ok(None);
         }
-
-        let controls = alternate_controls::advertised_controls(
-            descriptor.protocol_code(),
-            descriptor.extra(),
-        )?;
         // Valid Alternate Settings describes the whole AS interface. A sibling
         // can advertise it even when this alternate omits its own control field.
-        // Keep Active Alternate Setting readback scoped to the selected alternate.
-        let valid_control = controls.valid
-            || interface.descriptors().any(|sibling| {
-                sibling.setting_number() != 0
-                    && sibling.setting_number() != alternate_setting
-                    && sibling.class_code() == 1
-                    && sibling.sub_class_code() == 2
-                    && sibling.protocol_code() == descriptor.protocol_code()
-                    && matches!(
-                        alternate_controls::advertised_controls(
-                            sibling.protocol_code(),
-                            sibling.extra(),
-                        ),
-                        Ok(sibling_controls) if sibling_controls.valid
-                    )
-            });
-        if valid_control {
-            let declared: Vec<u8> = interface
+        let sibling_valid = interface.descriptors().any(|sibling| {
+            sibling.setting_number() != 0
+                && sibling.setting_number() != alternate_setting
+                && sibling.class_code() == 1
+                && sibling.sub_class_code() == 2
+                && sibling.protocol_code() == descriptor.protocol_code()
+                && matches!(
+                    alternate_controls::advertised_controls(
+                        sibling.protocol_code(),
+                        sibling.extra(),
+                    ),
+                    Ok(sibling_controls) if sibling_controls.valid
+                )
+        });
+        Ok(Some(AlternateAdvertisement {
+            own: alternate_controls::advertised_controls(
+                descriptor.protocol_code(),
+                descriptor.extra(),
+            ),
+            sibling_valid,
+            declared: interface
                 .descriptors()
                 .map(|descriptor| descriptor.setting_number())
-                .collect();
-            let mut response = [0; MAX_VALID_ALTERNATES_REPLY_LEN];
-            let length = self.read_alternate_control(
-                interface_number,
-                AS_VALID_ALT_SETTINGS_CONTROL,
-                &mut response,
-            )?;
-            let available = alternate_controls::valid_alternate_is_available(
-                &response[..length],
-                &declared,
-                alternate_setting,
-            )?;
-            return Ok((controls, available));
-        }
-        Ok((controls, true))
+                .collect(),
+        }))
     }
 
     fn read_alternate_control(
@@ -855,6 +1018,24 @@ impl ClaimedHandle {
     }
 }
 
+/// The alternate-setting checks' requests on a claimed handle.
+struct ClaimedAlternateBus<'a>(&'a ClaimedHandle);
+
+impl AlternateBus for ClaimedAlternateBus<'_> {
+    fn get_alternate_control(
+        &mut self,
+        interface: u8,
+        value: u16,
+        response: &mut [u8],
+    ) -> Result<usize, String> {
+        self.0.read_alternate_control(interface, value, response)
+    }
+
+    fn set_interface(&mut self, interface: u8, alternate: u8) -> Result<(), String> {
+        self.0.send_set_interface(interface, alternate)
+    }
+}
+
 pub(super) fn open_claimed_usb_handle(device: &UsbDevice) -> Result<ClaimedHandle, String> {
     if let Some(lock) = IDLE_LOCK.lock().take() {
         if lock.device_fd == device.fd {
@@ -873,11 +1054,7 @@ pub(super) fn wrap_android_usb_handle(device: &UsbDevice) -> Result<ClaimedHandl
             .device()
             .device_descriptor()
             .map_err(|e| e.to_string())?;
-        let version = descriptor.device_version();
-        let revision = (u16::from(version.major() / 10) << 12)
-            | (u16::from(version.major() % 10) << 8)
-            | (u16::from(version.minor()) << 4)
-            | u16::from(version.sub_minor());
+        let revision = device_revision(&handle.device());
         crate::settings::install_descriptor_identity(
             descriptor.vendor_id(),
             descriptor.product_id(),
@@ -912,11 +1089,7 @@ pub(super) fn wrap_android_usb_handle(device: &UsbDevice) -> Result<ClaimedHandl
         .device()
         .device_descriptor()
         .map_err(|error| format!("Failed to read actual USB identity: {error}"))?;
-    let version = descriptor.device_version();
-    let revision = (u16::from(version.major() / 10) << 12)
-        | (u16::from(version.major() % 10) << 8)
-        | (u16::from(version.minor()) << 4)
-        | u16::from(version.sub_minor());
+    let revision = device_revision(&handle.device());
     crate::settings::install_descriptor_identity(
         descriptor.vendor_id(),
         descriptor.product_id(),
@@ -1195,11 +1368,7 @@ pub(crate) fn open_darwin_device(
         config.clone(),
         &preliminary,
     ));
-    let version = descriptor.device_version();
-    let revision = (u16::from(version.major() / 10) << 12)
-        | (u16::from(version.major() % 10) << 8)
-        | (u16::from(version.minor()) << 4)
-        | u16::from(version.sub_minor());
+    let revision = device_revision(&handle.device());
     crate::settings::install_descriptor_identity(
         descriptor.vendor_id(),
         descriptor.product_id(),
@@ -1352,4 +1521,176 @@ pub(crate) fn open_darwin_device(
         device_name: None,
     };
     Ok((device, info))
+}
+
+#[cfg(test)]
+mod descriptor_revision_tests {
+    use super::*;
+
+    fn descriptor(bcd_device: u16) -> libusb1_sys::libusb_device_descriptor {
+        libusb1_sys::libusb_device_descriptor {
+            bLength: 18,
+            bDescriptorType: 1,
+            bcdUSB: 0x0200,
+            bDeviceClass: 0,
+            bDeviceSubClass: 0,
+            bDeviceProtocol: 0,
+            bMaxPacketSize0: 64,
+            idVendor: 0x16d0,
+            idProduct: 0x071a,
+            bcdDevice: bcd_device,
+            iManufacturer: 0,
+            iProduct: 0,
+            iSerialNumber: 0,
+            bNumConfigurations: 1,
+        }
+    }
+
+    // LIFE-7: the revision is the raw bcdDevice, including high-byte nibbles
+    // of 0xA-0xF that rusb's decimal Version cannot carry.
+    #[test]
+    fn bcd_device_is_read_raw() {
+        for bcd in [0x0A00, 0x1A2B, 0xFFFF, 0x0199, 0x019b, 0x0203, 0x1000, 0] {
+            assert_eq!(descriptor_revision(&descriptor(bcd)), bcd, "{bcd:#06x}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod set_interface_retry_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn eproto() -> std::io::Error {
+        std::io::Error::from_raw_os_error(libc::EPROTO)
+    }
+
+    fn is_eproto(error: &std::io::Error) -> bool {
+        error.raw_os_error() == Some(libc::EPROTO)
+    }
+
+    /// A fake SET_INTERFACE that answers with `script` in order, then succeeds.
+    fn run(script: Vec<std::io::Error>) -> (Result<(), std::io::Error>, usize, Vec<u64>) {
+        let script = RefCell::new(script.into_iter());
+        let attempts = RefCell::new(0usize);
+        let mut sleeps = Vec::new();
+        let result = set_interface_retrying(
+            || {
+                *attempts.borrow_mut() += 1;
+                script.borrow_mut().next().map_or(Ok(()), Err)
+            },
+            is_eproto,
+            |delay| sleeps.push(delay.as_millis() as u64),
+        );
+        let attempts = *attempts.borrow();
+        (result, attempts, sleeps)
+    }
+
+    // endpoint.c:937-947: -EPROTO is retried after msleep(5 * (1 << (retries - 1))).
+    #[test]
+    fn a_device_that_fails_twice_with_a_protocol_error_is_set_on_the_third_attempt() {
+        let (result, attempts, sleeps) = run(vec![eproto(), eproto()]);
+        assert!(result.is_ok());
+        assert_eq!(attempts, 3);
+        assert_eq!(sleeps, vec![5, 10]);
+    }
+
+    #[test]
+    fn five_retries_with_doubling_backoff_then_the_protocol_error_is_returned() {
+        let (result, attempts, sleeps) = run((0..6).map(|_| eproto()).collect());
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EPROTO));
+        assert_eq!(attempts, 1 + SET_INTERFACE_MAX_RETRIES as usize);
+        assert_eq!(sleeps, vec![5, 10, 20, 40, 80]);
+    }
+
+    #[test]
+    fn a_gone_device_or_unknown_alternate_is_never_retried() {
+        for errno in [
+            libc::ENODEV,
+            libc::EINVAL,
+            libc::ENOENT,
+            libc::EBUSY,
+            libc::ETIMEDOUT,
+        ] {
+            let (result, attempts, sleeps) = run(vec![std::io::Error::from_raw_os_error(errno)]);
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(errno));
+            assert_eq!(attempts, 1, "errno {errno}");
+            assert!(sleeps.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_first_attempt_that_succeeds_sleeps_nothing() {
+        let (result, attempts, sleeps) = run(Vec::new());
+        assert!(result.is_ok());
+        assert_eq!(attempts, 1);
+        assert!(sleeps.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod interface_driver_tests {
+    use super::*;
+
+    fn raw(name: &[u8]) -> [u8; USBDEVFS_MAXDRIVERNAME + 1] {
+        let mut buffer = [0xAAu8; USBDEVFS_MAXDRIVERNAME + 1];
+        buffer[..name.len()].copy_from_slice(name);
+        buffer
+    }
+
+    // linux/usbdevice_fs.h: struct usbdevfs_getdriver { unsigned int interface; char driver[256]; }.
+    #[test]
+    fn the_request_has_the_kernel_layout() {
+        assert_eq!(std::mem::size_of::<UsbfsGetDriver>(), 4 + 256);
+        assert_eq!(std::mem::offset_of!(UsbfsGetDriver, driver), 4);
+    }
+
+    // USBDEVFS_GETDRIVER is _IOW('U', 8, struct usbdevfs_getdriver).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    #[allow(clippy::unnecessary_cast)] // u64 on Linux glibc, c_int on Android
+    fn the_request_number_is_usbdevfs_getdriver() {
+        assert_eq!(USBDEVFS_GETDRIVER as u64, 0x4104_5508);
+    }
+
+    #[test]
+    fn the_name_is_read_up_to_its_terminator() {
+        assert_eq!(
+            decode_driver_name(&raw(b"snd-usb-audio\0")).as_deref(),
+            Some("snd-usb-audio")
+        );
+        assert_eq!(
+            decode_driver_name(&raw(b"usbfs\0")).as_deref(),
+            Some("usbfs")
+        );
+        assert_eq!(decode_driver_name(&raw(b"\0")).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn an_unterminated_or_non_utf8_name_is_not_trusted() {
+        assert_eq!(
+            decode_driver_name(&[b'x'; USBDEVFS_MAXDRIVERNAME + 1]),
+            None
+        );
+        assert_eq!(decode_driver_name(&raw(b"\xff\xfe\0")), None);
+    }
+
+    // drivers/usb/core/devio.c proc_getdriver: -ENODATA when no driver is bound.
+    #[test]
+    fn no_bound_driver_is_none_and_other_errors_stay_errors() {
+        let none = interface_driver_outcome(Err(std::io::Error::from_raw_os_error(libc::ENODATA)));
+        assert!(matches!(none, Ok(None)));
+        let bound = interface_driver_outcome(Ok(&raw(b"usbfs\0")));
+        assert_eq!(bound.unwrap().as_deref(), Some("usbfs"));
+        let refused =
+            interface_driver_outcome(Err(std::io::Error::from_raw_os_error(libc::EACCES)));
+        assert_eq!(refused.unwrap_err().raw_os_error(), Some(libc::EACCES));
+        let garbled = interface_driver_outcome(Ok(&[b'x'; USBDEVFS_MAXDRIVERNAME + 1]));
+        assert_eq!(garbled.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_descriptor_that_is_not_usbfs_never_names_a_driver() {
+        assert!(usbfs_interface_driver(-1, 0).is_err());
+    }
 }

@@ -136,9 +136,13 @@ public enum class UsbQueueProfile {
 
 /** Which device-specific compatibility facts may affect transport behavior. */
 public enum class QuirkPolicy(internal val wireName: String) {
-    /** Keep the previously shipped device admission policy. */
+    /**
+     * The default. The built-in rules, plus the flags of an exact ALSA row that only add delays
+     * (`CTL_MSG_DELAY`, `CTL_MSG_DELAY_1M`, `CTL_MSG_DELAY_5M`, `IFACE_DELAY`) or skip the UAC 1.0
+     * rate read-back (`GET_SAMPLE_RATE`; such a stream opens rate-unverified, never bit-perfect).
+     */
     VERIFIED_ONLY("verified_only"),
-    /** Also admit exact source-backed identity/layout rules; this does not claim physical testing. */
+    /** Also every other implemented flag of an exact ALSA row; this does not claim physical testing. */
     SOURCE_BACKED("source_backed"),
 }
 
@@ -304,7 +308,10 @@ public data class DacConfig @JvmOverloads constructor(
      */
     val adaptiveQueue: Boolean = true,
 
-    /** Device-specific transport rules; source-backed rules require this explicit opt-in. */
+    /**
+     * Device-specific transport rules. An exact ALSA row's delays and `GET_SAMPLE_RATE` apply by
+     * default; its behaviour-changing rules require [QuirkPolicy.SOURCE_BACKED].
+     */
     val quirkPolicy: QuirkPolicy = QuirkPolicy.VERIFIED_ONLY,
 
     /** Explicit feedback policy, applied when a stream opens. Default direct; EWMA retains legacy alpha 0.2. */

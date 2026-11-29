@@ -80,7 +80,7 @@ NATIVE_API_PAGE = ("native-api", "Native API (Rust and JNI)")
 REFERENCE_SECTION = ("Reference", [NATIVE_API_PAGE])
 ALL_SECTIONS = SECTIONS + [REFERENCE_SECTION]
 GUIDE_PAGES = [page for _, pages in SECTIONS for page in pages]
-SOURCE_DATA_FILES = ("alsa-quirk-flags-v7.3.json", "alsa-descriptor-quirks-v7.3.json")
+SOURCE_DATA_FILES = ("alsa-quirk-flags-7cd8495c.json", "alsa-descriptor-quirks-7cd8495c.json")
 
 REPOSITORY = "https://github.com/johnneerdael/usbdac"
 SITE_URL = "https://johnneerdael.github.io/usbdac/"

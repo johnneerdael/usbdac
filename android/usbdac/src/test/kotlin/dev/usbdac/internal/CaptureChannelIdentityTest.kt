@@ -22,6 +22,11 @@ class CaptureChannelIdentityTest {
         topology.put("purpose", 256)
         assertTrue(runCatching { parseCaptureFormat(format.toString()) }.isFailure)
     }
+    @Test fun captureRateVerificationIsReadAndAMissingFieldIsNeverVerified() {
+        assertTrue(parseCaptureRateVerified(JSONObject().put("rate_verified", true).toString()))
+        assertEquals(false, parseCaptureRateVerified(JSONObject().put("rate_verified", false).toString()))
+        assertEquals(false, parseCaptureRateVerified(JSONObject().toString()))
+    }
     @Test fun adc3LabelsRequireMatchingTopologyInsteadOfGuessingSpatialMeaning() {
         val channel = CaptureChannel(0, CaptureChannelPosition.ADC3_INFORMATION)
         assertTrue(runCatching { CaptureRequest(48000, 1, 24, listOf(channel)).toCaptureJson() }.isFailure)

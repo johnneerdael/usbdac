@@ -19,8 +19,8 @@ use crate::endpoint::{select_explicit_feedback_endpoint, FeedbackEndpointCandida
 use crate::error::Error;
 use crate::events::{CompatibilityAdmissions, EventSink};
 use crate::flush_cancel::{
-    classify_completion, flush_cancel_targets, wait_for_acknowledgements, Completion,
-    FLUSH_CANCEL_TIMEOUT,
+    classify_completion, flush_cancel_targets, flush_cancellations_outstanding,
+    wait_for_acknowledgements, Completion, FlushBatch, FLUSH_CANCEL_TIMEOUT,
 };
 use crate::iso_packet_scheduler::{IsoPacketScheduler, IsoQueueGeometry};
 use crate::iso_packet_validation::{
@@ -40,7 +40,7 @@ use crate::stream::BitPerfectBlocker;
 use crate::volume_control::quantize_volume;
 use crate::volume_control::{
     parse_uac2_volume_ranges, read_hardware_volume_snapshot, volume_bounds, AudioControlProtocol,
-    OriginalVolumeSlot, RawRange,
+    OriginalVolumeSlot, RawRange, VolumeCurve,
 };
 use libusb1_sys::{
     constants::{
@@ -143,15 +143,21 @@ mod adc3;
 pub(crate) mod api;
 mod capture_rate;
 pub(crate) mod capture_stream;
+mod capture_sync;
 pub(crate) mod duplex;
 use adc3::*;
 mod alternate_controls;
 mod audio_status;
+mod class_gap;
 mod clock;
+mod dop_phase;
 mod encode;
 mod endpoint_geometry;
 mod endpoint_lock;
+mod endpoint_pitch;
+mod iface_reset;
 mod iso;
+mod max_packets_only;
 mod native_dsd;
 pub(crate) mod negotiate;
 use native_dsd::*;
@@ -160,6 +166,7 @@ pub(crate) mod context;
 pub(crate) mod fake_dac;
 mod output;
 mod playback_map;
+mod rate_filters;
 mod ring;
 pub(crate) mod routing_hw;
 mod scan;
@@ -173,13 +180,17 @@ mod types;
 mod uac1_status;
 mod uac2_live_alternate;
 pub(crate) mod usbfs;
+pub use usbfs::usbfs_interface_driver;
 #[doc(hidden)]
 pub use usbfs::{badd_descriptor_witness, try_badd_descriptor_witness};
 mod vendor_pcm;
 pub(crate) mod volume_hw;
+mod volume_route;
 
 use clock::*;
+use dop_phase::*;
 use encode::*;
+use iface_reset::*;
 use iso::*;
 use negotiate::*;
 use output::*;
@@ -193,6 +204,7 @@ use stream_open::*;
 use types::*;
 use usbfs::*;
 use volume_hw::*;
+use volume_route::*;
 
 mod implicit;
 mod implicit_ranges;

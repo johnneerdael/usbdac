@@ -42,6 +42,11 @@ pub(super) struct Adc3Route {
     live_alternate: bool,
 }
 impl Adc3Route {
+    /// The route's native DSD profile, if it carries native DSD.
+    pub(super) fn native_dsd_profile(&self) -> Option<&NativeDsdProfile> {
+        self.native_dsd.as_ref()
+    }
+
     pub(super) fn implicit_status_route(&self) -> Option<&Adc3Route> {
         self.implicit.as_deref()
     }
@@ -133,6 +138,29 @@ fn adc3_multiplier_factors(
     }
     Ok((factors[0], factors[1]))
 }
+/// A Clock Multiplier hop. CLK-7 on UAC3: one with neither a Numerator nor
+/// a Denominator Control (bmControls D1..0 and D3..2 both 0b00, UAC 3.0
+/// Table 4-45, uac3_audio30.txt:4235-4236) has no ratio to read. Linux
+/// passes the rate through every multiplier
+/// (references/linux/sound/usb/clock.c:434-439, the path UAC3 shares), so
+/// the source is programmed 1:1 and the rate is never verified
+/// ([`ClockHopKind::PassThroughMultiplier`]). One control without the
+/// other still refuses, as an unreadable ratio did before.
+fn adc3_multiplier_hop(
+    controls: wire::Controls,
+    read: impl FnMut(u8, &mut [u8; 2]) -> Result<(), String>,
+) -> Result<ClockHopKind, String> {
+    if controls.access(1) == wire::ControlAccess::Absent
+        && controls.access(2) == wire::ControlAccess::Absent
+    {
+        return Ok(ClockHopKind::PassThroughMultiplier);
+    }
+    let (numerator, denominator) = adc3_multiplier_factors(controls, read)?;
+    Ok(ClockHopKind::RateMultiplier {
+        numerator,
+        denominator,
+    })
+}
 /// Read the exact raw factors again: equivalent reduced ratios still indicate drift.
 fn verify_adc3_ratios(
     choice: &ClockChoice,
@@ -197,14 +225,32 @@ fn validate_adc3_format_control(header: &wire::AsHeader) -> Result<(), String> {
         _ => Err("ADC3 AS Format control is reserved or writable".into()),
     }
 }
+/// The ADC3 AS header as the transport reads it (DESC2-6), the way UAC2 reads
+/// its own since DESC-1 and DESC-2:
+/// - bmFormats 0 is PCM: Linux's "format type 0 is detected, processed as
+///   PCM" (`references/linux/sound/usb/format.c:91-97`). For UAC3 Linux first
+///   marks such an alternate Type III (`format.c:913-916`) and plays it S16_LE
+///   (`format.c:750-767`); that agrees with this reading on a 2-byte subslot,
+///   and on a wider one the subslot container is used, as for UAC2 format 0.
+/// - bBitResolution wider than the subslot is the full subslot
+///   (`container_bit_resolution`; `format.c:72-75`, `105-130`).
+fn adc3_as_header(data: &[u8]) -> Result<wire::AsHeader, crate::descriptors::DescriptorError> {
+    let mut header = wire::parse_as_header(data)?;
+    if header.formats == 0 {
+        dev_eprintln!("[USB] ADC3 bmFormats 0 has no format bit; processed as PCM, as Linux does");
+        header.formats = 1;
+    }
+    header.bit_resolution = container_bit_resolution(header.subslot_size, header.bit_resolution);
+    Ok(header)
+}
 fn adc3_pcm_encoding(header: &wire::AsHeader, capture: bool) -> Option<PcmEncoding> {
-    if ambiguous_type_i_pcm(
-        Some((header.formats & 7) as u32),
+    // DESC-7 / FMT-7: PCM|IEEE_FLOAT at 4/32 plays signed PCM, as Linux offers
+    // S32_LE from it (format.c:127-128, 146-147); see `resolve_type_i_ambiguity`.
+    let formats = u64::from(super::scan::resolve_type_i_ambiguity(
+        (header.formats & 7) as u32,
         header.subslot_size,
         header.bit_resolution,
-    ) {
-        return None;
-    }
+    )) | (header.formats & !7);
     // Capture exposes raw signed PCM bytes with valid bits left-justified in
     // the complete subslot. Keep playback's narrower supported format policy.
     let signed_capture = capture
@@ -213,30 +259,29 @@ fn adc3_pcm_encoding(header: &wire::AsHeader, capture: bool) -> Option<PcmEncodi
         && header.bit_resolution <= header.subslot_size * 8;
     // Signed 8-bit PCM and unsigned PCM8 have identical geometry but different
     // sample interpretation; an advertised choice alone does not select one.
-    if signed_capture
-        && header.formats & 3 == 3
-        && header.subslot_size == 1
-        && header.bit_resolution == 8
+    if signed_capture && formats & 3 == 3 && header.subslot_size == 1 && header.bit_resolution == 8
     {
         return None;
     }
-    if header.formats & 1 != 0
+    // DESC2-6 / FMT2-3: playback sizes the container from bSubslotSize, as
+    // Linux does for UAC3 (format.c:72-75, then 105-130), so a 3/20 or 2/12
+    // alternate carries the standard depth `pcm_request_depth` names
+    // (Frmts30 §2.3.1.3, uac3_frmts30.txt:416-422).
+    if formats & 1 != 0
         && (signed_capture
             || (!capture
-                && matches!(header.subslot_size, 2..=4)
-                && matches!(header.bit_resolution, 16 | 24 | 32)))
+                && crate::capabilities::pcm_request_depth(
+                    header.subslot_size,
+                    header.bit_resolution,
+                )
+                .is_some()))
     {
         return Some(PcmEncoding::Signed);
     }
-    if !capture && header.formats & 2 != 0 && header.subslot_size == 1 && header.bit_resolution == 8
-    {
+    if !capture && formats & 2 != 0 && header.subslot_size == 1 && header.bit_resolution == 8 {
         return Some(PcmEncoding::Unsigned8);
     }
-    if !capture
-        && header.formats & 4 != 0
-        && header.subslot_size == 4
-        && header.bit_resolution == 32
-    {
+    if !capture && formats & 4 != 0 && header.subslot_size == 4 && header.bit_resolution == 32 {
         return Some(PcmEncoding::Float32);
     }
     None
@@ -301,15 +346,25 @@ fn adc3_playback_format(route: &Adc3Route, rate: u32) -> Result<PlaybackFormat, 
             .ok_or("ADC3 native DSD bit rate overflows")?,
         None => 0,
     };
+    let pcm_encoding = route
+        .header
+        .as_ref()
+        .and_then(|h| adc3_pcm_encoding(h, false))
+        .unwrap_or(PcmEncoding::Signed);
     Ok(PlaybackFormat {
-        pcm_encoding: route
-            .header
-            .as_ref()
-            .and_then(|h| adc3_pcm_encoding(h, false))
-            .unwrap_or(PcmEncoding::Signed),
+        pcm_encoding,
         sample_rate: rate,
         channels: route.pcm.0,
-        bit_depth: if native.is_some() { 1 } else { route.pcm.2 },
+        // DESC2-6: a signed PCM route is requested at the depth its container
+        // carries (`pcm_request_depth`), as UAC2 since DESC2-1.
+        bit_depth: match native {
+            Some(_) => 1,
+            None if pcm_encoding == PcmEncoding::Signed => {
+                crate::capabilities::pcm_request_depth(route.pcm.1, route.pcm.2)
+                    .unwrap_or(route.pcm.2)
+            }
+            None => route.pcm.2,
+        },
         is_dop: false,
         dsd_transport: if native.is_some() {
             DsdTransportMode::Native
@@ -1275,16 +1330,11 @@ fn clock_route(
             }
             0x0d => {
                 let multiplier = wire::parse_clock_multiplier(d).map_err(|e| e.to_string())?;
-                let (numerator, denominator) =
-                    adc3_multiplier_factors(multiplier.controls, |selector, bytes| {
-                        read_exact(handle, control, id, selector, 1, bytes)
-                    })?;
                 path.push(ClockHop {
                     id,
-                    kind: ClockHopKind::RateMultiplier {
-                        numerator,
-                        denominator,
-                    },
+                    kind: adc3_multiplier_hop(multiplier.controls, |selector, bytes| {
+                        read_exact(handle, control, id, selector, 1, bytes)
+                    })?,
                 });
                 id = multiplier.source_id;
             }
@@ -1311,17 +1361,45 @@ fn domains(
             string_id: 0,
         }]);
     }
+    // CAP-U3: Linux looks a terminal's domain up per entity and takes the
+    // first valid Power Domain descriptor that lists it; an invalid one is
+    // skipped (`references/linux/sound/usb/power.c:28-46`,
+    // snd_usb_find_power_domain). ADC3 says domains never overlap
+    // (uac3_audio30.txt:4252), but a broken or overlapping domain elsewhere in
+    // the function does not stop Linux from streaming, so it does not here:
+    // an invalid descriptor is skipped, and an entity already in an earlier
+    // domain stays with that one.
     let mut result = Vec::new();
     let mut members = HashSet::new();
     let mut ids = HashSet::new();
     for d in
         DescriptorIter::new(extra).filter(|d| d.get(1) == Some(&0x24) && d.get(2) == Some(&0x10))
     {
-        let domain = wire::parse_power_domain(d).map_err(|e| e.to_string())?;
-        if !ids.insert(domain.id) || domain.entities.iter().any(|id| !members.insert(*id)) {
-            return Err("ADC3 power domains overlap or repeat".into());
+        let mut domain = match wire::parse_power_domain(d) {
+            Ok(domain) => domain,
+            Err(error) => {
+                log::warn!("[USB] ADC3 power domain descriptor skipped: {error}");
+                continue;
+            }
+        };
+        if !ids.insert(domain.id) {
+            log::warn!(
+                "[USB] ADC3 power domain {} repeats an earlier domain ID; skipped",
+                domain.id
+            );
+            continue;
         }
-        result.push(domain);
+        let listed = domain.entities.len();
+        domain.entities.retain(|id| members.insert(*id));
+        if domain.entities.len() != listed {
+            log::warn!(
+                "[USB] ADC3 power domain {} overlaps an earlier domain; its shared entities stay with the earlier one",
+                domain.id
+            );
+        }
+        if !domain.entities.is_empty() {
+            result.push(domain);
+        }
     }
     Ok(result)
 }
@@ -1829,7 +1907,7 @@ fn adc3_alternate_base(
             let [h] = headers.as_slice() else {
                 return Err("ADC3 AS header missing or ambiguous".into());
             };
-            let h = wire::parse_as_header(h).map_err(|e| e.to_string())?;
+            let h = adc3_as_header(h).map_err(|e| e.to_string())?;
             validate_adc3_format_control(&h)?;
             route.native_dsd = adc3_standard_encoding(&h, capture)?;
             let c = cluster(handle, control, h.cluster_id)?;
@@ -1901,6 +1979,7 @@ fn adc3_alternate_base(
         implicit_feedback: None,
         terminal_link: Some(route.terminal),
         is_uac1: false,
+        pcm_big_endian: false,
     };
     let implicit = adc3_requires_implicit(
         profile,
@@ -2347,8 +2426,22 @@ fn adc3_shared_clock(output: &Adc3Route, input: &Adc3Route) -> bool {
     let (Some(out), Some(input)) = (&output.choice, &input.choice) else {
         return false;
     };
+    // CLK-7: a pass-through multiplier's ratio is unknown, so both paths must
+    // pass through the same ones to share a wire rate (as
+    // `scan::implicit_clocks_compatible` requires for UAC2).
+    let pass_through = |choice: &ClockChoice| {
+        let mut ids: Vec<u8> = choice
+            .path
+            .iter()
+            .filter(|hop| matches!(hop.kind, ClockHopKind::PassThroughMultiplier))
+            .map(|hop| hop.id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
     out.resolution == ClockResolution::Resolved
         && input.resolution == ClockResolution::Resolved
+        && pass_through(out) == pass_through(input)
         && out.source_id == input.source_id
         && adc3_choice_ratio(out)
             .ok()
@@ -2813,11 +2906,17 @@ pub(super) fn adc3_capture_candidates(
 /// Standalone capture keeps its transaction on the owning lease; never consult
 /// or replace playback's pending NEGOTIATED plan. Try every exact current route
 /// before considering bounded writable selector alternatives.
+///
+/// The `bool` is whether this selection sent the source an acknowledged rate
+/// SET on the current route: the activation's read-only check after the
+/// switch counts it as the attempt, as UAC2 capture counts its owner's SET
+/// (CAP2-2), so the host's opt-outs admit an unusable read-back there. A
+/// selector transaction reports `false` (it keeps its strict rule).
 pub(super) fn select_standalone_adc3_capture(
     claimed: &ClaimedHandle,
     config: &ConfigDescriptor,
     request: &crate::capture::CaptureRequest,
-) -> Result<Option<(IsoStreamCandidate, Adc3Route)>, String> {
+) -> Result<Option<(IsoStreamCandidate, Adc3Route, bool)>, String> {
     let speed = resolve_device_speed(&claimed.handle.device());
     let matches = |candidate: &IsoStreamCandidate, route: &Adc3Route| {
         let Ok(map) = capture_channel_map(route) else {
@@ -2863,6 +2962,11 @@ pub(super) fn select_standalone_adc3_capture(
                 })
         })
         .collect();
+    // Why the current route was passed over: its source's rate could not be
+    // read and the opt-outs do not admit that, or (ruling 54) the rate change
+    // would reach a clock another streaming interface of the function shares
+    // while the session does not own the whole function.
+    let mut passed_over: Option<String> = None;
     for alt in &alts {
         prepare_adc3_alternate_power(claimed, config, alt, true)?;
         let Ok(pair) = adc3_alternate(config, &claimed.handle, alt, speed, true) else {
@@ -2873,16 +2977,41 @@ pub(super) fn select_standalone_adc3_capture(
         }
         claimed.set_alternate_setting(alt.interface_number(), 0)?;
         let frequency = if let Some(clock) = &pair.1.clock {
-            let mut bytes = [0; 4];
-            read_exact(&claimed.handle, pair.1.control, clock.id, 1, 1, &mut bytes)?;
-            let original = u32::from_le_bytes(bytes);
-            if original == 0 {
-                continue;
+            // C: an unreadable original is admitted only by the host's
+            // opt-outs (`adc3_original_frequency`); otherwise this route is
+            // passed over, as a zero reading always was, and the refusal
+            // names it if no other route opens.
+            let original = match adc3_original_frequency(
+                clock.id,
+                read_adc3_frequency(&claimed.handle, pair.1.control, clock.id),
+                adc3_unknown_original_admitted(&pair.1),
+            ) {
+                Ok(original) => original,
+                Err(Adc3ClockFailure::Frequency(None)) => {
+                    passed_over
+                        .get_or_insert_with(|| adc3_unreadable_original_refusal(clock.id, &pair.1));
+                    continue;
+                }
+                Err(failure) => return Err(failure.to_string()),
+            };
+            let target = pair.1.source_rate(request.sample_rate)?;
+            // Ruling 54: a SET on a clock the function shares takes UAC2's
+            // whole-function rule (CAP2-1). An equal rate sends no SET.
+            if adc3_capture_rate_changes(
+                original,
+                target,
+                clock.controls.access(1) == wire::ControlAccess::ReadWrite,
+            ) {
+                if let Some(reason) = guard_adc3_capture_rate_change(claimed, config, &pair.1)? {
+                    log_warn!("[USB] {reason}");
+                    passed_over.get_or_insert(reason);
+                    continue;
+                }
             }
             Some(FrequencySnapshot {
                 source: clock.id,
                 original,
-                target: pair.1.source_rate(request.sample_rate)?,
+                target,
             })
         } else {
             None
@@ -2890,7 +3019,8 @@ pub(super) fn select_standalone_adc3_capture(
         // Only a clean live bitmap rejection permits another candidate. Keep
         // control failures distinct, but restore the exact clock before either
         // retrying or returning the failure.
-        let availability = if configure_adc3(&claimed.handle, &pair.1, request.sample_rate).is_ok()
+        let availability = if let Ok(admission) =
+            adc3_capture_clock(&claimed.handle, &pair.1, request.sample_rate, true, false)
         {
             let availability = if pair.1.profile == wire::FunctionProfile::Full {
                 claimed.alternate_is_available(pair.1.interface, pair.1.alt)
@@ -2898,7 +3028,7 @@ pub(super) fn select_standalone_adc3_capture(
                 Ok(true)
             };
             if matches!(&availability, Ok(true)) {
-                return Ok(Some(pair));
+                return Ok(Some((pair.0, pair.1, admission.reading.programmed)));
             }
             Some(availability)
         } else {
@@ -2938,7 +3068,9 @@ pub(super) fn select_standalone_adc3_capture(
             speed,
             true,
             |candidate, route, _| matches(candidate, route),
-        )? {
+        )
+        .map_err(|error| adc3_alternatives_refusal(passed_over.as_deref(), error))?
+        {
             match apply_adc3_clock_plan(claimed, &pair.1, request.sample_rate) {
                 Ok(()) => {
                     let availability = if pair.1.profile == wire::FunctionProfile::Full {
@@ -2947,7 +3079,7 @@ pub(super) fn select_standalone_adc3_capture(
                         Ok(true)
                     };
                     if matches!(&availability, Ok(true)) {
-                        return Ok(Some(pair));
+                        return Ok(Some((pair.0, pair.1, false)));
                     }
                     // Retain acquired power while handing back the selector
                     // and source-frequency transaction before the next choice.
@@ -2959,7 +3091,7 @@ pub(super) fn select_standalone_adc3_capture(
             }
         }
     }
-    Ok(None)
+    adc3_no_route(passed_over)
 }
 
 pub(super) fn capture_channel_map(route: &Adc3Route) -> Result<crate::capture::ChannelMap, String> {
@@ -3013,6 +3145,10 @@ pub(super) fn capture_channel_map(route: &Adc3Route) -> Result<crate::capture::C
     ChannelMap::from_positions(positions).map_err(|e| format!("ADC3 channel map: {e:?}"))
 }
 
+/// Program the route's source for `rate` before activation (negotiation, the
+/// selector transaction's source check and capture availability). The
+/// read-back goes through the shared gate ([`adc3_reading_admission`]): an
+/// exact rate, or the rate-unverified tier the host opted into.
 pub(super) fn configure_adc3(
     handle: &DeviceHandle<Context>,
     route: &Adc3Route,
@@ -3020,6 +3156,64 @@ pub(super) fn configure_adc3(
 ) -> Result<(), String> {
     validate_adaptive_capture_rate(route, rate)?;
     validate_adc3_clock(handle, route, rate, true)
+}
+
+/// The open's step before activation: as [`configure_adc3`], with the
+/// admission it made. A rate the gate refuses is `Error::ClockUnverified`.
+pub(super) fn configure_adc3_playback(
+    handle: &DeviceHandle<Context>,
+    route: &Adc3Route,
+    rate: u32,
+    dsd: bool,
+) -> Result<Adc3Admission, crate::Error> {
+    validate_adaptive_capture_rate(route, rate).map_err(crate::Error::Transfer)?;
+    validate_adc3_clock_detailed(
+        handle,
+        route,
+        rate,
+        true,
+        Adc3GateContext {
+            dsd,
+            ..Adc3GateContext::default()
+        },
+    )
+    .map_err(|failure| adc3_post_activation_error(rate, failure))
+}
+
+/// A UAC3 capture or duplex-input clock step, as UAC2 capture takes it
+/// (`capture_stream::v2v3_capture_rate_admission`): the read-back and a Clock
+/// Validity FALSE reading, before and after the switch, go to the gate, with
+/// `programmed` (this activation's or the owner's acknowledged SET) as the
+/// attempt. `allow_write` is false for a read-only re-check. Returns the
+/// admission; a refused rate is `Error::ClockUnverified`, other failures
+/// `Error::Control` as before.
+pub(super) fn adc3_capture_clock(
+    handle: &DeviceHandle<Context>,
+    route: &Adc3Route,
+    rate: u32,
+    allow_write: bool,
+    programmed: bool,
+) -> Result<Adc3Admission, crate::Error> {
+    validate_adaptive_capture_rate(route, rate).map_err(crate::Error::Control)?;
+    validate_adc3_clock_detailed(
+        handle,
+        route,
+        rate,
+        allow_write,
+        Adc3GateContext {
+            programmed,
+            validity_gated: true,
+            dsd: false,
+        },
+    )
+    .map_err(|failure| match failure {
+        Adc3ClockFailure::DeviceLost => crate::Error::DeviceLost,
+        Adc3ClockFailure::Frequency(reported_hz) => crate::Error::ClockUnverified {
+            requested_hz: rate,
+            reported_hz,
+        },
+        Adc3ClockFailure::Other(error) => crate::Error::Control(error),
+    })
 }
 
 fn validate_adaptive_capture_rate(route: &Adc3Route, rate: u32) -> Result<(), String> {
@@ -3053,16 +3247,20 @@ fn validate_feedforward_capacity(
     }
     Ok(())
 }
+/// A read-only re-check of the route's live rate (no frequency write),
+/// admitted through the shared gate. `Ok(true)` is an exact, verified rate.
 pub(super) fn verify_adc3_capture_activation(
     handle: &DeviceHandle<Context>,
     route: &Adc3Route,
     rate: u32,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     validate_adaptive_capture_rate(route, rate)?;
-    validate_adc3_clock(handle, route, rate, false)
+    validate_adc3_clock_detailed(handle, route, rate, false, Adc3GateContext::default())
+        .map(|admission| admission.verified)
+        .map_err(|error| error.to_string())
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum Adc3ClockFailure {
     Other(String),
     DeviceLost,
@@ -3122,14 +3320,31 @@ fn read_adc3_frequency(
     adc3_frequency_evidence(result, bytes)
 }
 
+/// The open's step after the alternate switch: the live source is read
+/// again and programmed again when it differs, as before, and Clock Validity
+/// FALSE goes to the gate (ruling 7) instead of refusing. `programmed` is the
+/// pre-activation step's acknowledged SET. A rate the gate refuses is
+/// `Error::ClockUnverified`.
 pub(super) fn configure_adc3_post_activation(
     handle: &DeviceHandle<Context>,
     route: &Adc3Route,
     rate: u32,
-) -> Result<(), crate::Error> {
+    programmed: bool,
+    dsd: bool,
+) -> Result<Adc3Admission, crate::Error> {
     validate_adaptive_capture_rate(route, rate).map_err(crate::Error::Transfer)?;
-    validate_adc3_clock_detailed(handle, route, rate, true)
-        .map_err(|failure| adc3_post_activation_error(rate, failure))
+    validate_adc3_clock_detailed(
+        handle,
+        route,
+        rate,
+        true,
+        Adc3GateContext {
+            programmed,
+            validity_gated: true,
+            dsd,
+        },
+    )
+    .map_err(|failure| adc3_post_activation_error(rate, failure))
 }
 
 fn adc3_post_activation_error(rate: u32, failure: Adc3ClockFailure) -> crate::Error {
@@ -3149,8 +3364,262 @@ fn validate_adc3_clock(
     rate: u32,
     allow_frequency_write: bool,
 ) -> Result<(), String> {
-    validate_adc3_clock_detailed(handle, route, rate, allow_frequency_write)
-        .map_err(|error| error.to_string())
+    validate_adc3_clock_detailed(
+        handle,
+        route,
+        rate,
+        allow_frequency_write,
+        Adc3GateContext::default(),
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+/// Whether the negotiated route's rate is verified now: BADD's fixed rate,
+/// or one exact positive source read on a path whose ratio is known. A
+/// negotiation the host's opt-outs admitted (`adc3_reading_admission`) is not
+/// reported verified unless this read proves it.
+pub(super) fn adc3_rate_verified(
+    handle: &DeviceHandle<Context>,
+    route: &Adc3Route,
+    rate: u32,
+) -> bool {
+    if matches!(route.profile, wire::FunctionProfile::Badd(_)) {
+        return rate == 48_000;
+    }
+    let Some(source) = route.clock.as_ref() else {
+        return false;
+    };
+    !adc3_has_pass_through(route)
+        && read_adc3_frequency(handle, route.control, source.id)
+            .ok()
+            .and_then(|current| route.wire_rate(current).ok())
+            == Some(rate)
+}
+
+/// What one ADC3 clock step read and wrote, in wire units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Adc3ClockReading {
+    /// This step sent a SAM_FREQ SET_CUR and it was acknowledged (a refused
+    /// SET fails the step, as Linux fails it, clock.c:662-668).
+    pub(super) programmed: bool,
+    /// The positive rate read back last; `None` when the GET_CUR stalled,
+    /// timed out, was short or read zero (Linux's `get_sample_rate_v2v3`
+    /// returns 0 for all of these, clock.c:529-550).
+    pub(super) reported: Option<u32>,
+    /// Clock Validity reads FALSE.
+    pub(super) invalid: bool,
+}
+
+/// How a step's reading is admitted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Adc3GateContext {
+    /// A SET for this rate was already acknowledged on this source: an
+    /// earlier step of this open, or the owner of a shared source.
+    pub(super) programmed: bool,
+    /// A Clock Validity FALSE reading goes to the gate (after the switch,
+    /// and on capture as UAC2 capture takes it). Otherwise it refuses, as
+    /// Linux's prepare does after programming (clock.c:691-694).
+    pub(super) validity_gated: bool,
+    /// The stream carries DSD (native or DoP).
+    pub(super) dsd: bool,
+}
+
+/// A step's reading and what the gate made of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Adc3Admission {
+    pub(super) reading: Adc3ClockReading,
+    /// The rate is verified: an exact read-back on a path whose ratio is known.
+    pub(super) verified: bool,
+}
+
+/// The clock path facts the gate needs, from the route.
+fn adc3_source_path(route: &Adc3Route, dsd: bool) -> stream_open::SourcePath {
+    let hops = route.choice.as_ref().map_or(&[][..], |c| &c.path[..]);
+    stream_open::SourcePath {
+        multiplied: hops
+            .iter()
+            .any(|h| matches!(h.kind, ClockHopKind::RateMultiplier { .. })),
+        pass_through: adc3_has_pass_through(route),
+        dsd: dsd || route.native_dsd.is_some(),
+    }
+}
+
+/// CLK-7 on UAC3: the route passes a Clock Multiplier with no ratio controls.
+pub(super) fn adc3_has_pass_through(route: &Adc3Route) -> bool {
+    clock::has_pass_through_multiplier(route.choice.as_ref())
+}
+
+/// UAC3 rate admission through the gate UAC2 uses
+/// (`stream_open::source_reading_gate`, `clock_admission`, `rate_gate`).
+/// Linux takes UAC3 through UAC2's `set_sample_rate_v2v3`
+/// (references/linux/sound/usb/clock.c:698-720), so the host opt-outs that
+/// admit a UAC2 clock (`require_verified_rate = false`,
+/// `AllowUnusableAfterSuccessfulSet`, `SkipClockValidation`) admit a UAC3 one
+/// rate-unverified the same way. An exact read-back is verified (never
+/// behind a pass-through multiplier, CLK-7); a positive different rate, no
+/// acknowledged SET, DSD, a multiplied clock without exact evidence and
+/// `Quirk::RequireVerifiedRate` refuse as `Frequency`. A Clock Validity
+/// FALSE reading the context does not gate refuses as Linux does
+/// (clock.c:691-694) with the error the step reported before.
+fn adc3_reading_admission(
+    rate: u32,
+    reading: Adc3ClockReading,
+    context: Adc3GateContext,
+    path: stream_open::SourcePath,
+) -> Result<Adc3Admission, Adc3ClockFailure> {
+    if reading.invalid && !context.validity_gated {
+        return Err("clock source reports invalid".into());
+    }
+    match stream_open::source_reading_gate(
+        rate,
+        reading.reported,
+        reading.programmed || context.programmed,
+        reading.invalid,
+        path,
+    ) {
+        stream_open::ClockGate::Verified => Ok(Adc3Admission {
+            reading,
+            verified: true,
+        }),
+        stream_open::ClockGate::Unverified => {
+            log_warn!(
+                "[USB] ADC3 clock at {} Hz: read-back {:?}, Clock Validity {}; admitted rate-unverified by the host's opt-outs",
+                rate,
+                reading.reported,
+                if reading.invalid { "FALSE" } else { "valid or unreported" }
+            );
+            Ok(Adc3Admission {
+                reading,
+                verified: false,
+            })
+        }
+        stream_open::ClockGate::Refused => Err(Adc3ClockFailure::Frequency(reading.reported)),
+    }
+}
+
+/// The source requests of one ADC3 clock step.
+trait Adc3SourceIo {
+    /// SAM_FREQ GET_CUR, in source units. An unusable reply is
+    /// `Adc3ClockFailure::Frequency(None)`.
+    fn read(&mut self) -> Result<u32, Adc3ClockFailure>;
+    /// SAM_FREQ SET_CUR, in source units, with the route re-checked first
+    /// and the settle delay after.
+    fn write(&mut self, rate: u32) -> Result<(), Adc3ClockFailure>;
+    /// The route re-check after the read-back.
+    fn verify_route(&mut self) -> Result<(), Adc3ClockFailure>;
+    /// Clock Validity after programming.
+    fn validity(&mut self) -> clock::ProgrammedClockValidity;
+}
+
+/// One ADC3 clock step on the source, in source units: read the rate; when
+/// it is not the target and the source is host-programmable, SET it (Linux
+/// skips the SET only when the read equals the target, clock.c:655-660, and
+/// never writes a read-only source, clock.c:606-610); read it back; check
+/// Clock Validity. A positive different rate at a read-only re-check, or on
+/// a read-only source, is a known mismatch and refuses as
+/// `Frequency(Some(rate))` (in source units here), so a capture reports it
+/// as `ClockUnverified` with the rate, as UAC2 capture and playback do; an
+/// unusable one is left to the gate. Returns the reading with the read-back
+/// still in source units.
+fn adc3_source_step(
+    io: &mut impl Adc3SourceIo,
+    target: u32,
+    writable: bool,
+    allow_write: bool,
+) -> Result<Adc3ClockReading, Adc3ClockFailure> {
+    let usable = |reading: Result<u32, Adc3ClockFailure>| match reading {
+        Ok(rate) => Ok(Some(rate)),
+        Err(Adc3ClockFailure::Frequency(None)) => Ok(None),
+        Err(failure) => Err(failure),
+    };
+    let current = usable(io.read())?;
+    let mut programmed = false;
+    if current != Some(target) {
+        if !allow_write || !writable {
+            if current.is_some() {
+                log_warn!(
+                    "[USB] ADC3 source reads {current:?} where {target} is required and {}",
+                    if allow_write {
+                        "the source is read-only"
+                    } else {
+                        "this check writes nothing"
+                    }
+                );
+                return Err(Adc3ClockFailure::Frequency(current));
+            }
+        } else {
+            io.write(target)?;
+            programmed = true;
+        }
+    }
+    let reported = usable(io.read())?;
+    io.verify_route()?;
+    let invalid = match io.validity() {
+        clock::ProgrammedClockValidity::Invalid => true,
+        clock::ProgrammedClockValidity::Unavailable(error) => return Err(error.into()),
+        clock::ProgrammedClockValidity::Unreported => {
+            log_info!("[USB] ADC3 clock: validity unreported");
+            false
+        }
+        clock::ProgrammedClockValidity::Valid | clock::ProgrammedClockValidity::AssumedValid => {
+            false
+        }
+    };
+    Ok(Adc3ClockReading {
+        programmed,
+        reported,
+        invalid,
+    })
+}
+
+struct Adc3UsbSource<'a> {
+    handle: &'a DeviceHandle<Context>,
+    route: &'a Adc3Route,
+    source: &'a wire::ClockSource,
+}
+impl Adc3SourceIo for Adc3UsbSource<'_> {
+    fn read(&mut self) -> Result<u32, Adc3ClockFailure> {
+        read_adc3_frequency(self.handle, self.route.control, self.source.id)
+    }
+    fn write(&mut self, rate: u32) -> Result<(), Adc3ClockFailure> {
+        verify_adc3_rate_route(self.handle, self.route)?;
+        write_exact(
+            self.handle,
+            self.route.control,
+            self.source.id,
+            1,
+            &rate.to_le_bytes(),
+        )?;
+        thread::sleep(Duration::from_millis(settings().settle_delay_ms()));
+        Ok(())
+    }
+    fn verify_route(&mut self) -> Result<(), Adc3ClockFailure> {
+        Ok(verify_adc3_rate_route(self.handle, self.route)?)
+    }
+    fn validity(&mut self) -> clock::ProgrammedClockValidity {
+        // UAC3 takes no single-rate exception: Linux applies it to UAC2
+        // only (references/linux/sound/usb/clock.c:195-207).
+        clock::programmed_clock_validity(
+            Some(clock::Uac2ClockSource {
+                attributes: self.source.attributes,
+                controls: self.source.controls.0,
+            }),
+            || false,
+            || {
+                let mut valid = [0];
+                read_exact(
+                    self.handle,
+                    self.route.control,
+                    self.source.id,
+                    2,
+                    1,
+                    &mut valid,
+                )?;
+                Ok(valid == [1])
+            },
+        )
+    }
 }
 
 fn validate_adc3_clock_detailed(
@@ -3158,10 +3627,20 @@ fn validate_adc3_clock_detailed(
     route: &Adc3Route,
     rate: u32,
     allow_frequency_write: bool,
-) -> Result<(), Adc3ClockFailure> {
+    context: Adc3GateContext,
+) -> Result<Adc3Admission, Adc3ClockFailure> {
     if matches!(route.profile, wire::FunctionProfile::Badd(_)) {
+        // BADD's rate is fixed by its profile (BADD 3.0 §4.1); there is no
+        // Clock Source to read.
         return if rate == 48000 {
-            Ok(())
+            Ok(Adc3Admission {
+                reading: Adc3ClockReading {
+                    programmed: false,
+                    reported: Some(rate),
+                    invalid: false,
+                },
+                verified: true,
+            })
         } else {
             Err("BADD rate must be 48000 Hz".into())
         };
@@ -3169,7 +3648,7 @@ fn validate_adc3_clock_detailed(
     validate_adc3_static_rate(route, rate)?;
     verify_adc3_rate_route(handle, route)?;
     let wire_rate = rate;
-    let rate = route.source_rate(wire_rate)?;
+    let source_rate = route.source_rate(wire_rate)?;
     let source = route.clock.as_ref().ok_or("ADC3 clock source missing")?;
     let ranges = get_sampling_frequency_ranges(handle, route.control, source.id)?;
     // Apply the same raw-range validity contract during programming as during
@@ -3178,39 +3657,36 @@ fn validate_adc3_clock_detailed(
     if !sampling_frequency_ranges_support_rate(&wire_ranges, wire_rate) {
         return Err("ADC3 rate outside source ranges".into());
     }
-    let current = read_adc3_frequency(handle, route.control, source.id)?;
-    if current != rate {
-        if !allow_frequency_write {
-            return Err("ADC3 source frequency changed before activation".into());
+    let reading = adc3_source_step(
+        &mut Adc3UsbSource {
+            handle,
+            route,
+            source,
+        },
+        source_rate,
+        source.controls.access(1) == wire::ControlAccess::ReadWrite,
+        allow_frequency_write,
+    )
+    .map_err(|failure| match failure {
+        // A known mismatch is reported in wire units.
+        Adc3ClockFailure::Frequency(Some(current)) => {
+            Adc3ClockFailure::Frequency(route.wire_rate(current).ok())
         }
-        if source.controls.access(1) != wire::ControlAccess::ReadWrite {
-            return Err("ADC3 source frequency is read-only and differs".into());
-        }
-        verify_adc3_rate_route(handle, route)?;
-        write_exact(handle, route.control, source.id, 1, &rate.to_le_bytes())?;
-        thread::sleep(Duration::from_millis(settings().settle_delay_ms()));
-    }
-    let current = read_adc3_frequency(handle, route.control, source.id)?;
-    let reported = route.wire_rate(current)?;
-    if reported != wire_rate {
-        return Err(Adc3ClockFailure::Frequency(
-            (reported > 0).then_some(reported),
-        ));
-    }
-    verify_adc3_rate_route(handle, route)?;
-    let validity = crate::clock_resolution::clock_validity(source.controls.0, || {
-        let mut valid = [0];
-        read_exact(handle, route.control, source.id, 2, 1, &mut valid)?;
-        Ok(valid == [1])
+        other => other,
     })?;
-    if validity == crate::clock_resolution::ClockValidity::Unreported {
-        log_info!(
-            "[USB] ADC3 clock {}: validity unreported; exact {} Hz frequency verified",
-            source.id,
-            rate
-        );
-    }
-    Ok(())
+    let reading = Adc3ClockReading {
+        reported: reading
+            .reported
+            .map(|current| route.wire_rate(current))
+            .transpose()?,
+        ..reading
+    };
+    adc3_reading_admission(
+        wire_rate,
+        reading,
+        context,
+        adc3_source_path(route, context.dsd),
+    )
 }
 
 /// One lease per exclusive USB owner. Repeated domains share its lifetime and
@@ -3422,8 +3898,259 @@ impl ClockPlanIo for Adc3LeaseClockIo<'_> {
 #[derive(Clone, Copy)]
 struct FrequencySnapshot {
     source: u8,
-    original: u32,
+    /// The rate before the transaction; `None` when it could not be read and
+    /// the host's opt-outs admitted that ([`adc3_original_frequency`]): there
+    /// is nothing to hand back and no drift to check.
+    original: Option<u32>,
     target: u32,
+}
+
+/// The rate of a UAC3 source before this transaction programs it, for its
+/// hand-back and drift check (whole-Low-wave review, C).
+///
+/// Linux takes UAC3 through UAC2's `set_sample_rate_v2v3`, which only warns
+/// on a failed or zero GET_CUR (references/linux/sound/usb/clock.c:542-546,
+/// 698-720) and goes on to SET the rate (clock.c:654-660). Where `admitted`
+/// (the host's read-back opt-outs, `clock::capture_unverified_rate_admitted`,
+/// as for UAC2 capture since CAP2-2), an unusable reading gives `Ok(None)`:
+/// the transaction runs without an original to hand back or drift-check, and
+/// the gate decides on the read-back after the SET. Without the opt-outs it
+/// is `Err(Frequency(None))`, which each caller refuses as before. A lost
+/// device and other failures pass through.
+fn adc3_original_frequency(
+    source: u8,
+    reading: Result<u32, Adc3ClockFailure>,
+    admitted: bool,
+) -> Result<Option<u32>, Adc3ClockFailure> {
+    match reading {
+        Ok(rate) => Ok(Some(rate)),
+        Err(Adc3ClockFailure::Frequency(None)) if admitted => {
+            log_warn!(
+                "[USB] ADC3 clock source {source} rate cannot be read before programming; continuing without an original to hand back, rate-unverified unless the read-back after the SET is exact"
+            );
+            Ok(None)
+        }
+        Err(failure) => Err(failure),
+    }
+}
+
+/// Whether the host's opt-outs admit running a transaction on `route`'s
+/// source without a readable original (never for a multiplied clock).
+fn adc3_unknown_original_admitted(route: &Adc3Route) -> bool {
+    clock::capture_unverified_rate_admitted(adc3_source_path(route, false).multiplied)
+}
+
+/// Why `route` is refused when its source's rate cannot be read before
+/// programming and [`adc3_unknown_original_admitted`] is false: see
+/// [`adc3_unreadable_original_reason`].
+fn adc3_unreadable_original_refusal(source: u8, route: &Adc3Route) -> String {
+    adc3_unreadable_original_reason(
+        source,
+        adc3_source_path(route, false).multiplied,
+        settings().has(crate::Quirk::RequireVerifiedRate),
+    )
+}
+
+/// The refusal of a route whose source's rate cannot be read before
+/// programming, when the host's opt-outs do not admit that
+/// (`settings::allow_unusable_clock_readback`): it names the cause and what
+/// would admit it, a multiplied clock or a `RequireVerifiedRate` quirk
+/// aside, which no opt-out admits.
+fn adc3_unreadable_original_reason(
+    source: u8,
+    multiplied: bool,
+    quirk_requires_verified_rate: bool,
+) -> String {
+    let cause = format!("ADC3 clock source {source} rate cannot be read before programming");
+    if multiplied {
+        format!("{cause}; a clock with a rate multiplier needs a readable original even under the host's read-back opt-outs")
+    } else if quirk_requires_verified_rate {
+        format!(
+            "{cause}; this device's quirks require a verified rate, so no host opt-out admits it"
+        )
+    } else {
+        format!("{cause}, and the host requires a verified rate; DacConfig::require_verified_rate = false or ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet would admit it rate-unverified")
+    }
+}
+
+/// The refusal when the selector alternatives cannot be enumerated after the
+/// current route was refused. An unreadable original (`unreadable`), or in
+/// standalone capture a shared clock the session cannot change (ruling 54,
+/// [`adc3_shared_rate_refusal`]), is the real cause and leads; the selector
+/// step's own refusal (often "ADC3 alternate clock requires complete function
+/// claims", which a session without the whole function always reaches)
+/// follows it. Otherwise the selector step's refusal stands, as before.
+fn adc3_alternatives_refusal(unreadable: Option<&str>, error: String) -> String {
+    match unreadable {
+        Some(reason) => format!("{reason}; selector alternatives not tried: {error}"),
+        None => error,
+    }
+}
+
+/// A standalone capture selection that found no route: refused with the
+/// unreadable original, or the shared clock it could not change (ruling 54),
+/// when that is why the current route was passed over, rather than "no
+/// claimed standard PCM IN alternate matches".
+fn adc3_no_route<T>(unreadable: Option<String>) -> Result<Option<T>, String> {
+    unreadable.map_or(Ok(None), Err)
+}
+
+/// Whether the current-route clock step of a standalone capture will SET the
+/// source (`adc3_source_step`): only a host-programmable source whose rate is
+/// not already the target, or could not be read before programming.
+fn adc3_capture_rate_changes(original: Option<u32>, target: u32, writable: bool) -> bool {
+    writable && original != Some(target)
+}
+
+/// Ruling 54: UAC2's capture rule (CAP2-1,
+/// `clock::stop_complete_capture_clock_function`) for an ADC3 current-route
+/// rate change. When the source also clocks `sharing` (other streaming
+/// interfaces of the function) and the session does not own every interface
+/// of the function (`function`), the change is refused, as Linux never
+/// changes a clock another open endpoint holds
+/// (references/linux/sound/usb/endpoint.c:1335-1355, 1438-1460) and an
+/// interface outside the session may hold one. The reason names the
+/// interfaces that share the clock and the ones the session lacks.
+fn adc3_shared_rate_refusal(
+    source: u8,
+    sharing: &[u8],
+    function: &[u8],
+    claimed: &[u8],
+) -> Option<String> {
+    let missing: Vec<u8> = function
+        .iter()
+        .copied()
+        .filter(|id| !claimed.contains(id))
+        .collect();
+    if sharing.is_empty() || missing.is_empty() {
+        return None;
+    }
+    let list = |ids: &[u8]| {
+        let names: Vec<_> = ids.iter().map(u8::to_string).collect();
+        format!(
+            "interface{} {}",
+            if ids.len() == 1 { "" } else { "s" },
+            names.join(", ")
+        )
+    };
+    Some(format!(
+        "capture clock change needs the whole audio function claimed: ADC3 clock source {source} also clocks {}, and this session does not own {} of the function",
+        list(sharing),
+        list(&missing)
+    ))
+}
+
+/// The other AudioStreaming interfaces of `route`'s function (`function`, its
+/// interface numbers) whose terminal resolves, on the current selector pins,
+/// to `route`'s clock source. An interface whose clock cannot be resolved
+/// (its AS header, data direction or clock path cannot be read) is counted as
+/// sharing it.
+fn adc3_clock_sharing_interfaces(
+    handle: &DeviceHandle<Context>,
+    config: &ConfigDescriptor,
+    route: &Adc3Route,
+    function: &[u8],
+    extra: &[u8],
+) -> Result<Vec<u8>, String> {
+    let source = route.clock.as_ref().ok_or("ADC3 clock source missing")?.id;
+    let mut sharing = Vec::new();
+    for alt in config
+        .interfaces()
+        .flat_map(|i| i.descriptors())
+        .filter(|d| {
+            function.contains(&d.interface_number())
+                && d.interface_number() != route.interface
+                && d.class_code() == 1
+                && d.sub_class_code() == 2
+                && d.setting_number() != 0
+        })
+    {
+        if sharing.contains(&alt.interface_number()) {
+            continue;
+        }
+        let shares = (|| -> Result<bool, String> {
+            let headers: Vec<_> = DescriptorIter::new(alt.extra())
+                .filter(|d| d.get(1) == Some(&0x24) && d.get(2) == Some(&1))
+                .collect();
+            let [header] = headers.as_slice() else {
+                return Err("ADC3 peer AS header missing or ambiguous".into());
+            };
+            let terminal = wire::parse_as_header(header)
+                .map_err(|e| e.to_string())?
+                .terminal_link;
+            let directions: HashSet<_> = alt
+                .endpoint_descriptors()
+                .filter(|ep| {
+                    ep.transfer_type() == TransferType::Isochronous
+                        && matches!(ep.usage_type(), UsageType::Data | UsageType::FeedbackData)
+                })
+                .map(|ep| ep.direction() == Direction::In)
+                .collect();
+            if directions.is_empty() {
+                return Err("ADC3 peer has no proven data direction".into());
+            }
+            for capture in directions {
+                let (_, choice) =
+                    clock_route(handle, route.control, terminal, extra, capture, None)?;
+                if choice.source_id == source {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })();
+        if shares.unwrap_or_else(|error| {
+            log::debug!(
+                "ADC3 interface {} alt {} clock not resolved ({error}); counted as sharing clock source {source}",
+                alt.interface_number(),
+                alt.setting_number()
+            );
+            true
+        }) {
+            sharing.push(alt.interface_number());
+        }
+    }
+    sharing.sort_unstable();
+    Ok(sharing)
+}
+
+/// Before a standalone capture SETs its current route's source (ruling 54):
+/// with the whole function owned, every streaming interface of it is set to
+/// alternate 0 and confirmed idle first, as UAC2 stops its siblings
+/// (`clock::stop_owned_clock_alternates`) and as the ADC3 selector
+/// transactions do (`guard_adc3_clock_mutation`). Without it, a source that
+/// also clocks another streaming interface of the function is refused:
+/// `Ok(Some(reason))` ([`adc3_shared_rate_refusal`]). A source nothing else
+/// uses is changed as before. Control failures are `Err`.
+fn guard_adc3_capture_rate_change(
+    claimed: &ClaimedHandle,
+    config: &ConfigDescriptor,
+    route: &Adc3Route,
+) -> Result<Option<String>, String> {
+    let (iad, _, extra) = owning_function(config, &claimed.handle, route.interface)?;
+    let function: Vec<u8> = config
+        .interfaces()
+        .map(|i| i.number())
+        .filter(|&id| {
+            u16::from(id) >= u16::from(iad.b_first_interface)
+                && u16::from(id)
+                    < u16::from(iad.b_first_interface) + u16::from(iad.b_interface_count)
+        })
+        .collect();
+    if function
+        .iter()
+        .all(|id| claimed.claimed_interfaces.contains(id))
+    {
+        guard_adc3_clock_mutation(claimed, route)?;
+        return Ok(None);
+    }
+    let source = route.clock.as_ref().ok_or("ADC3 clock source missing")?.id;
+    let sharing = adc3_clock_sharing_interfaces(&claimed.handle, config, route, &function, &extra)?;
+    Ok(adc3_shared_rate_refusal(
+        source,
+        &sharing,
+        &function,
+        &claimed.claimed_interfaces,
+    ))
 }
 trait Adc3FrequencyIo {
     fn read_frequency(&mut self, source: u8) -> Result<u32, String>;
@@ -3468,18 +4195,24 @@ fn restore_adc3_frequency(
     io: &mut impl Adc3FrequencyIo,
     saved: FrequencySnapshot,
 ) -> Result<(), String> {
-    if saved.original == saved.target {
+    let Some(original) = saved.original else {
+        // C (as CAP2-2): the original could not be read, so there is nothing
+        // to hand back and no drift to compare; the source keeps the rate the
+        // transaction set, as Linux never restores a rate.
+        return Ok(());
+    };
+    if original == saved.target {
         return Ok(());
     }
     let current = io.read_frequency(saved.source)?;
-    if current == saved.original {
+    if current == original {
         return Ok(());
     }
     if current != saved.target {
         return Err("ADC3 source frequency drifted; preserving external change".into());
     }
-    io.write_frequency(saved.source, saved.original)?;
-    if io.read_frequency(saved.source)? != saved.original {
+    io.write_frequency(saved.source, original)?;
+    if io.read_frequency(saved.source)? != original {
         return Err("ADC3 source frequency rollback did not verify".into());
     }
     Ok(())
@@ -4044,12 +4777,15 @@ pub(super) fn apply_adc3_clock_plan(
         1,
         &mut current,
     )?;
+    // A selector transaction keeps a readable original: it hands back every
+    // affected source, and its context already read each one
+    // (`adc3_clock_context`).
     let frequency = FrequencySnapshot {
         source: plan.source_id,
-        original: u32::from_le_bytes(current),
+        original: Some(u32::from_le_bytes(current)),
         target: route.source_rate(rate)?,
     };
-    if frequency.original == 0 {
+    if frequency.original == Some(0) {
         return Err("ADC3 source frequency snapshot is zero".into());
     }
     verify_adc3_route_ratios(route, |entity, selector, bytes| {
@@ -4254,19 +4990,33 @@ pub(super) fn negotiate_adc3_clock(
         apply_adc3_clock_plan(claimed, &route, rate)?;
         return adc3_live_alternate(claimed, route, candidate.usb_speed, rate);
     }
+    // C: an unreadable original is admitted only by the host's opt-outs
+    // (`adc3_original_frequency`); otherwise the current route fails and the
+    // alternatives are tried, as a zero reading always did.
+    let mut unreadable = None;
     let current_frequency = if let Some(source) = route.clock.as_ref() {
-        let mut bytes = [0; 4];
-        read_exact(&claimed.handle, route.control, source.id, 1, 1, &mut bytes)?;
+        let original = match adc3_original_frequency(
+            source.id,
+            read_adc3_frequency(&claimed.handle, route.control, source.id),
+            adc3_unknown_original_admitted(&route),
+        ) {
+            Ok(original) => original,
+            Err(Adc3ClockFailure::Frequency(None)) => {
+                unreadable = Some(adc3_unreadable_original_refusal(source.id, &route));
+                None
+            }
+            Err(failure) => return Err(failure.to_string()),
+        };
         Some(FrequencySnapshot {
             source: source.id,
-            original: u32::from_le_bytes(bytes),
+            original,
             target: route.source_rate(rate)?,
         })
     } else {
         None
     };
-    let current_result = if current_frequency.is_some_and(|f| f.original == 0) {
-        Err("ADC3 current source frequency is zero".into())
+    let current_result = if let Some(reason) = unreadable.clone() {
+        Err(reason)
     } else {
         configure_adc3(&claimed.handle, &route, rate)
     };
@@ -4274,7 +5024,7 @@ pub(super) fn negotiate_adc3_clock(
         Ok(()) => {
             let result = adc3_live_alternate(claimed, route.clone(), candidate.usb_speed, rate);
             if let Err(error) = &result {
-                if let Some(frequency) = current_frequency.filter(|f| f.original != 0) {
+                if let Some(frequency) = current_frequency.filter(|f| f.original.is_some()) {
                     if let Err(restore) =
                         verify_adc3_rate_route(&claimed.handle, &route).and_then(|()| {
                             restore_adc3_frequency(
@@ -4298,7 +5048,7 @@ pub(super) fn negotiate_adc3_clock(
         }
         Err(error) => error,
     };
-    if let Some(frequency) = current_frequency.filter(|f| f.original != 0) {
+    if let Some(frequency) = current_frequency.filter(|f| f.original.is_some()) {
         if let Err(error) = verify_adc3_rate_route(&claimed.handle, &route).and_then(|()| {
             restore_adc3_frequency(
                 &mut Adc3LeaseClockIo {
@@ -4328,7 +5078,8 @@ pub(super) fn negotiate_adc3_clock(
         .ok_or("ADC3 alternate disappeared")?;
     let requested = adc3_playback_format(&route, rate)?;
     for (alternative, route) in
-        adc3_alternative_routes(claimed, &config, &alt, candidate.usb_speed, requested)?
+        adc3_alternative_routes(claimed, &config, &alt, candidate.usb_speed, requested)
+            .map_err(|error| adc3_alternatives_refusal(unreadable.as_deref(), error))?
     {
         if alternative.implicit_feedback != candidate.implicit_feedback {
             continue;
@@ -4551,9 +5302,14 @@ pub(super) fn adc3_candidate_matches_ranges(
         {
             requested.sample_rate
         }
+        // DESC2-6 / FMT2-3: signed PCM matches the depth the container
+        // carries (`alternate_carries_depth`); U8 and float stay exact.
         (DsdTransportMode::None, None)
-            if requested.bit_depth == candidate.bit_resolution
-                && requested.pcm_encoding.format_tag() == candidate.format_tag =>
+            if alternate_carries_depth(
+                requested,
+                candidate.subslot_size,
+                candidate.bit_resolution,
+            ) && requested.pcm_encoding.format_tag() == candidate.format_tag =>
         {
             requested.sample_rate
         }
@@ -4595,13 +5351,76 @@ pub(super) fn adc3_badd_volume_topology(
     if !matches!(profile, wire::FunctionProfile::Badd(_)) {
         return Ok(None);
     }
+    // The wMaxPacketSize of every alternate's isochronous data endpoint on
+    // the stream's interface.
+    let packet_sizes: Vec<u16> = config
+        .interfaces()
+        .filter(|candidate| candidate.number() == interface)
+        .flat_map(|candidate| candidate.descriptors())
+        .filter(|alt| alt.setting_number() != 0)
+        .flat_map(|alt| {
+            alt.endpoint_descriptors()
+                .filter(|ep| {
+                    ep.usage_type() == UsageType::Data
+                        && ep.transfer_type() == TransferType::Isochronous
+                        && ep.direction() == Direction::Out
+                })
+                .map(|ep| ep.max_packet_size())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    badd_playback_volume_topology(
+        iad.b_first_interface,
+        interface,
+        terminal,
+        channels,
+        &packet_sizes,
+    )
+    .map(Some)
+}
+
+/// The channels a BADD 1 ms data packet of `max_packet_size` bytes carries
+/// (audio-v3.h:438-445, UAC3_BADD_EP_MAXPSIZE_*; ALSA mixer.c:3441-3458).
+fn badd_packet_channels(max_packet_size: u16) -> Option<u16> {
+    match max_packet_size {
+        0x60 | 0x62 | 0x90 | 0x93 => Some(1),
+        0xc0 | 0xc4 | 0x120 | 0x126 => Some(2),
+        _ => None,
+    }
+}
+
+/// The fixed BADD playback topology (IT 1 -> FU 2 -> OT 3): FU 2 has a
+/// master mute and a volume per channel of the cluster
+/// (uac3_badd30.txt:994-1018).
+///
+/// CAP-U2 of the 2026-11-28 grounding review: the cluster is the widest OUT
+/// alternate of the stream's interface (`packet_sizes`, one per alternate),
+/// never the stream that is playing: a Headphone or Headset Adapter has one
+/// stereo configuration and may add mono alternates (uac3_badd30.txt:
+/// 1566-1567), and the topology follows the widest configuration
+/// (uac3_badd30.txt:1474-1475). ALSA sizes FU 2 from alternate 1's
+/// wMaxPacketSize (mixer.c:3424-3466, 3494-3498); the widest alternate is
+/// that one or wider. A mono stream on a stereo device thus attenuates and
+/// controls both sides, where sizing from the stream left channel 2 at the
+/// device's own level.
+pub(super) fn badd_playback_volume_topology(
+    ac_interface: u8,
+    interface: u8,
+    terminal: u8,
+    channels: u16,
+    packet_sizes: &[u16],
+) -> Result<AudioControlTopology, String> {
     if terminal != 1 || !(1..=2).contains(&channels) {
         return Err("invalid BADD playback volume path".into());
     }
+    let channels = packet_sizes
+        .iter()
+        .filter_map(|&size| badd_packet_channels(size))
+        .fold(channels, u16::max);
     let mut controls = vec![3];
     controls.extend(std::iter::repeat(12).take(usize::from(channels)));
-    Ok(Some(AudioControlTopology {
-        interface_number: iad.b_first_interface,
+    Ok(AudioControlTopology {
+        interface_number: ac_interface,
         protocol: AudioControlProtocol::Uac3,
         streaming_interfaces: vec![interface],
         input_terminals: vec![InputTerminal {
@@ -4627,7 +5446,9 @@ pub(super) fn adc3_badd_volume_topology(
             i_terminal: 0,
         }],
         sources: vec![(2, vec![1]), (3, vec![2])],
-    }))
+        invalid_units: Vec::new(),
+        invalid_input_terminals: Vec::new(),
+    })
 }
 
 #[cfg(test)]
@@ -4878,6 +5699,7 @@ mod tests {
             implicit_feedback: None,
             terminal_link: Some(1),
             is_uac1: false,
+            pcm_big_endian: false,
         }
     }
     fn implicit_pcm_candidate() -> IsoStreamCandidate {
@@ -5405,6 +6227,27 @@ mod tests {
         assert_eq!(capture[0].recovery_d2_micros(), 300_000);
     }
 
+    // CAP-U3: power.c:28-46 skips an invalid Power Domain and takes the first
+    // domain that lists an entity; neither stops a full-ADC3 stream.
+    #[test]
+    fn invalid_or_overlapping_power_domains_do_not_refuse_the_function() {
+        let first = [13, 0x24, 0x10, 10, 0x58, 2, 0x70, 0x17, 2, 1, 3, 0, 0];
+        // Lists entity 3 again, and entity 5.
+        let overlapping = [13, 0x24, 0x10, 11, 1, 0, 1, 0, 2, 3, 5, 0, 0];
+        // A duplicate member makes this one invalid.
+        let invalid = [13, 0x24, 0x10, 12, 1, 0, 1, 0, 2, 7, 7, 0, 0];
+        let repeated = [12, 0x24, 0x10, 10, 1, 0, 1, 0, 1, 9, 0, 0];
+        let extra = [&first[..], &overlapping, &invalid, &repeated].concat();
+        let found = domains(wire::FunctionProfile::Full, &extra, false).unwrap();
+        assert_eq!(
+            found
+                .iter()
+                .map(|d| (d.id, d.entities.clone()))
+                .collect::<Vec<_>>(),
+            vec![(10, vec![1, 3]), (11, vec![5])]
+        );
+    }
+
     #[test]
     fn capture_requires_output_terminal_and_uses_its_clock_field() {
         let output = [19, 0x24, 3, 6, 1, 1, 0, 4, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -5596,7 +6439,7 @@ mod tests {
         assert!(pending.is_empty());
         assert_eq!(io.events, vec!["read:4:12"]);
     }
-    fn live_test_route() -> Adc3Route {
+    pub(super) fn live_test_route() -> Adc3Route {
         Adc3Route {
             config: 1,
             control: 4,
@@ -5699,13 +6542,111 @@ mod tests {
         }
         h.formats = 1;
         assert_eq!(adc3_pcm_encoding(&h, false), None);
+        // DESC2-6 / FMT2-3: playback sizes the container from bSubslotSize
+        // (format.c:72-75 for UAC3, then 105-130), so 2/12 carries 16 bits.
         h.subslot_size = 2;
         h.bit_resolution = 12;
-        assert_eq!(adc3_pcm_encoding(&h, false), None);
+        assert_eq!(adc3_pcm_encoding(&h, false), Some(PcmEncoding::Signed));
         h.subslot_size = 4;
         h.bit_resolution = 32;
+        // DESC-7 / FMT-7: PCM|IEEE_FLOAT at 4/32 is read as signed PCM, as
+        // ALSA offers S32_LE from it (format.c:127-128, 146-147).
         h.formats = 5;
-        assert_eq!(adc3_pcm_encoding(&h, true), None);
+        assert_eq!(adc3_pcm_encoding(&h, true), Some(PcmEncoding::Signed));
+        assert_eq!(adc3_pcm_encoding(&h, false), Some(PcmEncoding::Signed));
+        h.formats = 4;
+        assert_eq!(adc3_pcm_encoding(&h, false), Some(PcmEncoding::Float32));
+    }
+
+    // DESC2-6 / FMT2-3: a full-ADC3 PCM alternate whose bBitResolution is
+    // below its subslot plays as the depth the subslot carries, as UAC1/UAC2
+    // do since DESC-2 (format.c:72-75, 105-130; Frmts30 §2.3.1.3,
+    // uac3_frmts30.txt:416-422). DoP stays exact.
+    #[test]
+    fn adc3_playback_admits_non_standard_resolutions_by_container() {
+        let mut h = format_control_route(0).header.unwrap();
+        h.formats = 1;
+        for (slot, bits) in [(3, 20), (4, 20), (4, 24), (2, 12), (3, 18), (4, 28)] {
+            h.subslot_size = slot;
+            h.bit_resolution = bits;
+            assert_eq!(
+                adc3_pcm_encoding(&h, false),
+                Some(PcmEncoding::Signed),
+                "{slot}/{bits}"
+            );
+        }
+        let ranges = [SamplingFrequencySubrange {
+            min: 48_000,
+            max: 48_000,
+            res: 0,
+        }];
+        let signed = |bit_depth| PlaybackFormat {
+            pcm_encoding: PcmEncoding::Signed,
+            sample_rate: 48_000,
+            channels: 2,
+            bit_depth,
+            is_dop: false,
+            dsd_transport: DsdTransportMode::None,
+            dsd_bit_rate: 0,
+        };
+        let mut candidate = pcm_candidate();
+        candidate.subslot_size = 3;
+        candidate.bit_resolution = 20;
+        assert!(adc3_candidate_matches_ranges(
+            &candidate,
+            &ranges,
+            signed(24)
+        ));
+        assert!(!adc3_candidate_matches_ranges(
+            &candidate,
+            &ranges,
+            signed(16)
+        ));
+        assert!(!adc3_candidate_matches_ranges(
+            &candidate,
+            &ranges,
+            signed(32)
+        ));
+        candidate.subslot_size = 4;
+        assert!(adc3_candidate_matches_ranges(
+            &candidate,
+            &ranges,
+            signed(24)
+        ));
+        let dop = PlaybackFormat {
+            is_dop: true,
+            dsd_transport: DsdTransportMode::DoP,
+            ..signed(24)
+        };
+        assert!(!adc3_candidate_matches_ranges(&candidate, &ranges, dop));
+        let mut route = format_control_route(0);
+        route.native_dsd = None;
+        route.header.as_mut().unwrap().formats = 1;
+        route.pcm = (2, 3, 20);
+        assert_eq!(adc3_playback_format(&route, 48_000).unwrap().bit_depth, 24);
+    }
+
+    // DESC2-6: the ADC3 AS header keeps bmFormats 0 and a bBitResolution wider
+    // than the subslot; the transport reads them as UAC2 does (DESC-1, DESC-2):
+    // format 0 as PCM ("format type 0 is detected, processed as PCM",
+    // format.c:91-97) and the resolution clamped to the container
+    // (format.c:105-130).
+    #[test]
+    fn adc3_as_header_reads_format_zero_and_wide_resolution_as_linux() {
+        let mut d = vec![23, 0x24, 1, 5, 0, 0, 0, 0, 0x34, 0x12];
+        d.extend_from_slice(&0u64.to_le_bytes());
+        d.extend_from_slice(&[3, 32, 0, 0, 0]);
+        let raw = wire::parse_as_header(&d).unwrap();
+        assert_eq!(
+            (raw.formats, raw.subslot_size, raw.bit_resolution),
+            (0, 3, 32)
+        );
+        let h = adc3_as_header(&d).unwrap();
+        assert_eq!((h.formats, h.subslot_size, h.bit_resolution), (1, 3, 24));
+        assert_eq!(adc3_pcm_encoding(&h, false), Some(PcmEncoding::Signed));
+        // RAW_DATA alone is a format and stays non-PCM.
+        d[10..18].copy_from_slice(&(1u64 << 6).to_le_bytes());
+        assert_eq!(adc3_as_header(&d).unwrap().formats, 1 << 6);
     }
 
     #[test]
@@ -6682,7 +7623,7 @@ mod alternate_frequency_tests {
     fn snapshot() -> FrequencySnapshot {
         FrequencySnapshot {
             source: 9,
-            original: 48000,
+            original: Some(48000),
             target: 96000,
         }
     }
@@ -6698,6 +7639,109 @@ mod alternate_frequency_tests {
         assert_eq!(io.writes, vec![48000]);
         restore_adc3_frequency(&mut io, snapshot()).unwrap();
         assert_eq!(io.writes, vec![48000]);
+    }
+    // Whole-Low-wave review, C: a UAC3 source whose rate cannot be read
+    // before programming runs, under the host's opt-outs, without an original
+    // (as UAC2 capture does since CAP2-2, `clock::capture_source_original`):
+    // nothing to hand back, no drift to check, the source keeps the rate the
+    // transaction set, as Linux never restores a rate. Without the opt-outs
+    // it refuses.
+    // Under the default configuration an unreadable original refuses the
+    // route. The refusal names that cause and what would admit it, not the
+    // later selector step's refusal ("ADC3 alternate clock requires complete
+    // function claims", which a session without the whole function always
+    // reaches), and a capture with no alternative left does not fall back to
+    // "no claimed standard PCM IN alternate matches".
+    #[test]
+    fn an_unreadable_original_refusal_names_its_cause_over_the_selector_step() {
+        let reason = adc3_unreadable_original_reason(9, false, false);
+        assert_eq!(
+            reason,
+            "ADC3 clock source 9 rate cannot be read before programming, and the host requires a verified rate; DacConfig::require_verified_rate = false or ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet would admit it rate-unverified"
+        );
+        assert_eq!(
+            adc3_unreadable_original_reason(9, true, false),
+            "ADC3 clock source 9 rate cannot be read before programming; a clock with a rate multiplier needs a readable original even under the host's read-back opt-outs"
+        );
+        assert_eq!(
+            adc3_unreadable_original_reason(9, false, true),
+            "ADC3 clock source 9 rate cannot be read before programming; this device's quirks require a verified rate, so no host opt-out admits it"
+        );
+        let selector = "ADC3 alternate clock requires complete function claims".to_string();
+        let refusal = adc3_alternatives_refusal(Some(&reason), selector.clone());
+        assert!(refusal.starts_with(&reason), "{refusal}");
+        assert!(refusal.ends_with(&format!("selector alternatives not tried: {selector}")));
+        // A route that failed for another reason keeps the selector step's.
+        assert_eq!(adc3_alternatives_refusal(None, selector.clone()), selector);
+        assert_eq!(adc3_no_route::<()>(Some(reason.clone())), Err(reason));
+        assert_eq!(adc3_no_route::<()>(None), Ok(None));
+    }
+    // Ruling 54: an ADC3 standalone capture's rate change on its current
+    // route takes UAC2's rule (CAP2-1,
+    // `clock::stop_complete_capture_clock_function`). A source that also
+    // clocks another streaming interface of the function is changed only
+    // when the session owns every interface of that function; otherwise the
+    // route is refused, naming the interfaces that share the clock and the
+    // ones the session lacks. A rate that already equals the request, or a
+    // read-only source, sends no SET and is not refused here.
+    #[test]
+    fn a_shared_capture_clock_change_needs_the_whole_function() {
+        let refusal = adc3_shared_rate_refusal(9, &[1], &[0, 1, 2], &[0, 2])
+            .expect("a shared clock without interface 1 is refused");
+        assert_eq!(
+            refusal,
+            "capture clock change needs the whole audio function claimed: ADC3 clock source 9 also clocks interface 1, and this session does not own interface 1 of the function"
+        );
+        let prefix = clock::CAPTURE_FUNCTION_NOT_OWNED.split(':').next().unwrap();
+        assert!(refusal.starts_with(prefix), "UAC2's documented prefix");
+        // Several missing interfaces, one of them a MIDIStreaming interface
+        // that shares no clock but still belongs to the function.
+        assert_eq!(
+            adc3_shared_rate_refusal(9, &[1], &[0, 1, 2, 3], &[0, 2]).as_deref(),
+            Some("capture clock change needs the whole audio function claimed: ADC3 clock source 9 also clocks interface 1, and this session does not own interfaces 1, 3 of the function")
+        );
+        // The whole function owned: the change goes ahead.
+        assert_eq!(
+            adc3_shared_rate_refusal(9, &[1], &[0, 1, 2], &[0, 1, 2]),
+            None
+        );
+        // Nothing else on this source: nothing else can consume the change.
+        assert_eq!(adc3_shared_rate_refusal(9, &[], &[0, 1, 2], &[0, 2]), None);
+        // Only a SET is a change: an equal rate or a read-only source is not.
+        assert!(adc3_capture_rate_changes(Some(48_000), 96_000, true));
+        assert!(adc3_capture_rate_changes(None, 96_000, true));
+        assert!(!adc3_capture_rate_changes(Some(96_000), 96_000, true));
+        assert!(!adc3_capture_rate_changes(Some(48_000), 96_000, false));
+    }
+    #[test]
+    fn an_unreadable_original_is_admitted_only_by_the_opt_outs_and_never_handed_back() {
+        assert_eq!(
+            adc3_original_frequency(9, Ok(48_000), false),
+            Ok(Some(48_000))
+        );
+        assert_eq!(
+            adc3_original_frequency(9, Err(Adc3ClockFailure::Frequency(None)), true),
+            Ok(None)
+        );
+        assert!(matches!(
+            adc3_original_frequency(9, Err(Adc3ClockFailure::Frequency(None)), false),
+            Err(Adc3ClockFailure::Frequency(None))
+        ));
+        assert!(matches!(
+            adc3_original_frequency(9, Err(Adc3ClockFailure::DeviceLost), true),
+            Err(Adc3ClockFailure::DeviceLost)
+        ));
+        let mut io = Frequency {
+            current: 96000,
+            writes: vec![],
+            failed_readback: false,
+        };
+        let unknown = FrequencySnapshot {
+            original: None,
+            ..snapshot()
+        };
+        restore_adc3_frequency(&mut io, unknown).unwrap();
+        assert!(io.writes.is_empty(), "an unknown original is never written");
     }
     #[test]
     fn external_frequency_drift_is_preserved_and_failed_readback_is_reported() {
@@ -6767,7 +7811,7 @@ mod multi_interface_clock_tests {
     fn frequency() -> FrequencySnapshot {
         FrequencySnapshot {
             source: 9,
-            original: 48_000,
+            original: Some(48_000),
             target: 96_000,
         }
     }
@@ -6872,5 +7916,467 @@ mod alternate_range_tests {
             )),
             vec![(u32::MAX, u32::MAX, 0)]
         );
+    }
+}
+
+/// UAC3 rate evidence through the shared gate (`adc3_source_step`,
+/// `adc3_reading_admission`, `stream_open::source_reading_gate`) and CLK-7 on
+/// ADC3 multipliers. Linux programs UAC3 (all but BADD) through UAC2's
+/// `set_sample_rate_v2v3` (references/linux/sound/usb/clock.c:698-720), so the
+/// host opt-outs that admit a UAC2 clock admit a UAC3 one the same way.
+#[cfg(test)]
+mod shared_rate_gate_tests {
+    use super::*;
+    use crate::config::{ClockReadbackPolicy, QuirkOverride};
+    use crate::{DacConfig, DeviceInfo, Quirk};
+
+    const RATE: u32 = 96_000;
+
+    fn with_config<T>(config: DacConfig, test: impl FnOnce() -> T) -> T {
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        crate::settings::install(crate::settings::Settings::for_device(
+            config,
+            &DeviceInfo::new(0x1209, 0xdaca, "uac3"),
+        ));
+        crate::settings::install_descriptor_identity(0x1209, 0xdaca, 0x0100);
+        test()
+    }
+    fn quirk(quirk: Quirk, require_verified_rate: bool) -> DacConfig {
+        DacConfig {
+            require_verified_rate,
+            quirks: vec![QuirkOverride {
+                vendor_id: 0x1209,
+                product_id: 0xdaca,
+                name_contains: None,
+                quirks: vec![quirk],
+            }],
+            ..DacConfig::default()
+        }
+    }
+    /// The three host opt-outs (ruling 7 and the readback policy).
+    fn opt_outs() -> Vec<DacConfig> {
+        vec![
+            DacConfig {
+                require_verified_rate: false,
+                ..DacConfig::default()
+            },
+            DacConfig {
+                clock_readback_policy: ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet,
+                ..DacConfig::default()
+            },
+            quirk(Quirk::SkipClockValidation, true),
+        ]
+    }
+
+    /// A source whose GET_CUR answers `before` until a SET, then `after`;
+    /// `None` is a stall (or a zero reading, which `read_adc3_frequency` maps
+    /// the same way).
+    struct FakeSource {
+        before: Option<u32>,
+        after: Option<u32>,
+        writes: Vec<u32>,
+        validity: clock::ProgrammedClockValidity,
+    }
+    impl FakeSource {
+        fn new(before: Option<u32>, after: Option<u32>) -> Self {
+            Self {
+                before,
+                after,
+                writes: vec![],
+                validity: clock::ProgrammedClockValidity::Valid,
+            }
+        }
+    }
+    impl Adc3SourceIo for FakeSource {
+        fn read(&mut self) -> Result<u32, Adc3ClockFailure> {
+            let reading = if self.writes.is_empty() {
+                self.before
+            } else {
+                self.after
+            };
+            reading.ok_or(Adc3ClockFailure::Frequency(None))
+        }
+        fn write(&mut self, rate: u32) -> Result<(), Adc3ClockFailure> {
+            self.writes.push(rate);
+            Ok(())
+        }
+        fn verify_route(&mut self) -> Result<(), Adc3ClockFailure> {
+            Ok(())
+        }
+        fn validity(&mut self) -> clock::ProgrammedClockValidity {
+            self.validity.clone()
+        }
+    }
+
+    fn step(
+        source: &mut FakeSource,
+        writable: bool,
+        allow_write: bool,
+        context: Adc3GateContext,
+        path: stream_open::SourcePath,
+    ) -> Result<Adc3Admission, Adc3ClockFailure> {
+        let reading = adc3_source_step(source, RATE, writable, allow_write)?;
+        adc3_reading_admission(RATE, reading, context, path)
+    }
+    fn plain(source: &mut FakeSource) -> Result<Adc3Admission, Adc3ClockFailure> {
+        step(
+            source,
+            true,
+            true,
+            Adc3GateContext::default(),
+            stream_open::SourcePath::default(),
+        )
+    }
+    fn refused_with(result: Result<Adc3Admission, Adc3ClockFailure>) -> Option<Option<u32>> {
+        match result {
+            Err(Adc3ClockFailure::Frequency(reported)) => Some(reported),
+            _ => None,
+        }
+    }
+    fn unverified(result: Result<Adc3Admission, Adc3ClockFailure>) -> bool {
+        matches!(
+            result,
+            Ok(Adc3Admission {
+                verified: false,
+                ..
+            })
+        )
+    }
+
+    // An acknowledged SET whose read-back stalls (full-uac3-clock-bad) or
+    // reads 0: refused by default exactly as before, admitted rate-unverified
+    // under each opt-out, never reported verified.
+    #[test]
+    fn an_unusable_read_back_after_a_set_follows_the_uac2_opt_outs() {
+        with_config(DacConfig::default(), || {
+            let mut source = FakeSource::new(None, None);
+            assert_eq!(refused_with(plain(&mut source)), Some(None));
+            // Linux SETs when the current read is not the rate (clock.c:655-662).
+            assert_eq!(source.writes, vec![RATE]);
+        });
+        for config in opt_outs() {
+            with_config(config, || {
+                let mut source = FakeSource::new(Some(48_000), None);
+                let admission = plain(&mut source).unwrap();
+                assert!(!admission.verified);
+                assert!(admission.reading.programmed);
+                assert_eq!(admission.reading.reported, None);
+                assert_eq!(source.writes, vec![RATE]);
+            });
+        }
+        // Quirk::RequireVerifiedRate refuses whatever the host chose.
+        with_config(quirk(Quirk::RequireVerifiedRate, false), || {
+            assert_eq!(
+                refused_with(plain(&mut FakeSource::new(None, None))),
+                Some(None)
+            );
+        });
+    }
+
+    // A positive different rate after the SET (full-uac3-clock-stale) is a
+    // known mismatch: refused under every opt-out, with that rate.
+    #[test]
+    fn a_different_positive_rate_refuses_under_every_opt_out() {
+        let mut configs = opt_outs();
+        configs.push(DacConfig::default());
+        for config in configs {
+            with_config(config, || {
+                let mut source = FakeSource::new(Some(48_000), Some(48_000));
+                assert_eq!(refused_with(plain(&mut source)), Some(Some(48_000)));
+            });
+        }
+    }
+
+    #[test]
+    fn an_exact_rate_is_verified_and_skips_the_set() {
+        for config in [DacConfig::default(), opt_outs().remove(0)] {
+            with_config(config, || {
+                let mut source = FakeSource::new(Some(RATE), Some(RATE));
+                let admission = plain(&mut source).unwrap();
+                assert!(admission.verified);
+                assert!(!admission.reading.programmed);
+                assert!(source.writes.is_empty());
+                // Programmed to the exact rate: verified too.
+                let mut source = FakeSource::new(Some(48_000), Some(RATE));
+                assert!(plain(&mut source).unwrap().verified);
+                assert_eq!(source.writes, vec![RATE]);
+            });
+        }
+    }
+
+    // No SET reached the source (read-only, or a read-only re-check) and no
+    // read: no acknowledged SET to admit, so refused even under the opt-outs
+    // unless an owner programmed it. A positive mismatch there keeps its old
+    // refusal.
+    #[test]
+    fn without_an_acknowledged_set_an_unusable_read_refuses() {
+        let relaxed = opt_outs().remove(0);
+        with_config(relaxed, || {
+            let mut read_only = FakeSource::new(None, None);
+            assert_eq!(
+                refused_with(step(
+                    &mut read_only,
+                    false,
+                    true,
+                    Adc3GateContext::default(),
+                    stream_open::SourcePath::default()
+                )),
+                Some(None)
+            );
+            assert!(read_only.writes.is_empty());
+            let owned = Adc3GateContext {
+                programmed: true,
+                ..Adc3GateContext::default()
+            };
+            for (writable, allow_write) in [(false, true), (true, false)] {
+                let mut source = FakeSource::new(None, None);
+                assert!(unverified(step(
+                    &mut source,
+                    writable,
+                    allow_write,
+                    owned,
+                    stream_open::SourcePath::default()
+                )));
+                assert!(source.writes.is_empty());
+            }
+            // A positive different rate on a read-only source, or at a
+            // read-only re-check (capture after its switch), is a known
+            // mismatch: refused with the rate it reads, which a capture
+            // reports as ClockUnverified, as UAC2 capture and playback do
+            // (found by the USB/IP full-uac3-capture-stale-optout mode).
+            for (writable, allow_write) in [(false, true), (true, false)] {
+                let result = step(
+                    &mut FakeSource::new(Some(48_000), Some(48_000)),
+                    writable,
+                    allow_write,
+                    owned,
+                    stream_open::SourcePath::default(),
+                );
+                assert_eq!(refused_with(result), Some(Some(48_000)));
+            }
+        });
+    }
+
+    // Clock Validity FALSE: before the playback switch it refuses as Linux's
+    // prepare does (clock.c:691-694), with the old error; where it is gated
+    // (after the switch, capture) it is ruling 7: refused by default,
+    // admitted rate-unverified by requireVerifiedRate = false or
+    // SkipClockValidation, never under RequireVerifiedRate.
+    #[test]
+    fn clock_validity_false_goes_to_the_gate_only_where_gated() {
+        let invalid = || {
+            let mut source = FakeSource::new(Some(RATE), Some(RATE));
+            source.validity = clock::ProgrammedClockValidity::Invalid;
+            source
+        };
+        let gated = Adc3GateContext {
+            validity_gated: true,
+            ..Adc3GateContext::default()
+        };
+        let relaxed = opt_outs().remove(0);
+        for config in [DacConfig::default(), relaxed.clone()] {
+            with_config(config, || {
+                assert!(matches!(
+                    plain(&mut invalid()),
+                    Err(Adc3ClockFailure::Other(e)) if e == "clock source reports invalid"
+                ));
+            });
+        }
+        with_config(DacConfig::default(), || {
+            let result = step(
+                &mut invalid(),
+                true,
+                true,
+                gated,
+                stream_open::SourcePath::default(),
+            );
+            assert_eq!(refused_with(result), Some(Some(RATE)));
+        });
+        for config in [relaxed, quirk(Quirk::SkipClockValidation, true)] {
+            with_config(config, || {
+                let admission = step(
+                    &mut invalid(),
+                    true,
+                    true,
+                    gated,
+                    stream_open::SourcePath::default(),
+                )
+                .unwrap();
+                assert!(!admission.verified);
+                assert!(admission.reading.invalid);
+            });
+        }
+        with_config(quirk(Quirk::RequireVerifiedRate, false), || {
+            assert!(refused_with(step(
+                &mut invalid(),
+                true,
+                true,
+                gated,
+                stream_open::SourcePath::default()
+            ))
+            .is_some());
+        });
+        // A validity control that does not answer refuses either way.
+        with_config(DacConfig::default(), || {
+            let mut source = FakeSource::new(Some(RATE), Some(RATE));
+            source.validity = clock::ProgrammedClockValidity::Unavailable("stall".into());
+            assert!(matches!(
+                step(&mut source, true, true, gated, stream_open::SourcePath::default()),
+                Err(Adc3ClockFailure::Other(e)) if e == "stall"
+            ));
+        });
+    }
+
+    // DSD (native or DoP) and a multiplied clock still need exact evidence.
+    #[test]
+    fn dsd_and_multiplied_clocks_still_need_an_exact_read_back() {
+        for config in opt_outs() {
+            with_config(config, || {
+                for path in [
+                    stream_open::SourcePath {
+                        dsd: true,
+                        ..Default::default()
+                    },
+                    stream_open::SourcePath {
+                        multiplied: true,
+                        ..Default::default()
+                    },
+                ] {
+                    let result = step(
+                        &mut FakeSource::new(None, None),
+                        true,
+                        true,
+                        Adc3GateContext::default(),
+                        path,
+                    );
+                    assert_eq!(refused_with(result), Some(None));
+                    let exact = step(
+                        &mut FakeSource::new(Some(RATE), Some(RATE)),
+                        true,
+                        true,
+                        Adc3GateContext::default(),
+                        path,
+                    );
+                    assert!(exact.unwrap().verified);
+                }
+            });
+        }
+    }
+
+    // CLK-7 on UAC3: behind a multiplier without ratio controls even an exact
+    // read-back is not verification. The default refuses; the host's
+    // requireVerifiedRate = false admits it rate-unverified; a different
+    // positive rate and DSD refuse.
+    #[test]
+    fn a_pass_through_multiplier_is_never_verified() {
+        let path = stream_open::SourcePath {
+            pass_through: true,
+            ..Default::default()
+        };
+        let exact = || FakeSource::new(Some(RATE), Some(RATE));
+        with_config(DacConfig::default(), || {
+            assert!(refused_with(step(
+                &mut exact(),
+                true,
+                true,
+                Adc3GateContext::default(),
+                path
+            ))
+            .is_some());
+        });
+        with_config(opt_outs().remove(0), || {
+            let mut programmed = FakeSource::new(Some(48_000), Some(RATE));
+            assert!(unverified(step(
+                &mut programmed,
+                true,
+                true,
+                Adc3GateContext::default(),
+                path
+            )));
+            assert!(refused_with(step(
+                &mut FakeSource::new(Some(48_000), Some(48_000)),
+                true,
+                true,
+                Adc3GateContext::default(),
+                path
+            ))
+            .is_some());
+            let dsd = stream_open::SourcePath { dsd: true, ..path };
+            assert!(refused_with(step(
+                &mut FakeSource::new(Some(48_000), Some(RATE)),
+                true,
+                true,
+                Adc3GateContext::default(),
+                dsd
+            ))
+            .is_some());
+        });
+    }
+
+    #[test]
+    fn a_multiplier_without_ratio_controls_is_a_pass_through() {
+        assert_eq!(
+            adc3_multiplier_hop(wire::Controls(0), |_, _| panic!("no control to read")),
+            Ok(ClockHopKind::PassThroughMultiplier)
+        );
+        assert_eq!(
+            adc3_multiplier_hop(wire::Controls(0b0101), |selector, bytes| {
+                *bytes = u16::from(selector).to_le_bytes();
+                Ok(())
+            }),
+            Ok(ClockHopKind::RateMultiplier {
+                numerator: 1,
+                denominator: 2
+            })
+        );
+        for controls in [0b0001, 0b0100, 0b0010] {
+            assert!(adc3_multiplier_hop(wire::Controls(controls), |_, _| Ok(())).is_err());
+        }
+    }
+
+    fn route_through(hops: &[(u8, ClockHopKind)]) -> Adc3Route {
+        let mut route = super::tests::live_test_route();
+        route.clock = Some(wire::ClockSource {
+            id: 9,
+            attributes: 1,
+            controls: wire::Controls(0b0111),
+            reference_terminal: 0,
+            string_id: 0,
+        });
+        let mut path = vec![ClockHop {
+            id: 1,
+            kind: ClockHopKind::Terminal,
+        }];
+        path.extend(hops.iter().map(|&(id, kind)| ClockHop { id, kind }));
+        path.push(ClockHop {
+            id: 9,
+            kind: ClockHopKind::Source,
+        });
+        route.choice.as_mut().unwrap().path = path;
+        route
+    }
+
+    #[test]
+    fn a_pass_through_route_is_one_to_one_and_shares_a_clock_only_on_both_paths() {
+        let pass = ClockHopKind::PassThroughMultiplier;
+        let through = route_through(&[(12, pass)]);
+        let direct = route_through(&[]);
+        assert_eq!(through.source_rate(RATE), Ok(RATE));
+        assert_eq!(through.wire_rate(RATE), Ok(RATE));
+        assert_eq!(
+            adc3_source_path(&through, false),
+            stream_open::SourcePath {
+                multiplied: false,
+                pass_through: true,
+                dsd: false
+            }
+        );
+        assert!(!adc3_source_path(&direct, false).pass_through);
+        assert!(adc3_shared_clock(&through, &through.clone()));
+        assert!(adc3_shared_clock(&direct, &direct.clone()));
+        assert!(!adc3_shared_clock(&through, &direct));
+        assert!(!adc3_shared_clock(&direct, &through));
+        assert!(!adc3_shared_clock(&through, &route_through(&[(13, pass)])));
     }
 }

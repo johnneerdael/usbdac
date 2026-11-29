@@ -103,6 +103,13 @@ pub enum ClockHopKind {
     /// A Clock Multiplier whose exact current ratio was read back.
     /// The output cadence is the input cadence times numerator/denominator.
     RateMultiplier { numerator: u16, denominator: u16 },
+    /// A Clock Multiplier that has neither a numerator nor a denominator
+    /// control (bmControls 0b00 for both, which UAC 2.0 §4.7.2.3 allows), so
+    /// its ratio cannot be read. As Linux treats every multiplier
+    /// (`references/linux/sound/usb/clock.c:434-439`, "multipliers only act as
+    /// pass-thru element"), the source is programmed at the stream rate, but
+    /// the rate is never reported verified (CLK-7).
+    PassThroughMultiplier,
     /// A Clock Source: the end of the path.
     Source,
 }
@@ -113,7 +120,9 @@ impl ClockHopKind {
         match self {
             Self::Terminal => "terminal",
             Self::Selector { .. } => "selector",
-            Self::Multiplier | Self::RateMultiplier { .. } => "multiplier",
+            Self::Multiplier | Self::RateMultiplier { .. } | Self::PassThroughMultiplier => {
+                "multiplier"
+            }
             Self::Source => "source",
         }
     }
@@ -142,6 +151,8 @@ pub(crate) struct ClockGraph {
     source_controls: HashMap<u8, u32>,
     /// Multipliers with exact descriptors and readable numerator/denominator.
     readable_multipliers: HashSet<u8>,
+    /// Multipliers with exact descriptors and neither factor control (CLK-7).
+    pass_through_multipliers: HashSet<u8>,
     duplicate_ids: HashSet<u8>,
     multiplier_ids: HashSet<u8>,
 }
@@ -231,6 +242,14 @@ impl ClockGraph {
                     {
                         graph.readable_multipliers.insert(descriptor[3]);
                     }
+                    // CLK-7: "If a certain Control is not present then the
+                    // bit pair must be set to 0b00" (uac2_audio20.txt:2622-2626):
+                    // with neither factor there is no ratio to read, and Linux
+                    // passes the rate through (clock.c:434-439).
+                    if length == 7 && descriptor[3] != 0 && descriptor[4] != 0 && descriptor[5] == 0
+                    {
+                        graph.pass_through_multipliers.insert(descriptor[3]);
+                    }
                     let entity = AudioControlParser
                         .parse_clock_multiplier(descriptor)
                         .map(|multiplier| ClockEntity::Multiplier(multiplier.b_c_source_id))
@@ -292,6 +311,12 @@ impl ClockGraph {
                     {
                         graph.readable_multipliers.insert(c.id);
                     }
+                    // CLK-7 on UAC3: neither a Numerator nor a Denominator
+                    // Control (bmControls D3..0 = 0, uac3_audio30.txt:4235-4236)
+                    // is a pass-through, as on UAC2 (clock.c:434-439).
+                    if c.controls.0 & 0x0f == 0 {
+                        graph.pass_through_multipliers.insert(c.id);
+                    }
                     graph
                         .entities
                         .insert(c.id, ClockEntity::Multiplier(c.source_id));
@@ -320,6 +345,12 @@ impl ClockGraph {
 
     pub(crate) fn multiplier_readable(&self, id: u8) -> bool {
         self.readable_multipliers.contains(&id) && !self.duplicate_ids.contains(&id)
+    }
+
+    /// A UAC2 multiplier with neither factor control: a pass-through whose
+    /// ratio is unknown (CLK-7, [`ClockHopKind::PassThroughMultiplier`]).
+    pub(crate) fn multiplier_pass_through(&self, id: u8) -> bool {
+        self.pass_through_multipliers.contains(&id) && !self.duplicate_ids.contains(&id)
     }
 
     pub(crate) fn choice_for_plan(
@@ -808,7 +839,8 @@ impl<F: FnMut(u8) -> Result<u8, String>> ClockSearch<'_, F> {
                 }
             }
             Some(ClockEntity::Multiplier(input))
-                if self.graph.readable_multipliers.contains(&id) =>
+                if self.graph.readable_multipliers.contains(&id)
+                    || self.graph.pass_through_multipliers.contains(&id) =>
             {
                 self.walk(*input, path, selectors)?;
             }
@@ -849,10 +881,12 @@ impl ResolvedClock {
     /// multiplier ratio, and only when the source is actually described.
     pub(crate) fn proves_identity_cadence(&self) -> bool {
         if self.assumed_source
-            || self
-                .hops
-                .iter()
-                .any(|hop| matches!(hop.kind, ClockHopKind::Multiplier))
+            || self.hops.iter().any(|hop| {
+                matches!(
+                    hop.kind,
+                    ClockHopKind::Multiplier | ClockHopKind::PassThroughMultiplier
+                )
+            })
         {
             return false;
         }
@@ -1027,16 +1061,20 @@ mod adc3_multiplier_graph_tests {
         terminal
     }
 
+    // CLK-7 on UAC3: a multiplier with neither control (0x00) is a
+    // pass-through (uac3_audio30.txt:4235-4236; clock.c:434-439), so its path
+    // enumerates; one control without the other, or a reserved encoding, does
+    // not.
     #[test]
     fn adc3_enumerates_only_multipliers_with_both_controls_readable() {
-        for controls in [0x05, 0x07, 0x0d, 0x0f] {
+        for controls in [0x00, 0x05, 0x07, 0x0d, 0x0f] {
             let graph = ClockGraph::parse_adc3(&descriptors(controls)).unwrap();
             let plans = graph.enumerate_plans(1, |_| unreachable!()).unwrap();
             assert_eq!(plans.len(), 1);
             assert_eq!(plans[0].path, vec![11, 10]);
             assert_eq!(plans[0].source_id, 10);
         }
-        for controls in [0x00, 0x01, 0x04, 0x06, 0x09, 0x0a] {
+        for controls in [0x01, 0x04, 0x06, 0x09, 0x0a] {
             let graph = ClockGraph::parse_adc3(&descriptors(controls)).unwrap();
             assert!(graph.enumerate_plans(1, |_| unreachable!()).is_err());
         }
@@ -1257,11 +1295,17 @@ mod selectable_clock_tests {
     #[test]
     fn strict_routes_reject_missing_sources_multipliers_and_truncated_selectors() {
         assert!(graph(&[]).enumerate_plans(1, |_| unreachable!()).is_err());
-        let mut bytes = vec![7, 0x24, 0x0c, 10, 20, 0, 0];
+        // A multiplier with one factor control only has no readable ratio
+        // and is no pass-through either.
+        let mut bytes = vec![7, 0x24, 0x0c, 10, 20, 0x01, 0];
         bytes.extend_from_slice(SOURCES);
         assert!(graph(&bytes)
             .enumerate_plans(1, |_| unreachable!())
             .is_err());
+        // CLK-7: with neither control (0b00, UAC2 §4.7.2.3) it is a
+        // pass-through, as Linux reads it (clock.c:434-439).
+        bytes[5] = 0;
+        assert!(graph(&bytes).enumerate_plans(1, |_| unreachable!()).is_ok());
         let mut bytes = vec![6, 0x24, 0x0b, 10, 1, 20];
         bytes.extend_from_slice(SOURCES);
         assert!(graph(&bytes)
@@ -1390,14 +1434,21 @@ mod uac2_exact_multiplier_graph_tests {
             5, 0, 0,
         ]
     }
+    // CLK-7: a multiplier with both factor controls absent (0b00, allowed by
+    // UAC2 §4.7.2.3, uac2_audio20.txt:2622-2626) is a pass-through, as Linux
+    // reads every multiplier (clock.c:434-439); one with a single factor
+    // control, or a reserved encoding, still produces no plan.
     #[test]
-    fn only_exact_readonly_multiplier_controls_produce_plans() {
+    fn only_exact_readonly_or_absent_multiplier_controls_produce_plans() {
         for controls in 0..=15 {
             let graph = ClockGraph::parse(&descriptors(controls));
             assert_eq!(
                 graph.enumerate_plans(1, |_| unreachable!()).is_ok(),
-                controls == 5
+                controls == 5 || controls == 0,
+                "bmControls {controls:#04x}"
             );
+            assert_eq!(graph.multiplier_readable(11), controls == 5);
+            assert_eq!(graph.multiplier_pass_through(11), controls == 0);
         }
         let graph = ClockGraph::parse(&descriptors(5));
         let plan = graph

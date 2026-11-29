@@ -34,6 +34,283 @@ fn post_alt_rate_evidence(
     (reported, mismatch, verified)
 }
 
+pub(super) const SWAP_RATES_UNVERIFIED_REASON: &str =
+    "SWAP_RATES device: the partner rate was set and the read-back is not rate proof; clock remains unverified";
+
+pub(super) const PASS_THROUGH_UNVERIFIED_REASON: &str =
+    "clock path passes a multiplier without ratio controls; the read-back is not rate proof and the clock remains unverified";
+
+pub(super) const NO_EP_GENERAL_UNVERIFIED_REASON: &str =
+    "UAC1 endpoint has no EP_GENERAL record, so no rate control and no proof of its rate; clock remains unverified";
+
+pub(super) const INVALID_AFTER_SWITCH_REASON: &str =
+    "clock reports Clock Validity FALSE after the alternate switch; clock remains unverified";
+
+/// The UAC1 endpoint SAM_FREQ requests a playback open sends after the
+/// alternate (UAC1 §5.2.3.2.3.1): a seam so the open's rate step runs against
+/// a fake endpoint in tests.
+pub(super) trait Uac1EndpointRateIo {
+    fn set_rate(&mut self, rate: u32) -> Result<(), String>;
+    fn get_rate(&mut self) -> Result<u32, String>;
+}
+
+struct UsbUac1EndpointRateIo<'a> {
+    handle: &'a DeviceHandle<Context>,
+    interface: u8,
+    endpoint: u8,
+}
+
+impl Uac1EndpointRateIo for UsbUac1EndpointRateIo<'_> {
+    fn set_rate(&mut self, rate: u32) -> Result<(), String> {
+        set_uac1_sampling_frequency(self.handle, self.interface, self.endpoint, rate)
+    }
+    fn get_rate(&mut self) -> Result<u32, String> {
+        get_uac1_sampling_frequency(self.handle, self.interface, self.endpoint)
+    }
+}
+
+/// What the open's UAC1 rate step left: whether the SET was sent and
+/// acknowledged, and the positive rate the endpoint read back, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Uac1RateEvidence {
+    pub(super) attempted: bool,
+    pub(super) succeeded: bool,
+    pub(super) reported: Option<u32>,
+}
+
+/// The open's UAC1 rate step for an endpoint with a rate control: one SET_CUR
+/// after the alternate, then a GET_CUR even when the SET stalls (an exact
+/// positive read-back also proves a read-only endpoint). A `GET_SAMPLE_RATE`
+/// row sends no GET_CUR, as Linux never reads such a rate
+/// (references/linux/sound/usb/clock.c:495-498). A lost device records the
+/// clock evidence so far and returns `Error::DeviceLost`.
+pub(super) fn program_uac1_playback_rate(
+    io: &mut impl Uac1EndpointRateIo,
+    rate: u32,
+) -> Result<Uac1RateEvidence, Error> {
+    let set_result = io.set_rate(rate);
+    let succeeded = set_result.is_ok();
+    if let Err(error) = set_result {
+        if crate::error::is_device_gone(&error) {
+            set_clock_verification(true, false, false, None);
+            return Err(Error::DeviceLost);
+        }
+        dev_eprintln!("[clock-diag] UAC1 post-alt SET_CUR failed: {}", error);
+    }
+    if settings().has(crate::Quirk::SkipSampleRateReadback) {
+        dev_eprintln!("[clock-diag] UAC1 post-alt GET_CUR omitted (GET_SAMPLE_RATE row)");
+        return Ok(Uac1RateEvidence {
+            attempted: true,
+            succeeded,
+            reported: None,
+        });
+    }
+    let reported = match io.get_rate() {
+        Ok(rate) => (rate > 0).then_some(rate),
+        Err(error) => {
+            if crate::error::is_device_gone(&error) {
+                set_clock_verification(true, succeeded, false, None);
+                return Err(Error::DeviceLost);
+            }
+            dev_eprintln!("[clock-diag] UAC1 post-alt GET_CUR unavailable: {}", error);
+            None
+        }
+    };
+    Ok(Uac1RateEvidence {
+        attempted: true,
+        succeeded,
+        reported,
+    })
+}
+
+/// Rate evidence after the post-switch Clock Validity read: a FALSE reading
+/// withdraws verification and names why; anything else keeps it.
+fn active_validity_evidence(
+    validity: &ProgrammedClockValidity,
+    verified: bool,
+) -> (bool, Option<&'static str>) {
+    if *validity == ProgrammedClockValidity::Invalid {
+        (false, Some(INVALID_AFTER_SWITCH_REASON))
+    } else {
+        (verified, None)
+    }
+}
+
+/// A stream's clock evidence after its alternate is active.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ClockEvidence {
+    pub(super) is_uac1: bool,
+    pub(super) clock_present: bool,
+    pub(super) attempted: bool,
+    pub(super) succeeded: bool,
+    pub(super) verified: bool,
+    pub(super) reported: Option<u32>,
+    pub(super) requested: u32,
+    pub(super) post_alt_mismatch: bool,
+    pub(super) multiplied: bool,
+    /// CLK-7: the clock path passes a multiplier with no ratio controls, so
+    /// the source was programmed 1:1 and no read-back proves the wire rate.
+    pub(super) pass_through: bool,
+    pub(super) dsd: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClockGate {
+    Verified,
+    /// Admitted in the unverified-clock tier: plays, never bit-perfect.
+    Unverified,
+    Refused,
+}
+
+/// The open's clock admission gate. Missing PCM evidence may use the explicit
+/// unverified-rate tier; a positive mismatch, a failed SET, a multiplied clock
+/// and DSD (native or DoP) still require exact live evidence.
+pub(super) fn rate_gate(evidence: &ClockEvidence, validity_downgraded: bool) -> ClockGate {
+    let e = evidence;
+    if e.pass_through {
+        return pass_through_gate(e);
+    }
+    if e.verified && !(e.clock_present && e.attempted && !e.succeeded) {
+        return ClockGate::Verified;
+    }
+    // A clock withdrawn for Clock Validity FALSE is admitted by the host's
+    // `require_verified_rate = false`, or by SkipClockValidation, which means
+    // the device's clock validation is ignored (as it was before this check
+    // refused anything); never under a RequireVerifiedRate quirk. DSD and
+    // multiplied clocks are refused below either way, as the quirk's readback
+    // skip never covered them.
+    let unverified_tier = if validity_downgraded {
+        !settings().has(crate::Quirk::RequireVerifiedRate)
+            && (!settings().config.require_verified_rate || settings().skip_clock_validation())
+    } else {
+        settings().allow_unusable_clock_readback(
+            e.is_uac1,
+            e.attempted,
+            e.succeeded,
+            e.reported,
+            e.multiplied,
+            e.dsd,
+        )
+    };
+    let known_mismatch = e
+        .reported
+        .is_some_and(|rate| rate > 0 && rate != e.requested);
+    if known_mismatch
+        || e.post_alt_mismatch
+        || (e.attempted && !e.succeeded)
+        || (!unverified_tier && (e.clock_present || settings().require_verified_rate()))
+        || e.multiplied
+        || e.dsd
+    {
+        ClockGate::Refused
+    } else {
+        ClockGate::Unverified
+    }
+}
+
+/// CLK-7: a clock behind a Clock Multiplier with no ratio controls. Linux
+/// passes the rate through (references/linux/sound/usb/clock.c:434-439) and
+/// plays; the ratio is unknown (UAC2 §4.7.2.3 lets both controls be absent,
+/// uac2_audio20.txt:2622-2626), so no read-back proves the wire rate and the
+/// stream is never verified. Like any multiplied clock without exact
+/// evidence it is refused under the default `require_verified_rate = true`;
+/// the host's `require_verified_rate = false` admits it rate-unverified.
+/// A failed SET, no evidence at all (neither an acknowledged SET nor a
+/// read-back), a positive different source rate, DSD and
+/// `Quirk::RequireVerifiedRate` refuse. Clock Validity FALSE refuses only
+/// where the validity rule would (it is admitted by the same opt-out).
+fn pass_through_gate(e: &ClockEvidence) -> ClockGate {
+    let known_mismatch = e
+        .reported
+        .is_some_and(|rate| rate > 0 && rate != e.requested);
+    let evidence = (e.attempted && e.succeeded) || e.reported.is_some_and(|rate| rate > 0);
+    if !evidence
+        || known_mismatch
+        || e.post_alt_mismatch
+        || (e.attempted && !e.succeeded)
+        || e.dsd
+        || settings().has(crate::Quirk::RequireVerifiedRate)
+        || settings().config.require_verified_rate
+    {
+        ClockGate::Refused
+    } else {
+        ClockGate::Unverified
+    }
+}
+
+/// Admission of the evidence together with the Clock Validity read after the
+/// alternate switch; a FALSE reading withdraws verification and names why.
+pub(super) fn clock_admission(
+    evidence: ClockEvidence,
+    post_switch_validity: Option<&ProgrammedClockValidity>,
+) -> (ClockGate, Option<&'static str>) {
+    let (verified, reason) = post_switch_validity.map_or((evidence.verified, None), |validity| {
+        active_validity_evidence(validity, evidence.verified)
+    });
+    let gate = rate_gate(
+        &ClockEvidence {
+            verified,
+            ..evidence
+        },
+        reason.is_some(),
+    );
+    (gate, reason)
+}
+
+/// One reading of a UAC 2.0 or UAC 3.0 Clock Source through
+/// [`clock_admission`]. Linux programs both through one path:
+/// `snd_usb_init_sample_rate` sends UAC3 (all but BADD) on to UAC2's
+/// `set_sample_rate_v2v3` (references/linux/sound/usb/clock.c:698-720),
+/// which only logs a failed or zero GET_CUR and a mismatch
+/// (clock.c:662-678) and refuses a Clock Validity FALSE after programming
+/// (clock.c:691-694). Capture, duplex input and full ADC3 playback therefore
+/// admit exactly what UAC2 playback admits.
+///
+/// `requested` and `reported` share units (the wire rate); a failed or zero
+/// read is `None`. `attempted` is whether a SAM_FREQ SET_CUR for this rate
+/// was sent and acknowledged on this source, by this step or by the owner
+/// that programmed it (a refused SET never reaches here). `invalid` is a
+/// Clock Validity FALSE reading that the caller sends to the gate (ruling 7).
+pub(super) fn source_reading_gate(
+    requested: u32,
+    reported: Option<u32>,
+    attempted: bool,
+    invalid: bool,
+    path: SourcePath,
+) -> ClockGate {
+    let reported = reported.filter(|rate| *rate > 0);
+    let evidence = ClockEvidence {
+        is_uac1: false,
+        clock_present: true,
+        attempted,
+        succeeded: attempted,
+        verified: requested > 0 && reported == Some(requested),
+        reported,
+        requested,
+        post_alt_mismatch: false,
+        multiplied: path.multiplied || path.pass_through,
+        pass_through: path.pass_through,
+        dsd: path.dsd,
+    };
+    let validity = if invalid {
+        ProgrammedClockValidity::Invalid
+    } else {
+        ProgrammedClockValidity::Valid
+    };
+    clock_admission(evidence, Some(&validity)).0
+}
+
+/// What a clock path adds to a source reading's admission.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct SourcePath {
+    /// The path passes a Clock Multiplier whose ratio was read.
+    pub(super) multiplied: bool,
+    /// CLK-7: the path passes a Clock Multiplier with no ratio controls.
+    pub(super) pass_through: bool,
+    /// The stream carries DSD (native or DoP).
+    pub(super) dsd: bool,
+}
+
 /// Keep alternate ownership with the handle, including spawn failure and
 /// unwinding. Declared before the transfer pools so their Drops retire USB
 /// callbacks before this owner resets interfaces or releases the handle.
@@ -354,7 +631,10 @@ fn start_stream_inner_with_capture(
     } else {
         clock_choice.as_ref().map(|(_, choice)| choice)
     };
-    let multiplied_clock = uac2_choice_has_multiplier(uac2_choice);
+    let multiplied_clock = has_multiplier(uac2_choice);
+    // CLK-7: a multiplier without ratio controls; the source is programmed
+    // 1:1 (`apply_wire_frequency`) and the stream is never rate-verified.
+    let pass_through_clock = has_pass_through_multiplier(uac2_choice);
     if let Err(error) = uac2_clock_ratio(uac2_choice) {
         duplex::cleanup_claimed(claimed_handle, attachment.as_ref(), None, lock_requested);
         return Err(Error::Transfer(error));
@@ -553,6 +833,8 @@ fn start_stream_inner_with_capture(
         return Err(Error::InvalidState(error));
     }
 
+    // Whether this open's full ADC3 steps sent the source an acknowledged SET.
+    let mut adc3_programmed = false;
     let mut clock_control_attempted = if clock.is_some() {
         false
     } else {
@@ -620,7 +902,10 @@ fn start_stream_inner_with_capture(
                     playback_format.sample_rate,
                     clock_settle_delay_ms,
                 );
-                clock_control_attempted = !(multiplied_clock
+                // A multiplied clock with a known ratio is only read; one
+                // behind a pass-through multiplier is programmed (CLK-7).
+                let read_only_multiplier = multiplied_clock && !pass_through_clock;
+                clock_control_attempted = !(read_only_multiplier
                     || clock_outcome.clock_ok && !clock_outcome.set_cur_succeeded);
                 clock_control_succeeded = clock_outcome.set_cur_succeeded;
                 reported_sample_rate = clock_outcome.reported_sample_rate;
@@ -645,6 +930,40 @@ fn start_stream_inner_with_capture(
                 );
                 dev_eprintln!("{}", clock_result_msg);
                 set_last_error(Some(clock_result_msg));
+
+                // ALSA fails prepare when the programmed clock is invalid
+                // (references/linux/sound/usb/clock.c:692-694, -ENXIO); do not
+                // activate the alternate on it.
+                // CLK2-2: likewise when its validity could not be established
+                // (clock.c:279-287, then 692-694).
+                if clock_outcome.clock_invalid || clock_outcome.validity_unestablished {
+                    let refusal = if clock_outcome.clock_invalid {
+                        format!(
+                            "USB direct refused: clock {} reports Clock Validity FALSE at {}Hz",
+                            clock.clock_id, playback_format.sample_rate
+                        )
+                    } else {
+                        format!(
+                            "USB direct refused: clock {} validity could not be established at {}Hz ({})",
+                            clock.clock_id,
+                            playback_format.sample_rate,
+                            clock_outcome.message.as_deref().unwrap_or("no reading"),
+                        )
+                    };
+                    set_last_error(Some(refusal.clone()));
+                    set_direct_mode_refusal_reason(Some(refusal.clone()));
+                    set_engine_state(EngineState::Error, Some(refusal));
+                    duplex::cleanup_claimed(
+                        claimed_handle,
+                        attachment.as_ref(),
+                        Some(candidate.interface_number),
+                        lock_requested,
+                    );
+                    return Err(Error::ClockUnverified {
+                        requested_hz: playback_format.sample_rate,
+                        reported_hz: reported_sample_rate.filter(|rate| *rate > 0),
+                    });
+                }
 
                 if !clock_outcome.clock_ok {
                     dev_eprintln!(
@@ -690,17 +1009,37 @@ fn start_stream_inner_with_capture(
             }
         }
     } else if let Some(route) = adc3_route.as_ref() {
-        if let Err(error) =
-            configure_adc3(&claimed_handle.handle, route, playback_format.sample_rate)
-        {
-            duplex::cleanup_claimed(claimed_handle, attachment.as_ref(), None, lock_requested);
-            return Err(Error::Transfer(error));
-        }
+        // UAC3 goes through UAC2's rate path in Linux
+        // (references/linux/sound/usb/clock.c:709-718); its read-back after
+        // programming goes through the same gate (`adc3_reading_admission`).
+        let admission = match adc3::configure_adc3_playback(
+            &claimed_handle.handle,
+            route,
+            playback_format.sample_rate,
+            playback_format.dsd_transport != DsdTransportMode::None,
+        ) {
+            Ok(admission) => admission,
+            Err(error) => {
+                set_clock_verification(
+                    route.clock.is_some(),
+                    false,
+                    false,
+                    match &error {
+                        Error::ClockUnverified { reported_hz, .. } => *reported_hz,
+                        _ => None,
+                    },
+                );
+                duplex::cleanup_claimed(claimed_handle, attachment.as_ref(), None, lock_requested);
+                return Err(error);
+            }
+        };
+        // BADD's fixed rate has no Clock Source; it keeps its descriptor proof.
         clock_control_attempted = true;
         clock_control_succeeded = true;
-        clock_verification_passed = true;
-        reported_sample_rate = Some(playback_format.sample_rate);
-        set_clock_verification(true, true, true, reported_sample_rate);
+        adc3_programmed = admission.reading.programmed;
+        clock_verification_passed = admission.verified;
+        reported_sample_rate = admission.reading.reported;
+        set_clock_verification(true, true, clock_verification_passed, reported_sample_rate);
     } else if let Some(profile) = vendor_profile.as_ref() {
         clock_control_attempted = false;
         clock_control_succeeded = false;
@@ -829,6 +1168,48 @@ fn start_stream_inner_with_capture(
         duplex::cleanup_claimed(claimed_handle, attachment.as_ref(), None, lock_requested);
         return Err(Error::Transfer(msg));
     }
+    // CLK-8: enable an advertised endpoint Pitch Control once the endpoint
+    // exists, before a UAC1 rate, as snd_usb_endpoint_prepare does
+    // (references/linux/sound/usb/endpoint.c:1521-1523, pcm.c:237-262); a
+    // refused UAC1 request fails the open, as it fails Linux's prepare
+    // (`endpoint_pitch::enable`). Vendor PCM profiles keep their own
+    // activation sequence.
+    let pitch_replay = if vendor_profile.is_some() {
+        None
+    } else {
+        match endpoint_pitch::selected(
+            &claimed_handle,
+            candidate.interface_number,
+            candidate.alt_setting,
+            candidate.endpoint_address,
+        ) {
+            Ok(Some(request)) => match endpoint_pitch::enable(
+                &mut endpoint_pitch::HandlePitchIo(&claimed_handle.handle),
+                candidate.endpoint_address,
+                request,
+            ) {
+                Ok(enabled) => enabled.then_some(PitchReplay {
+                    endpoint: candidate.endpoint_address,
+                    request,
+                }),
+                Err(error) => {
+                    duplex::cleanup_claimed(
+                        claimed_handle,
+                        attachment.as_ref(),
+                        Some(candidate.interface_number),
+                        lock_requested,
+                    );
+                    return Err(error);
+                }
+            },
+            Ok(None) => None,
+            Err(error) => {
+                // The descriptor lookup is advisory: no request is sent.
+                dev_eprintln!("[USB] Pitch Control lookup failed: {}", error);
+                None
+            }
+        }
+    };
     if let Some(capture) = attachment.as_ref().filter(|capture| {
         capture.shared_implicit
             && !candidate.is_uac1
@@ -929,13 +1310,33 @@ fn start_stream_inner_with_capture(
     thread::sleep(Duration::from_millis(50));
 
     let mut adc3_status_clock_proven = false;
+    let mut adc3_post_switch_validity = None;
     let mut uac1_status_rate = None;
+    // CLK2-3: a UAC1 endpoint without EP_GENERAL admitted rate-unverified.
+    let mut uac1_without_ep_general = false;
     if let Some(route) = adc3_route.as_ref() {
-        if let Err(error) = adc3::configure_adc3_post_activation(
+        let admission = adc3::configure_adc3_post_activation(
             &claimed_handle.handle,
             route,
             playback_format.sample_rate,
-        ) {
+            adc3_programmed,
+            playback_format.dsd_transport != DsdTransportMode::None,
+        );
+        if let Ok(admission) = admission {
+            // The post-switch reading is the live evidence, as a UAC2
+            // post-alternate read-back is; the gate below decides on it.
+            adc3_programmed |= admission.reading.programmed;
+            clock_verification_passed = admission.verified;
+            reported_sample_rate = admission.reading.reported;
+            if route.clock.is_some() {
+                adc3_post_switch_validity = Some(if admission.reading.invalid {
+                    ProgrammedClockValidity::Invalid
+                } else {
+                    ProgrammedClockValidity::Valid
+                });
+            }
+        }
+        if let Err(error) = admission {
             set_clock_verification(
                 clock_control_attempted,
                 clock_control_succeeded,
@@ -993,6 +1394,9 @@ fn start_stream_inner_with_capture(
         }
     }
 
+    // The UAC1 endpoint rate this activation sets after the alternate, for a
+    // FORCE_IFACE_RESET restart to set again (`iface_reset`).
+    let mut uac1_rate_replay = None;
     // A UAC1 SET_CUR ACK may round to a supported rate. Read the active
     // endpoint even when SET stalls: an exact positive CUR also proves a
     // read-only clock. Explicitly absent controls use only descriptor evidence.
@@ -1059,53 +1463,33 @@ fn start_stream_inner_with_capture(
             clock_control_succeeded = false;
             reported_sample_rate = Some(rate);
         } else if profile.sampling_control != Some(false) {
-            clock_control_attempted = true;
-            let set_result = set_uac1_sampling_frequency(
-                &claimed_handle.handle,
-                candidate.interface_number,
-                candidate.endpoint_address,
+            let evidence = match program_uac1_playback_rate(
+                &mut UsbUac1EndpointRateIo {
+                    handle: &claimed_handle.handle,
+                    interface: candidate.interface_number,
+                    endpoint: candidate.endpoint_address,
+                },
                 playback_format.sample_rate,
-            );
-            clock_control_succeeded = set_result.is_ok();
-            if let Err(error) = set_result {
-                if crate::error::is_device_gone(&error) {
-                    set_clock_verification(true, false, false, None);
+            ) {
+                Ok(evidence) => evidence,
+                Err(error) => {
                     duplex::cleanup_claimed(
                         claimed_handle,
                         attachment.as_ref(),
                         Some(candidate.interface_number),
                         lock_requested,
                     );
-                    return Err(Error::DeviceLost);
+                    return Err(error);
                 }
-                dev_eprintln!("[clock-diag] UAC1 post-alt SET_CUR failed: {}", error);
-            }
-            match get_uac1_sampling_frequency(
-                &claimed_handle.handle,
-                candidate.interface_number,
-                candidate.endpoint_address,
-            ) {
-                Ok(rate) => reported_sample_rate = (rate > 0).then_some(rate),
-                Err(error) => {
-                    if crate::error::is_device_gone(&error) {
-                        set_clock_verification(
-                            clock_control_attempted,
-                            clock_control_succeeded,
-                            false,
-                            None,
-                        );
-                        duplex::cleanup_claimed(
-                            claimed_handle,
-                            attachment.as_ref(),
-                            Some(candidate.interface_number),
-                            lock_requested,
-                        );
-                        return Err(Error::DeviceLost);
-                    }
-                    dev_eprintln!("[clock-diag] UAC1 post-alt GET_CUR unavailable: {}", error);
-                    reported_sample_rate = None;
-                }
-            }
+            };
+            clock_control_attempted = evidence.attempted;
+            clock_control_succeeded = evidence.succeeded;
+            reported_sample_rate = evidence.reported;
+            uac1_rate_replay = Some(Uac1RateReplay {
+                endpoint: candidate.endpoint_address,
+                rate: playback_format.sample_rate,
+                read_back: reported_sample_rate == Some(playback_format.sample_rate),
+            });
         }
         set_dac_mode(if profile.host_paced_at_request {
             DacMode::AdaptiveStreaming
@@ -1118,6 +1502,7 @@ fn start_stream_inner_with_capture(
             profile,
             playback_format.dsd_transport == DsdTransportMode::None,
         );
+        uac1_without_ep_general = !profile.ep_general && !clock_verification_passed;
         // Tag only this activation's exact readback from an explicitly
         // controllable endpoint. Descriptor and host-paced admission never
         // authorize a later sampling-frequency CUR claim.
@@ -1206,12 +1591,14 @@ fn start_stream_inner_with_capture(
     // Skip for devices with broken clock readback (SkipClockValidation quirk).
     let mut post_alt_readback_hz = None;
     let mut post_alt_mismatch = false;
+    let mut unverified_clock_reason: Option<&'static str> = None;
     if let Some(clock) = clock {
         // SET_INTERFACE starts a new live-read epoch. Neither a prior CUR nor
         // RANGE membership can establish the active clock rate.
         reported_sample_rate = None;
         clock_verification_passed = false;
-        let skip = settings().skip_clock_validation()
+        // A SWAP_RATES read-back is never rate proof (clock.c:672-677).
+        let skip = (settings().skip_clock_validation() || swap_base_rates())
             && !multiplied_clock
             && playback_format.dsd_transport == DsdTransportMode::None;
         if !skip {
@@ -1262,7 +1649,10 @@ fn start_stream_inner_with_capture(
                 route,
                 playback_format.sample_rate,
             ) {
-                Ok(()) => post_alt_readback_hz = Some(playback_format.sample_rate),
+                Ok(true) => post_alt_readback_hz = Some(playback_format.sample_rate),
+                Ok(false) => log_warn!(
+                    "[USB] ADC3 post-alt clock read-back is rate-unverified; no feedback inference"
+                ),
                 Err(error) => log_warn!(
                     "[USB] ADC3 post-alt clock readback unavailable for feedback inference: {}",
                     error
@@ -1286,43 +1676,105 @@ fn start_stream_inner_with_capture(
         speed,
     );
 
+    // A rate-set clock that reports Clock Valid = false cannot lock its PLL to
+    // the requested carrier. The alt-setting switch above already happened, so
+    // this is the post-switch state. DoP data is then clocked against this DAC's
+    // free-running oscillator instead of the host's nominal packet timing; the
+    // resulting beat shows up as slow, periodic chop (first after tens of
+    // seconds, then every few seconds) that looks like a transport bug but is
+    // really a clock-lock refusal. Linux validates the clock only while it
+    // programs the rate, before SET_INTERFACE (clock.c:690-694,
+    // endpoint.c:1525-1531); an invalid clock there already refused above
+    // (CLK-2). Here a FALSE reading withdraws verification and goes through
+    // the same admission gate as any other unverified clock (`clock_admission`).
+    let post_switch_validity = clock.map(|clock| {
+        let validity = active_clock_validity(&claimed_handle.handle, clock, uac2_choice);
+        log_info!(
+            "[clock-diag] Clock Validity after switch: clock={} iface={} validity={:?} rate={}Hz",
+            clock.clock_id,
+            clock.interface_number,
+            validity,
+            playback_format.sample_rate,
+        );
+        validity
+    });
+    // A SWAP_RATES read-back is never rate proof, on any clock path
+    // (references/linux/sound/usb/clock.c:672-677), nor is a source read-back
+    // behind a multiplier whose ratio is unknown (CLK-7, clock.c:434-439).
+    if clock.is_some() && (swap_base_rates() || pass_through_clock) {
+        clock_verification_passed = false;
+    }
+    // A full ADC3 route's evidence (its read-back after programming, after
+    // the switch, and Clock Validity after the switch) goes through the same
+    // gate; BADD has no Clock Source and keeps its descriptor proof.
+    let adc3_clock = adc3_route.as_ref().filter(|route| route.clock.is_some());
+    let (gate, downgrade_reason) = clock_admission(
+        match adc3_clock {
+            Some(route) => {
+                let pass_through = adc3::adc3_has_pass_through(route);
+                ClockEvidence {
+                    is_uac1: false,
+                    clock_present: true,
+                    attempted: adc3_programmed,
+                    succeeded: adc3_programmed,
+                    verified: clock_verification_passed && !pass_through,
+                    reported: reported_sample_rate,
+                    requested: playback_format.sample_rate,
+                    post_alt_mismatch: false,
+                    multiplied: has_multiplier(route.choice.as_ref()),
+                    pass_through,
+                    dsd: playback_format.dsd_transport != DsdTransportMode::None
+                        || route.native_dsd_profile().is_some(),
+                }
+            }
+            None => ClockEvidence {
+                is_uac1: candidate.is_uac1,
+                clock_present: clock.is_some(),
+                attempted: clock_control_attempted,
+                succeeded: clock_control_succeeded,
+                verified: clock_verification_passed,
+                reported: reported_sample_rate,
+                requested: playback_format.sample_rate,
+                post_alt_mismatch,
+                multiplied: multiplied_clock,
+                pass_through: pass_through_clock,
+                dsd: playback_format.dsd_transport != DsdTransportMode::None,
+            },
+        },
+        post_switch_validity
+            .as_ref()
+            .or(adc3_post_switch_validity.as_ref()),
+    );
+    if let Some(reason) = downgrade_reason {
+        post_alt_readback_hz = None;
+        clock_verification_passed = false;
+        unverified_clock_reason = Some(reason);
+        log_warn!(
+            "[clock-diag] Clock reports Clock Validity FALSE at {}Hz after the alternate switch; the stream is rate-unverified",
+            playback_format.sample_rate,
+        );
+    }
+
     // Missing PCM clock evidence may use the explicit unverified-rate opt-in.
     // UAC1 positive mismatches and DSD still require exact live evidence.
-    if (!clock_verification_passed
-        || (clock.is_some() && clock_control_attempted && !clock_control_succeeded))
-        && !programmed_vendor_rate
-    {
-        // Check if this device has the SkipClockValidation quirk.
-        // Some DACs (e.g. Fosi DS2 / Savitech bridge) have broken UAC2 clock
-        // control — GET_RANGE and GET_CUR always return 0. SET_CUR is accepted
-        // silently. Skip verification and trust the SET_CUR.
-        let unverified_tier = settings().allow_unusable_clock_readback(
-            candidate.is_uac1,
-            clock_control_attempted,
-            clock_control_succeeded,
-            reported_sample_rate,
-            multiplied_clock,
-            playback_format.dsd_transport != DsdTransportMode::None,
-        );
+    if gate != ClockGate::Verified && !programmed_vendor_rate {
         set_clock_verification(
             clock_control_attempted,
             clock_control_succeeded,
             false,
             reported_sample_rate,
         );
-        let known_mismatch = reported_sample_rate
-            .is_some_and(|rate| rate > 0 && rate != playback_format.sample_rate);
-        if known_mismatch
-            || post_alt_mismatch
-            || (clock_control_attempted && !clock_control_succeeded)
-            || ((!unverified_tier && (clock.is_some() || settings().require_verified_rate()))
-                || multiplied_clock)
-            || playback_format.dsd_transport != DsdTransportMode::None
-        {
-            let refusal = format!(
-                "USB direct refused: clock not verified at {}Hz (reported={:?}, SET succeeded={})",
-                playback_format.sample_rate, reported_sample_rate, clock_control_succeeded
-            );
+        if gate == ClockGate::Refused {
+            let refusal = match downgrade_reason {
+                Some(_) => format!(
+                    "USB direct refused: clock reports Clock Validity FALSE at {}Hz after the alternate switch and an unverified clock is not admitted",
+                    playback_format.sample_rate
+                ),
+                None => format!(
+                    "USB direct refused: clock not verified at {}Hz (reported={:?}, SET succeeded={})",
+                    playback_format.sample_rate, reported_sample_rate, clock_control_succeeded
+                ),
+            };
             set_last_error(Some(refusal.clone()));
             set_direct_mode_refusal_reason(Some(refusal.clone()));
             set_engine_state(EngineState::Error, Some(refusal));
@@ -1337,7 +1789,7 @@ fn start_stream_inner_with_capture(
                 reported_hz: reported_sample_rate.filter(|rate| *rate > 0),
             });
         }
-        log_warn!("[USB] Clock unverified: unusable GET_CUR after successful SET; consider a device-specific readback quirk after hardware validation");
+        log_warn!("[USB] Clock unverified: admitted in the unverified tier; consider a device-specific readback quirk after hardware validation");
     }
 
     // Zero is an unusable reply, never a verified/requested frequency.
@@ -1426,44 +1878,6 @@ fn start_stream_inner_with_capture(
     );
     dev_eprintln!("[USB] ============================");
 
-    // A rate-set clock that reports Clock Valid = false cannot lock its PLL to
-    // the requested carrier. The alt-setting switch above already happened, so
-    // this is the post-switch state. DoP data is then clocked against this DAC's
-    // free-running oscillator instead of the host's nominal packet timing; the
-    // resulting beat shows up as slow, periodic chop (first after tens of
-    // seconds, then every few seconds) that looks like a transport bug but is
-    // really a clock-lock refusal.
-    if let Some(clock) = clock {
-        match get_clock_validity(
-            &claimed_handle.handle,
-            clock.interface_number,
-            clock.clock_id,
-        ) {
-            Ok(valid) => {
-                log_info!(
-                    "[clock-diag] Clock Validity after switch: clock={} iface={} valid={} rate={}Hz",
-                    clock.clock_id,
-                    clock.interface_number,
-                    valid,
-                    playback_format.sample_rate,
-                );
-                if !valid {
-                    post_alt_readback_hz = None;
-                    dev_eprintln!(
-                        "[clock-diag] DAC reports Clock Valid=false at {}Hz on clock {} — PLL has not locked to the DoP carrier; periodic dropouts are expected until it locks or accepts another rate",
-                        playback_format.sample_rate,
-                        clock.clock_id,
-                    );
-                }
-            }
-            Err(error) => dev_eprintln!(
-                "[clock-diag] Clock Validity unavailable for clock {} at {}Hz: {}",
-                clock.clock_id,
-                playback_format.sample_rate,
-                error,
-            ),
-        }
-    }
     log_info!(
         "[USB] FINAL_STREAM_FORMAT: sample_rate_hz={} dac_reported_hz={:?} clock_verified={} \
          app_bit_depth={} transport_bit_resolution={} subslot_bytes={} channels={} \
@@ -1498,7 +1912,7 @@ fn start_stream_inner_with_capture(
                                 && alt.setting_number() == candidate.alt_setting
                                 && alt.class_code() == USB_CLASS_AUDIO
                                 && alt.sub_class_code() == USB_SUBCLASS_AUDIOSTREAMING
-                                && alt.protocol_code() == 0
+                                && scan::alsa_as_protocol(alt.protocol_code()) == 0
                         });
                     if let Some(control) =
                         uac1_status::collection_owner(&config, candidate.interface_number).filter(
@@ -1635,8 +2049,11 @@ fn start_stream_inner_with_capture(
             }
         }
         if let Some(capture) = attachment.as_ref() {
-            if let Some(target) = capture_stream::status_target(&claimed_handle, &capture.endpoint)?
-            {
+            if let Some(target) = capture_stream::status_target(
+                &claimed_handle,
+                &capture.endpoint,
+                capture.rate_verified(),
+            )? {
                 targets.push(target);
             }
         }
@@ -1703,6 +2120,18 @@ fn start_stream_inner_with_capture(
         );
     }
     set_unsynchronized_async(unsynchronized_async);
+    let pcm_truncated = playback_format.dsd_transport == DsdTransportMode::None
+        && !playback_format.is_dop
+        && candidate.bit_resolution < playback_format.bit_depth;
+    if pcm_truncated {
+        log_warn!(
+            "[USB] Alternate {} has {} significant bits for a {}-bit request; the low bits are dropped and the stream is not bit-perfect",
+            candidate.alt_setting,
+            candidate.bit_resolution,
+            playback_format.bit_depth
+        );
+    }
+    set_pcm_truncated(pcm_truncated);
     set_stream_active(true);
     set_engine_state(EngineState::UsbReady, None);
     set_software_volume_active(false);
@@ -1715,7 +2144,23 @@ fn start_stream_inner_with_capture(
         clock_control_succeeded,
         clock_verification_passed,
         reported_sample_rate,
-    );
+    )
+    .with_unverified_clock_reason(unverified_clock_reason.or_else(|| {
+        // CLK2-3: no SET was sent, so the acknowledged-SET tier does not name it.
+        (uac1_without_ep_general && !clock_control_attempted)
+            .then_some(NO_EP_GENERAL_UNVERIFIED_REASON)
+            .or_else(|| {
+                (swap_base_rates() && clock.is_some() && !clock_verification_passed)
+                    .then_some(SWAP_RATES_UNVERIFIED_REASON)
+                    .or_else(|| {
+                        // CLK-7: an exact read-back behind a pass-through multiplier
+                        // (UAC2 or ADC3) is admitted unverified; say so.
+                        ((clock.is_some() && pass_through_clock)
+                            || adc3_route.as_ref().is_some_and(adc3::adc3_has_pass_through))
+                        .then_some(PASS_THROUGH_UNVERIFIED_REASON)
+                    })
+            })
+    }));
     let runtime_stats = Arc::new(
         RuntimeStats::new(
             effective_ring_rate(&playback_format),
@@ -1771,6 +2216,16 @@ fn start_stream_inner_with_capture(
     // Publish before spawning: the output thread can fail immediately and must
     // not have its error state overwritten by the caller.
     set_engine_state(EngineState::Streaming, None);
+    // QUIRK_FLAG_FORCE_IFACE_RESET (usbaudio.h:215-217): what a flush that
+    // stops the OUT endpoint sends before resubmitting.
+    let iface_reset = settings()
+        .force_interface_reset()
+        .then_some(InterfaceResetPlan {
+            interface: candidate.interface_number,
+            alternate: candidate.alt_setting,
+            uac1_rate: uac1_rate_replay,
+            pitch: pitch_replay,
+        });
     let stream_usb_owner = StreamUsbOwner::new(claimed_handle, lock_requested, attachment.clone());
     let worker_context = context::current();
     let thread_handle = match thread::Builder::new()
@@ -1799,6 +2254,7 @@ fn start_stream_inner_with_capture(
                     status_targets,
                     lock_delay,
                     compatibility_admissions,
+                    iface_reset,
                 );
             }));
             if let Err(payload) = result {
@@ -1905,5 +2361,470 @@ mod post_alt_tests {
             post_alt_rate_evidence(48_000, true, || Some(44_100), || (Some(48_000), true)),
             (Some(48_000), false, true)
         );
+    }
+}
+
+#[cfg(test)]
+mod active_validity_tests {
+    use super::*;
+    use crate::{DacConfig, DeviceInfo, QuirkOverride};
+
+    fn with_config<T>(config: DacConfig, body: impl FnOnce() -> T) -> T {
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        crate::settings::install(crate::settings::Settings::for_device(
+            config,
+            &DeviceInfo::new(1, 2, "test DAC"),
+        ));
+        body()
+    }
+
+    /// A FullControl PCM stream whose rate was set and read back exactly.
+    fn verified_pcm() -> ClockEvidence {
+        ClockEvidence {
+            is_uac1: false,
+            clock_present: true,
+            attempted: true,
+            succeeded: true,
+            verified: true,
+            reported: Some(48_000),
+            requested: 48_000,
+            post_alt_mismatch: false,
+            multiplied: false,
+            pass_through: false,
+            dsd: false,
+        }
+    }
+
+    // A post-switch FALSE goes through the same gate as any unverified clock:
+    // refused when a verified rate is required (the default), for DSD/DoP, a
+    // multiplied clock or Quirk::RequireVerifiedRate; admitted otherwise.
+    #[test]
+    fn a_pass_through_multiplier_is_never_verified_and_needs_the_hosts_opt_out() {
+        // CLK-7: Linux passes the rate through a multiplier with no ratio
+        // controls (clock.c:434-439); an exact source read-back proves no
+        // wire rate, so it is refused by default, like any multiplied clock
+        // without exact evidence, and rate-unverified under
+        // require_verified_rate = false.
+        let pass_through = ClockEvidence {
+            multiplied: true,
+            pass_through: true,
+            ..verified_pcm()
+        };
+        with_config(DacConfig::default(), || {
+            assert_eq!(rate_gate(&pass_through, false), ClockGate::Refused);
+            assert_eq!(
+                clock_admission(pass_through, Some(&ProgrammedClockValidity::Valid)).0,
+                ClockGate::Refused
+            );
+        });
+        // An acknowledged SET alone (unusable read-back) is not admitted by
+        // AllowUnusableAfterSuccessfulSet or SkipClockValidation: those
+        // waive a read-back, not an unknown ratio.
+        let policy = DacConfig {
+            clock_readback_policy:
+                crate::config::ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet,
+            ..DacConfig::default()
+        };
+        with_config(policy, || {
+            let unread = ClockEvidence {
+                reported: None,
+                verified: false,
+                ..pass_through
+            };
+            assert_eq!(rate_gate(&unread, false), ClockGate::Refused);
+        });
+        let lenient = DacConfig {
+            require_verified_rate: false,
+            ..DacConfig::default()
+        };
+        with_config(lenient.clone(), || {
+            assert_eq!(rate_gate(&pass_through, false), ClockGate::Unverified);
+            let unread = ClockEvidence {
+                reported: None,
+                verified: false,
+                ..pass_through
+            };
+            assert_eq!(rate_gate(&unread, false), ClockGate::Unverified);
+            // A source already at the rate, read back, with no SET sent.
+            let unset = ClockEvidence {
+                attempted: false,
+                succeeded: false,
+                ..pass_through
+            };
+            assert_eq!(rate_gate(&unset, false), ClockGate::Unverified);
+            assert_eq!(
+                clock_admission(pass_through, Some(&ProgrammedClockValidity::Invalid)).0,
+                ClockGate::Unverified
+            );
+            for refused in [
+                ClockEvidence {
+                    succeeded: false,
+                    ..pass_through
+                },
+                ClockEvidence {
+                    reported: Some(44_100),
+                    verified: false,
+                    ..pass_through
+                },
+                ClockEvidence {
+                    post_alt_mismatch: true,
+                    ..pass_through
+                },
+                ClockEvidence {
+                    dsd: true,
+                    ..pass_through
+                },
+                ClockEvidence {
+                    attempted: false,
+                    succeeded: false,
+                    reported: None,
+                    verified: false,
+                    ..pass_through
+                },
+            ] {
+                assert_eq!(
+                    rate_gate(&refused, false),
+                    ClockGate::Refused,
+                    "{refused:?}"
+                );
+            }
+        });
+        let quirk = DacConfig {
+            quirks: vec![QuirkOverride {
+                vendor_id: 1,
+                product_id: 2,
+                name_contains: None,
+                quirks: vec![crate::Quirk::RequireVerifiedRate],
+            }],
+            ..lenient
+        };
+        with_config(quirk, || {
+            assert_eq!(rate_gate(&pass_through, false), ClockGate::Refused);
+        });
+    }
+
+    #[test]
+    fn invalid_after_switch_is_gated_like_any_unverified_clock() {
+        let invalid = Some(&ProgrammedClockValidity::Invalid);
+        let reason = Some(INVALID_AFTER_SWITCH_REASON);
+        with_config(DacConfig::default(), || {
+            assert_eq!(
+                clock_admission(verified_pcm(), invalid),
+                (ClockGate::Refused, reason)
+            );
+            assert_eq!(
+                clock_admission(verified_pcm(), Some(&ProgrammedClockValidity::Valid)),
+                (ClockGate::Verified, None)
+            );
+        });
+        let lenient = DacConfig {
+            require_verified_rate: false,
+            ..DacConfig::default()
+        };
+        with_config(lenient.clone(), || {
+            assert_eq!(
+                clock_admission(verified_pcm(), invalid),
+                (ClockGate::Unverified, reason)
+            );
+            let dop = ClockEvidence {
+                dsd: true,
+                ..verified_pcm()
+            };
+            assert_eq!(clock_admission(dop, invalid).0, ClockGate::Refused);
+            let multiplied = ClockEvidence {
+                multiplied: true,
+                ..verified_pcm()
+            };
+            assert_eq!(clock_admission(multiplied, invalid).0, ClockGate::Refused);
+        });
+        let quirk = DacConfig {
+            quirks: vec![QuirkOverride {
+                vendor_id: 1,
+                product_id: 2,
+                name_contains: None,
+                quirks: vec![crate::Quirk::RequireVerifiedRate],
+            }],
+            ..lenient
+        };
+        with_config(quirk, || {
+            assert_eq!(
+                clock_admission(verified_pcm(), invalid).0,
+                ClockGate::Refused
+            );
+        });
+    }
+
+    // SkipClockValidation keeps ignoring Clock Validity after the switch, as
+    // before Task 2: no refusal under the default require_verified_rate, and
+    // the stream is never claimed verified on that reading.
+    #[test]
+    fn skip_clock_validation_ignores_a_post_switch_false() {
+        let invalid = Some(&ProgrammedClockValidity::Invalid);
+        let skip = DacConfig {
+            quirks: vec![QuirkOverride {
+                vendor_id: 1,
+                product_id: 2,
+                name_contains: None,
+                quirks: vec![crate::Quirk::SkipClockValidation],
+            }],
+            ..DacConfig::default()
+        };
+        with_config(skip, || {
+            assert!(settings().require_verified_rate());
+            // A rate that did read back: downgraded, not refused.
+            assert_eq!(
+                clock_admission(verified_pcm(), invalid),
+                (ClockGate::Unverified, Some(INVALID_AFTER_SWITCH_REASON))
+            );
+            // Fosi DS2 shape: acknowledged SET, unusable read-back.
+            let fosi = ClockEvidence {
+                verified: false,
+                reported: None,
+                ..verified_pcm()
+            };
+            assert_eq!(clock_admission(fosi, invalid).0, ClockGate::Unverified);
+            // DSD/DoP and multiplied clocks stay refused, as the quirk's
+            // readback skip never covered them.
+            let dop = ClockEvidence {
+                dsd: true,
+                ..verified_pcm()
+            };
+            assert_eq!(clock_admission(dop, invalid).0, ClockGate::Refused);
+        });
+    }
+
+    // Linux validates only while programming, before SET_INTERFACE
+    // (clock.c:690-694, endpoint.c:1525-1531): after the switch a FALSE
+    // reading withdraws the rate proof (never verified) and names the reason.
+    // Whether that stream is then refused or admitted rate-unverified is
+    // `clock_admission`'s call (refused under the default
+    // require_verified_rate, for DSD/DoP, multiplied clocks and the
+    // RequireVerifiedRate quirk; see the admission tests above).
+    #[test]
+    fn invalid_clock_after_the_switch_withdraws_the_rate_proof() {
+        assert_eq!(
+            active_validity_evidence(&ProgrammedClockValidity::Invalid, true),
+            (false, Some(INVALID_AFTER_SWITCH_REASON))
+        );
+        assert_eq!(
+            active_validity_evidence(&ProgrammedClockValidity::Invalid, false),
+            (false, Some(INVALID_AFTER_SWITCH_REASON))
+        );
+        for kept in [
+            ProgrammedClockValidity::Valid,
+            ProgrammedClockValidity::AssumedValid,
+            ProgrammedClockValidity::Unreported,
+            ProgrammedClockValidity::Unavailable("stall".into()),
+        ] {
+            assert_eq!(active_validity_evidence(&kept, true), (true, None));
+            assert_eq!(active_validity_evidence(&kept, false), (false, None));
+        }
+    }
+}
+
+#[cfg(test)]
+mod get_sample_rate_default_tests {
+    use super::*;
+    use crate::{DacConfig, DeviceInfo};
+
+    // LIFE-1: AudioQuest DragonFly 21b4:0081 carries GET_SAMPLE_RATE
+    // (quirks.c:2799-2800), so Linux never reads its rate (clock.c:495-498).
+    // Under the default config the acknowledged UAC1 SET opens in the
+    // unverified-clock tier, never Verified, even with require_verified_rate.
+    #[test]
+    fn a_get_sample_rate_uac1_stream_opens_unverified_by_default() {
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        let config = DacConfig::default();
+        assert!(config.require_verified_rate);
+        crate::settings::install(crate::settings::Settings::for_device(
+            config,
+            &DeviceInfo::new(0x21b4, 0x0081, "DragonFly"),
+        ));
+        crate::settings::install_descriptor_identity(0x21b4, 0x0081, 0x0100);
+        // The read-back was skipped: acknowledged SET, nothing reported.
+        let skipped = ClockEvidence {
+            is_uac1: true,
+            clock_present: false,
+            attempted: true,
+            succeeded: true,
+            verified: false,
+            reported: None,
+            requested: 44_100,
+            post_alt_mismatch: false,
+            multiplied: false,
+            pass_through: false,
+            dsd: false,
+        };
+        assert_eq!(rate_gate(&skipped, false), ClockGate::Unverified);
+        for refused in [
+            ClockEvidence {
+                dsd: true,
+                ..skipped
+            },
+            ClockEvidence {
+                succeeded: false,
+                ..skipped
+            },
+        ] {
+            assert_eq!(rate_gate(&refused, false), ClockGate::Refused);
+        }
+    }
+
+    // CLK2-3 (whole-Low-wave review, Minor 2): a UAC1 endpoint without an
+    // EP_GENERAL record gets no rate SET (Linux, clock.c:479-480) and is
+    // never verified without a read-back (`uac1_playback_rate_verified`).
+    // Its evidence (nothing attempted, nothing read) goes through the gate:
+    // refused under the default require_verified_rate, rate-unverified with
+    // the host's opt-out, never Verified.
+    #[test]
+    fn a_uac1_endpoint_without_ep_general_is_rate_unverified() {
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        let evidence = ClockEvidence {
+            is_uac1: true,
+            clock_present: false,
+            attempted: false,
+            succeeded: false,
+            verified: false,
+            reported: None,
+            requested: 48_000,
+            post_alt_mismatch: false,
+            multiplied: false,
+            pass_through: false,
+            dsd: false,
+        };
+        for (require_verified_rate, gate) in
+            [(true, ClockGate::Refused), (false, ClockGate::Unverified)]
+        {
+            crate::settings::install(crate::settings::Settings::for_device(
+                DacConfig {
+                    require_verified_rate,
+                    ..DacConfig::default()
+                },
+                &DeviceInfo::new(0x1234, 0x5678, "UAC1 DAC"),
+            ));
+            assert_eq!(rate_gate(&evidence, false), gate);
+        }
+    }
+
+    /// The endpoint the fake device answers for: SET_CUR is acknowledged,
+    /// every GET_CUR is recorded (and would report the request).
+    struct FakeUac1Endpoint {
+        sets: Vec<u32>,
+        gets: usize,
+    }
+
+    impl Uac1EndpointRateIo for FakeUac1Endpoint {
+        fn set_rate(&mut self, rate: u32) -> Result<(), String> {
+            self.sets.push(rate);
+            Ok(())
+        }
+        fn get_rate(&mut self) -> Result<u32, String> {
+            self.gets += 1;
+            Ok(*self.sets.last().unwrap_or(&0))
+        }
+    }
+
+    // Final review, item 7 (LIFE-1): the open's UAC1 rate step against a fake
+    // endpoint, under the default config, for a GET_SAMPLE_RATE row (DragonFly
+    // 21b4:0081, quirks.c:2799-2800). Linux never reads such a rate
+    // (clock.c:495-498): no GET_CUR is sent, the stream is admitted, and the
+    // session reports the clock unverified, so it is never bit-perfect.
+    #[test]
+    fn a_get_sample_rate_uac1_open_sends_no_get_cur_and_reports_the_clock_unverified() {
+        let _serial = super::super::session::PAYLOAD_LATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        crate::settings::install(crate::settings::Settings::for_device(
+            DacConfig::default(),
+            &DeviceInfo::new(0x21b4, 0x0081, "DragonFly"),
+        ));
+        crate::settings::install_descriptor_identity(0x21b4, 0x0081, 0x0100);
+        let _session = super::super::session::TestSession::install();
+        let rate = 44_100;
+        let profile = Uac1PlaybackRateProfile {
+            sampling_control: Some(true),
+            fixed_at_request: false,
+            host_paced_at_request: false,
+            ep_general: true,
+        };
+
+        let mut endpoint = FakeUac1Endpoint {
+            sets: Vec::new(),
+            gets: 0,
+        };
+        let evidence = program_uac1_playback_rate(&mut endpoint, rate).unwrap();
+        assert_eq!(endpoint.sets, vec![rate], "the rate is set");
+        assert_eq!(endpoint.gets, 0, "no GET_CUR sampling-frequency request");
+        assert_eq!(
+            evidence,
+            Uac1RateEvidence {
+                attempted: true,
+                succeeded: true,
+                reported: None,
+            }
+        );
+
+        // The rest of the open's UAC1 clock path, as start_stream runs it.
+        let verified = uac1_playback_rate_verified(rate, evidence.reported, profile, true);
+        assert!(!verified);
+        set_clock_verification(
+            evidence.attempted,
+            evidence.succeeded,
+            verified,
+            evidence.reported,
+        );
+        let (gate, reason) = clock_admission(
+            ClockEvidence {
+                is_uac1: true,
+                clock_present: false,
+                attempted: evidence.attempted,
+                succeeded: evidence.succeeded,
+                verified,
+                reported: evidence.reported,
+                requested: rate,
+                post_alt_mismatch: false,
+                multiplied: false,
+                pass_through: false,
+                dsd: false,
+            },
+            None,
+        );
+        assert_eq!((gate, reason), (ClockGate::Unverified, None), "it opens");
+        set_clock_verification(
+            evidence.attempted,
+            evidence.succeeded,
+            false,
+            evidence.reported,
+        );
+        assert_eq!(
+            super::super::session::current_bit_perfect_blocker(),
+            Some(crate::stream::BitPerfectBlocker::ClockUnverified)
+        );
+
+        // A device without the row is still read back, and an exact read-back
+        // still verifies (the step itself skips nothing else).
+        crate::settings::install(crate::settings::Settings::for_device(
+            DacConfig::default(),
+            &DeviceInfo::new(0x1209, 0x0001, "plain"),
+        ));
+        crate::settings::install_descriptor_identity(0x1209, 0x0001, 0x0100);
+        let mut plain = FakeUac1Endpoint {
+            sets: Vec::new(),
+            gets: 0,
+        };
+        let evidence = program_uac1_playback_rate(&mut plain, rate).unwrap();
+        assert_eq!((plain.sets.len(), plain.gets), (1, 1));
+        assert_eq!(evidence.reported, Some(rate));
+        assert!(uac1_playback_rate_verified(
+            rate,
+            evidence.reported,
+            profile,
+            true
+        ));
     }
 }

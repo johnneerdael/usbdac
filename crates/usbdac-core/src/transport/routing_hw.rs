@@ -270,7 +270,7 @@ pub(crate) fn djm_apply(
             "unsupported DJM control or option ID".into(),
         ))
     })?;
-    // Every admitted DJM has exactly interface 0; derive the interface set from
+    // Admitted DJMs claim interface 0, or 1 and 2 (DJM-S11); derive the set from
     // fresh streaming proof rather than adding a vendor/Android claim.
     for interface in idle.claimed_interfaces.iter().copied() {
         let mut alternate = [0u8];
@@ -475,6 +475,9 @@ struct UsbScarlettIo<'a> {
     interface: u8,
     endpoint: u8,
     max_payload: usize,
+    /// The last request failed with usbfs `EPROTO`, which the protocol layer
+    /// retries as Linux does (CAP-V1).
+    send_protocol_error: bool,
 }
 
 impl crate::scarlett::ReadIo for UsbScarlettIo<'_> {
@@ -505,8 +508,9 @@ impl crate::scarlett::ReadIo for UsbScarlettIo<'_> {
                 &mut data,
                 remaining.max(Duration::from_millis(1)),
             ) {
-                Ok(8) => {}
-                Ok(_) => return Err("short Scarlett initialization notification".into()),
+                // CAP-V1: Linux requeues a notification that is not 8 bytes
+                // (mixer_scarlett2.c:8557, fcp.c:948); it is drained as well.
+                Ok(_) => {}
                 Err(rusb::Error::Timeout) => return Ok(()),
                 Err(e) => return Err(e.to_string()),
             }
@@ -521,9 +525,16 @@ impl crate::scarlett::ReadIo for UsbScarlettIo<'_> {
             return Err("unbounded Scarlett request refused".into());
         }
         let mut request = bytes.to_vec();
-        self.device
-            .feature_unit_control(0x21, 2, 0, u16::from(self.interface), &mut request)
-            .map_err(|e| e.to_string())
+        let result =
+            self.device
+                .feature_unit_control(0x21, 2, 0, u16::from(self.interface), &mut request);
+        self.send_protocol_error = result
+            .as_ref()
+            .is_err_and(|error| error.raw_os_error() == Some(libc::EPROTO));
+        result.map_err(|e| e.to_string())
+    }
+    fn is_transient_send_error(&self, _error: &String) -> bool {
+        self.send_protocol_error
     }
     fn next_notification(
         &mut self,
@@ -641,6 +652,7 @@ fn with_scarlett_io<T>(
         } else {
             crate::scarlett::MAX_PAYLOAD
         },
+        send_protocol_error: false,
     };
     operation(io, capability.candidate)
 }
@@ -2126,8 +2138,14 @@ fn resolve_cluster_cached(
                             == 7 + (usize::from(cluster.channels) + 1) * usize::from(bytes[5])
                 }
                 0x20 => bytes.len() == 6 + (usize::from(cluster.channels) + 1) * 4,
-                0x30 => crate::descriptors::uac3::parse_feature_unit(bytes)
-                    .is_ok_and(|f| f.controls.len() == usize::from(cluster.channels) + 1),
+                // The exact length, as for UAC1 and UAC2 above: the parser
+                // reads a padded unit by whole words (VOL-11), which the
+                // routing check does not accept.
+                0x30 => {
+                    bytes.len() == 7 + (usize::from(cluster.channels) + 1) * 4
+                        && crate::descriptors::uac3::parse_feature_unit(bytes)
+                            .is_ok_and(|f| f.controls.len() == usize::from(cluster.channels) + 1)
+                }
                 _ => false,
             };
             if !valid {
@@ -4007,7 +4025,7 @@ mod tests {
             (false, true, false),
             (false, true, true),
         ] {
-            install_volume_control(Some(fake_dac::control()));
+            install_volume_control(Some(fake_dac::control().into()));
             {
                 let mut guard = SESSION_STATE.lock();
                 let state = guard.as_mut().unwrap();
@@ -4257,7 +4275,7 @@ mod tests {
         let owner = context::SessionContext::unregistered();
         let _scope = owner.enter();
         let _session = session::TestSession::install();
-        install_volume_control(Some(fake_dac::control()));
+        install_volume_control(Some(fake_dac::control().into()));
         {
             let guard = SESSION_STATE.lock();
             let state = guard.as_ref().unwrap();

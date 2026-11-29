@@ -1,0 +1,18 @@
+# kind	name	sha256 (download) or source PDF path (text)	url
+# Fetched from usb.org on 2026-11-28. fetch.sh refuses a download whose hash differs.
+download	audio10.pdf	a9df24a774a8eb06de56cf4ae7ccd7ae050b7726b88618cc1c7812d8a0eadb2d	https://www.usb.org/sites/default/files/audio10.pdf
+download	frmts10.pdf	9141790956ba15b8dfd288a239cce667132d4c2f96efd18c91dcb64bc8941b9d	https://www.usb.org/sites/default/files/frmts10.pdf
+download	termt10.pdf	6f7b24e2a0bab175659de02316bf58285cdc50f9bd1e692fa2b4540de8fa297e	https://www.usb.org/sites/default/files/termt10.pdf
+download	Audio2.0_final.zip	1ef1c6289ce2d2a6fba528ffa287536f0b830714f0c99dc386b3e682c7e8cf3e	https://www.usb.org/sites/default/files/Audio2.0_final.zip
+download	USB_Audio_v3.0.zip	6310095b761a7c791e9020a3d0f88a293b20ff700a0e67a4956cdf529eb07aa0	https://www.usb.org/sites/default/files/USB_Audio_v3.0.zip
+# text output name	PDF path inside references/usb-if/.cache/extract/
+text	uac1_audio10.txt	audio10.pdf
+text	uac1_frmts10.txt	frmts10.pdf
+text	uac1_termt10.txt	termt10.pdf
+text	uac2_audio20.txt	Audio2.0_final/Audio2.0 final/Audio20 final.pdf
+text	uac2_frmts20.txt	Audio2.0_final/Audio2.0 final/Frmts20 final.pdf
+text	uac2_termt20.txt	Audio2.0_final/Audio2.0 final/Termt20 final.pdf
+text	uac3_audio30.txt	USB_Audio_v3.0/USB Audio v3.0/Audio30.pdf
+text	uac3_badd30.txt	USB_Audio_v3.0/USB Audio v3.0/BasicAudioDevice30.pdf
+text	uac3_frmts30.txt	USB_Audio_v3.0/USB Audio v3.0/Frmts30.pdf
+text	uac3_termt30.txt	USB_Audio_v3.0/USB Audio v3.0/Termt30.pdf

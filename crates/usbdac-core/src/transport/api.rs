@@ -357,6 +357,30 @@ fn negotiate_candidate_batch(
     )
 }
 
+/// The playback candidate batch on a retained owner, with the real read-only
+/// model check ([`model_refusal`] over the model cached in `SESSION_STATE`)
+/// and `attempt` standing in for the USB attempt. Test only.
+#[cfg(test)]
+pub(crate) fn negotiate_playback_candidates_with<T>(
+    requests: &[StreamRequest],
+    mut attempt: impl FnMut(&StreamRequest) -> Result<T, Error>,
+) -> Result<(T, usize, Option<Error>, Vec<Error>), Error> {
+    const OWNER: usize = 1;
+    negotiate_batch_ranked(
+        requests,
+        OWNER,
+        true,
+        || Some(OWNER),
+        model_refusal,
+        |request| {
+            attempt(request).map_err(|error| AttemptFailure {
+                error,
+                clean: Some(CleanIdle { owner: OWNER }),
+            })
+        },
+    )
+}
+
 fn candidates_exhausted(
     allow_mono_stereo: bool,
     attempted: usize,
@@ -578,7 +602,11 @@ pub(super) fn negotiation_matches(format: &StreamFormat) -> bool {
         && effective.dsd_transport == requested.dsd_transport
         && effective.dsd_bit_rate == requested.dsd_bit_rate
         && (native || effective.sample_rate == format.sample_rate)
-        && (native || effective.bit_depth == format.valid_bits)
+        && (native
+            || effective.bit_depth == format.valid_bits
+            || (format.encoding == Encoding::Pcm
+                && crate::capabilities::pcm_request_depth(format.subslot_bytes, format.valid_bits)
+                    == Some(effective.bit_depth)))
 }
 
 /// Opens the stream for a negotiated format.
@@ -605,7 +633,7 @@ pub(crate) fn open_stream(format: &StreamFormat, events: EventSink) -> Result<St
     start_stream(events, format)
 }
 
-pub(crate) fn volume_route_signature() -> Option<HardwareVolumeControl> {
+pub(crate) fn volume_route_signature() -> Option<HardwareVolumeRoute> {
     SESSION_STATE
         .lock()
         .as_ref()
@@ -708,7 +736,8 @@ pub(crate) fn capabilities() -> Result<Capabilities, Error> {
     } else {
         UacVersion::Unknown
     };
-    let control = state.hardware_volume_control.as_ref();
+    let route = state.hardware_volume_control.as_ref();
+    let control = route.map(HardwareVolumeRoute::primary);
     Ok(Capabilities {
         exclusion_snapshot_complete: model.exclusion_snapshot_complete,
         native_only_aliases: model.native_only_aliases.clone(),
@@ -736,13 +765,11 @@ pub(crate) fn capabilities() -> Result<Capabilities, Error> {
             }),
         native_dsd_bit_rates,
         has_explicit_feedback: alts.iter().any(|alt| alt.feedback_endpoint.is_some()),
-        volume: control.map(|control| crate::volume::VolumeRange {
-            min_db: crate::volume::raw_to_db(control.min_volume_raw),
-            max_db: crate::volume::raw_to_db(control.max_volume_raw),
-            res_db: crate::volume::raw_to_db(control.resolution_raw.max(1)),
-        }),
+        // The range on the primary unit's own scale, never below what every
+        // unit of the route can follow: the same as `hardware_volume_range`.
+        volume: route.map(super::volume_hw::volume_range_of),
         has_hardware_volume: control.is_some(),
-        has_mute: control.is_some_and(|control| control.mute_channel.is_some()),
+        has_mute: route.is_some_and(HardwareVolumeRoute::has_mute),
     })
 }
 
@@ -892,7 +919,7 @@ pub(crate) fn vendor_pcm_claims_preflight(
 pub(crate) fn capture_preflight_device(
     fd: RawFd,
     info: &crate::DeviceInfo,
-) -> Result<(u8, Vec<u8>, Vec<u8>), Error> {
+) -> Result<crate::CaptureFunctionPreflight, Error> {
     if !cfg!(any(target_os = "linux", target_os = "android")) {
         return Err(Error::PlatformUnsupported);
     }
@@ -905,7 +932,7 @@ pub(crate) fn capture_preflight_device(
         Vec::new(),
     )
     .map_err(Error::Claim)?;
-    capture_stream::capture_claim_preflight(&device).map_err(|reason| Error::Unsupported {
+    capture_stream::capture_function_preflight(&device).map_err(|reason| Error::Unsupported {
         reason,
         offered: vec![],
     })
@@ -1013,6 +1040,7 @@ pub fn pcm_admission_probe(v: &[u32]) -> bool {
         implicit_feedback: None,
         terminal_link: None,
         is_uac1: false,
+        pcm_big_endian: false,
     };
     let range = SamplingFrequencySubrange {
         min: v[12],

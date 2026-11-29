@@ -100,6 +100,8 @@ pub(super) struct IsoTransferSlot {
     pub(super) queued_music_frames: usize,
     /// Flush epoch the queued transfer was filled in.
     pub(super) queued_epoch: u64,
+    /// DoP marker phase of the queued transfer (`dop_phase`).
+    pub(super) queued_dop_span: Option<DopSpan>,
     pub(super) submitted_at: Option<Instant>,
     pub(super) in_flight: bool,
     retirement_pending: bool,
@@ -164,6 +166,8 @@ pub(super) struct IsoTransferPayload {
     pub(super) music_frames: usize,
     /// Flush epoch of the ring when this transfer was filled.
     pub(super) epoch: u64,
+    /// DoP marker phase this transfer was stamped with (`dop_phase`).
+    pub(super) dop_span: Option<DopSpan>,
 }
 
 /// Validate the complete descriptor schedule before exposing it to libusb.
@@ -244,6 +248,7 @@ impl IsoTransferSlot {
             queued_held: false,
             queued_music_frames: 0,
             queued_epoch: 0,
+            queued_dop_span: None,
             submitted_at: None,
             in_flight: false,
             retirement_pending: false,
@@ -377,6 +382,7 @@ impl IsoTransferSlot {
         self.queued_held = payload.held;
         self.queued_music_frames = payload.music_frames;
         self.queued_epoch = payload.epoch;
+        self.queued_dop_span = payload.dop_span;
         self.packet_sizes.copy_from_slice(&payload.packet_sizes);
         self.submitted_at = Some(Instant::now());
         self.in_flight = true;
@@ -594,6 +600,7 @@ impl IsoTransferSlot {
         self.queued_underrun = false;
         self.queued_held = false;
         self.queued_music_frames = 0;
+        self.queued_dop_span = None;
         self.submitted_at = None;
         self.cancelled_for_flush = false;
     }
@@ -780,24 +787,69 @@ impl InterruptTransferSlot {
     }
 }
 
-/// Private deferred compatibility state; release construction is neutral.
+/// Private device feedback compatibility state. Release construction is
+/// neutral except for the exact device rules in `for_device`.
 #[derive(Default, Debug)]
 pub(super) struct FeedbackCompatibility {
     tenor_nominal_q16: Option<u32>,
     startup_packets_remaining: u8,
+    /// ALSA `snap_fb_quirk`: replace a report beyond +/-1/128 of nominal with
+    /// nominal (references/linux/sound/usb/endpoint.c:1914-1928).
+    snap_to_nominal: bool,
+    snapped_reports: u64,
 }
+
+/// Mayflower ARC AMP DAC (MAG Technology USB front-end):
+/// references/linux/sound/usb/quirks.c:2209-2217 (snd_usb_endpoint_start_quirk)
+/// sets `snap_fb_quirk` on its sync endpoint, exact USB_ID(0x0493, 0x4170).
+const MAYFLOWER_ARC_AMP: (u16, u16) = (0x0493, 0x4170);
 
 impl FeedbackCompatibility {
     pub(super) fn for_device(
-        _vendor: u16,
-        _product: u16,
+        vendor: u16,
+        product: u16,
         _speed: Speed,
         _endpoint: FeedbackEndpoint,
         _sample_rate: u32,
+        policy: crate::quirk::QuirkPolicy,
     ) -> Self {
         // Shared-parity release keeps universal feedback/timebase handling.
         // Tenor correction and Playback Designs startup skipping are deferred.
-        Self::default()
+        Self {
+            // "the feedback can get stuck at nominal+1 sample per frame,
+            // causing pops every 1-2 sec until stream restart" (quirks.c:2210).
+            // Source-backed and hardware-unverified, so opt-in like the other
+            // source rules (docs/sdk/source-backed-quirks.md).
+            snap_to_nominal: policy == crate::quirk::QuirkPolicy::SourceBacked
+                && (vendor, product) == MAYFLOWER_ARC_AMP,
+            ..Self::default()
+        }
+    }
+
+    /// endpoint.c:1914-1928: with `snap_fb_quirk`, feedback outside
+    /// nominal +/- nominal/128 "deviates from nominal far beyond what real
+    /// clock differences can explain" and is replaced by nominal.
+    fn snap(&mut self, (frames, rate): (f64, f64), nominal: f64, service_us: u32) -> (f64, f64) {
+        if !self.snap_to_nominal || (frames - nominal).abs() <= nominal / 128.0 {
+            return (frames, rate);
+        }
+        self.snapped_nominal(frames, nominal, service_us)
+    }
+
+    fn snapped_nominal(&mut self, frames: f64, nominal: f64, service_us: u32) -> (f64, f64) {
+        self.snapped_reports = self.snapped_reports.saturating_add(1);
+        if self.snapped_reports == 1 || self.snapped_reports % 1024 == 0 {
+            log_warn!(
+                "[USB] Ignoring implausible explicit feedback {:.4} frames (nominal {:.4}); using nominal ({} reports)",
+                frames,
+                nominal,
+                self.snapped_reports
+            );
+        }
+        (
+            nominal,
+            nominal * 1_000_000.0 / f64::from(service_us.max(1)),
+        )
     }
 
     fn skip_packet(&mut self) -> bool {
@@ -837,6 +889,38 @@ pub(super) struct FeedbackTransfers {
     compatibility: FeedbackCompatibility,
 }
 
+/// Bytes requested per explicit feedback packet.
+///
+/// Isochronous: `references/linux/sound/usb/endpoint.c:400` (prepare_inbound_urb)
+/// requests `min(4u, ep->syncmaxsize)`; usb_submit_urb refuses an iso packet
+/// longer than wMaxPacketSize, so a UAC1 synch endpoint declaring the 3-byte
+/// packet of UAC1 §3.7.2.2 (`uac1_audio10.txt:1440`) must get 3. The Enhanced
+/// SuperSpeed Q32.32 report (USB 3.2 §4.4.8.4.1) keeps its 8 bytes; the scan
+/// admits that shape only after `standard_ss_feedback_shape`.
+///
+/// Interrupt feedback has no ALSA equivalent (`pcm.c:376-388` refuses a
+/// non-isochronous sync pipe). An interrupt transfer ends only on a short
+/// packet or when the requested length is filled (USB 2.0 §5.7.3, §8.5.3.2),
+/// so a request longer than one packet stays open after a full packet. ISO2-5:
+/// the 3-byte endpoint the scan admits therefore gets exactly 3 bytes, because
+/// a 4-byte request would take the next 3-byte report into its last byte and
+/// overflow. A wider endpoint keeps its established length; its 3- or 4-byte
+/// report is a short packet and ends the transfer.
+fn feedback_request_bytes(endpoint: FeedbackEndpoint, speed: Speed) -> usize {
+    match endpoint.transfer_type {
+        TransferType::Isochronous
+            if matches!(speed, Speed::Super | Speed::SuperPlus)
+                && endpoint.max_packet_bytes >= 8 =>
+        {
+            8
+        }
+        TransferType::Isochronous => endpoint.max_packet_bytes.min(4),
+        // Admission requires wMaxPacketSize >= 3 (`endpoint.rs`
+        // select_explicit_feedback_endpoint), so this is never below 3.
+        _ => endpoint.max_packet_bytes,
+    }
+}
+
 fn feedback_poll_geometry(endpoint: FeedbackEndpoint, bus_queue_ms: u32) -> (usize, usize) {
     if endpoint.transfer_type != TransferType::Isochronous {
         return (1, 1);
@@ -851,12 +935,14 @@ fn feedback_poll_geometry(endpoint: FeedbackEndpoint, bus_queue_ms: u32) -> (usi
 impl FeedbackTransfers {
     pub(super) fn new(
         endpoint: FeedbackEndpoint,
+        speed: Speed,
         bus_queue_ms: u32,
         compatibility: FeedbackCompatibility,
     ) -> Result<Self, String> {
         let (count, packets_per_slot) = feedback_poll_geometry(endpoint, bus_queue_ms);
+        let packet_bytes = feedback_request_bytes(endpoint, speed);
         let slots = (0..count)
-            .map(|_| FeedbackTransferSlot::new(endpoint, packets_per_slot))
+            .map(|_| FeedbackTransferSlot::new(endpoint, packets_per_slot, packet_bytes))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             slots,
@@ -879,6 +965,35 @@ impl FeedbackTransfers {
             self.submit(index, handle, counters, index == 0)?;
         }
         Ok(())
+    }
+
+    /// Requests cancellation of every feedback transfer in flight, before an
+    /// interface reset (`iface_reset`) ends the endpoint under them.
+    pub(super) fn cancel_for_restart(&mut self) {
+        for slot in &mut self.slots {
+            slot.cancel();
+        }
+    }
+
+    /// Takes back every transfer libusb has returned since
+    /// [`cancel_for_restart`](Self::cancel_for_restart), dropping its report
+    /// (it belongs to the stopped pipe), and returns how many are still in
+    /// flight. At zero every slot is idle and [`start`](Self::start) can
+    /// submit the pipe again.
+    pub(super) fn retire_for_restart(&mut self) -> usize {
+        for slot in &mut self.slots {
+            if slot.in_flight && slot.take_completion().is_some() {
+                slot.mark_completed();
+            }
+        }
+        let outstanding = self.slots.iter().filter(|slot| slot.in_flight).count();
+        if outstanding == 0 {
+            self.pending.clear();
+            for slot in &mut self.slots {
+                slot.retry_at = Instant::now();
+            }
+        }
+        outstanding
     }
 
     fn take_next_completion(&mut self) -> Option<(usize, i32, Option<Instant>, usize)> {
@@ -948,8 +1063,11 @@ pub(super) struct FeedbackTransferSlot {
 }
 
 impl FeedbackTransferSlot {
-    fn new(endpoint: FeedbackEndpoint, packet_count: usize) -> Result<Self, String> {
-        let packet_bytes = endpoint.max_packet_bytes.max(4);
+    fn new(
+        endpoint: FeedbackEndpoint,
+        packet_count: usize,
+        packet_bytes: usize,
+    ) -> Result<Self, String> {
         let buffer_len = packet_bytes
             .checked_mul(packet_count)
             .ok_or("feedback size overflow")?;
@@ -1131,6 +1249,9 @@ impl FeedbackTransferSlot {
         transfer_status: i32,
         compatibility: &mut FeedbackCompatibility,
     ) -> Option<(f64, f64)> {
+        // No report of this completion has proved the pipe alive yet, even if
+        // the descriptors below cannot be read at all.
+        counters.alive_report = false;
         // SAFETY: called for a completion already taken from this slot, so libusb
         // has returned the transfer and no longer writes the buffer or the
         // descriptors; both live until Drop.
@@ -1247,6 +1368,16 @@ pub(super) struct FeedbackCounters {
     pub(super) errors: u64,
     pub(super) rejected: u64,
     pub(super) last_report_at: Option<Instant>,
+    /// Newest completion whose report decoded in an accepted encoding and
+    /// passed this stream's plausibility window but was not adopted (packet
+    /// capacity, a padding shift not yet locked, or a pending timebase
+    /// confirmation). It proves the pipe is alive, so it renews only the
+    /// terminal lease. A report outside that window, including the narrower
+    /// unverified-clock window (`rejected_report_is_alive`), is not alive.
+    pub(super) last_alive_at: Option<Instant>,
+    /// Set by the intake when the transfer just inspected held such a report.
+    alive_report: bool,
+    alive_only_completions: u64,
     pub(super) last_frames_per_packet: Option<f64>,
     pub(super) last_estimated_sample_rate: Option<f64>,
     pub(super) empty_polls: u64,
@@ -1262,10 +1393,15 @@ pub(super) struct FeedbackCounters {
     selected_timebase: Option<FeedbackTimebase>,
     service_interval_confirmations: u8,
     redetecting: bool,
-    /// Locked power-of-two shift for four-byte bus-timebase reports, as ALSA's
+    /// Locked power-of-two shift for bus-timebase reports, as ALSA's
     /// `ep->freqshift`: `None` until the first report, then 0 (Q16.16) or
-    /// `PADDED_Q10_14_SHIFT`. Cleared by an out-of-window report.
+    /// `PADDED_Q10_14_SHIFT`, or a confirmed high-speed shift (ISO-4).
+    /// Cleared by an out-of-window report.
     feedback_shift: Option<i32>,
+    /// High-speed shift seen in consecutive completions, awaiting
+    /// `SERVICE_INTERVAL_CONFIRMATIONS` before it is locked.
+    shift_candidate: Option<i32>,
+    shift_confirmations: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1280,6 +1416,18 @@ const SERVICE_INTERVAL_CONFIRMATIONS: u8 = 3;
 /// 5.12.4.2 defines 10.14 in 3 bytes for full speed, 16.16 in 4 bytes for high
 /// speed; ALSA endpoint.c:1855-1863 notes devices that mix them up).
 const PADDED_Q10_14_SHIFT: i32 = 2;
+
+/// A per-1 ms-frame value read as per 125 us microframe reads 8x high.
+const HIGH_SPEED_PER_FRAME_SHIFT: i32 = -3;
+
+/// Full-speed 10.14 per 1 ms frame sent in a high-speed four-byte slot:
+/// 2^14 per frame read as 2^16 per microframe is 4/8, so it reads 2x high.
+const HIGH_SPEED_PADDED_PER_FRAME_Q10_14_SHIFT: i32 = -1;
+
+/// The one OUT service interval at which shift -1 is also 16.16 per OUT
+/// service interval (two microframes), so the readback-proven OUT-service
+/// inference must decide (ruling 2; AP80 Pro-X).
+const AMBIGUOUS_PER_SERVICE_US: u32 = 250;
 
 /// ALSA endpoint.c snd_usb_handle_sync_urb:1889-1905: shift the first report
 /// left or right until it lies within -25%..+50% of nominal, and return that
@@ -1298,6 +1446,76 @@ fn alsa_feedback_shift(frames: f64, nominal: f64) -> Option<i32> {
         shift -= 1;
     }
     Some(shift)
+}
+
+/// Which of ALSA's power-of-two shifts (endpoint.c:1894-1908) name a defined
+/// feedback encoding for this report, relative to the driver's own decode.
+#[derive(Clone, Copy)]
+struct ShiftContext {
+    /// Bus-timebase report that may carry a shift at all (not Tenor, not a
+    /// per-service quirk or inferred OUT-service timebase).
+    eligible: bool,
+    report_len: usize,
+    speed: Speed,
+    /// OUT data endpoint service interval.
+    service_us: u32,
+}
+
+impl ShiftContext {
+    /// Locked on the first report: the padded Q10.14 shift.
+    fn immediate(self, shift: i32) -> bool {
+        self.eligible && self.report_len == 4 && shift == PADDED_Q10_14_SHIFT
+    }
+
+    /// ISO-4, adopted only after three confirming completions. ALSA's comment
+    /// (endpoint.c:1854-1866) notes that "many high speed devices use a wrong
+    /// interpretation". On high speed, shift -3 is a value per 1 ms USB frame
+    /// read as per 125 us microframe: 16.16 per frame in 4 bytes at any data
+    /// interval (at bInterval 4 that is also 16.16 per OUT service interval,
+    /// needing no clock readback), or the full-speed 10.14 per-frame format
+    /// sent in 3 bytes (USB 2.0 section 5.12.4.2).
+    ///
+    /// ISO2-4: shift -1 on a four-byte high-speed report is the full-speed
+    /// 10.14 per-frame value in a 16.16 slot, the same "wrong
+    /// interpretation" ALSA detects automatically (endpoint.c:1854-1866,
+    /// adopted by its search at endpoint.c:1894-1908). Per-OUT-service
+    /// units give shift -(log2(service_us / 125)), so -1 is ambiguous only
+    /// at 250 us; there it stays with the readback-proven OUT-service
+    /// inference, as do the 500 us per-service units (shift -2). Other shifts
+    /// name no encoding, so no corrupt report can select them.
+    fn confirmed(self, shift: i32) -> bool {
+        self.eligible
+            && self.speed == Speed::High
+            && (matches!(self.report_len, 3 | 4) && shift == HIGH_SPEED_PER_FRAME_SHIFT
+                || self.report_len == 4
+                    && shift == HIGH_SPEED_PADDED_PER_FRAME_Q10_14_SHIFT
+                    && self.service_us != AMBIGUOUS_PER_SERVICE_US)
+    }
+
+    fn accepted(self, shift: i32) -> bool {
+        shift == 0 || self.immediate(shift) || self.confirmed(shift)
+    }
+}
+
+/// ISO-2: whether a report rejected as out of range is still a real rate
+/// report. ALSA (references/linux/sound/usb/endpoint.c:1894-1908, 1930-1943)
+/// shifts the value by a power of two into -25%..+50% of nominal and keeps
+/// the previous rate for a rejected report, never stopping the stream. Here
+/// the report counts as alive only when that shift is one of ours and the
+/// shifted value passes this stream's own plausibility window, so it failed
+/// only on capacity or on a shift not yet locked. A value outside the window
+/// (garbage, or with an unverified clock a DAC running in the adjacent rate
+/// family, iso_packet_scheduler::feedback_rate_is_plausible) still lets the
+/// terminal deadline expire.
+fn rejected_report_is_alive(
+    raw_frames: f64,
+    scheduler: &IsoPacketScheduler,
+    shifts: ShiftContext,
+) -> bool {
+    alsa_feedback_shift(raw_frames, scheduler.nominal_frames_per_packet()).is_some_and(|shift| {
+        shifts.accepted(shift)
+            && scheduler.feedback_rate_is_plausible(raw_frames * 2f64.powi(shift))
+    })
 }
 
 fn shift_feedback((frames, rate): (f64, f64), shift: i32) -> (f64, f64) {
@@ -1351,6 +1569,26 @@ impl FeedbackCounters {
                 unit,
                 SERVICE_INTERVAL_CONFIRMATIONS
             );
+        }
+    }
+
+    /// The feedback endpoint was stopped and restarted (an interface reset,
+    /// `iface_reset`): its lease starts again as at stream start, measured
+    /// from the restart, so the reset's own gap cannot expire the terminal
+    /// deadline. Lock is withheld until the restarted pipe reports again.
+    /// The decoded units and shift stay: it is the same pipe.
+    pub(super) fn restart_lease(&mut self) {
+        self.last_report_at = None;
+        self.last_alive_at = None;
+        self.alive_report = false;
+    }
+
+    /// The newer of the last adopted report and the last live-but-unadopted
+    /// one: the epoch of the terminal feedback deadline.
+    fn lease_renewed_at(&self) -> Option<Instant> {
+        match (self.last_report_at, self.last_alive_at) {
+            (Some(valid), Some(alive)) => Some(valid.max(alive)),
+            (valid, alive) => valid.or(alive),
         }
     }
 
@@ -1457,9 +1695,11 @@ fn inspect_feedback_packets_with_compatibility(
     compatibility: &mut FeedbackCompatibility,
 ) -> Option<(f64, f64)> {
     use crate::ExplicitFeedbackOutcome as Outcome;
+    counters.alive_report = false;
     let mut offset = 0usize;
     let mut newest = None;
     let mut newest_service_interval = None;
+    let mut newest_shift_candidate = None;
     let mut conflicting_report = false;
     // Tenor's bounded correction defines its bus units; inference must not
     // reinterpret a report rejected by that correction as a different timebase.
@@ -1495,14 +1735,21 @@ fn inspect_feedback_packets_with_compatibility(
             }
         }) {
             // ALSA's feedback-format autodetection (endpoint.c:1889-1924) for
-            // four-byte bus-timebase reports at full and high speed. Tenor
-            // correction and the confirmed OUT-service timebase keep their own
-            // units and are never re-shifted.
-            let shift_eligible = bytes.len() == 4
+            // four-byte bus-timebase reports at full and high speed, and
+            // three-byte ones at high speed (ISO-4). Tenor correction and the
+            // confirmed OUT-service timebase keep their own units and are never
+            // re-shifted.
+            let shift_eligible = (bytes.len() == 4 && matches!(speed, Speed::Full | Speed::High)
+                || bytes.len() == 3 && speed == Speed::High)
                 && !per_service
                 && !inferred_service_interval
-                && compatibility.tenor_nominal_q16.is_none()
-                && matches!(speed, Speed::Full | Speed::High);
+                && compatibility.tenor_nominal_q16.is_none();
+            let shifts = ShiftContext {
+                eligible: shift_eligible,
+                report_len: bytes.len(),
+                speed,
+                service_us,
+            };
             let locked_shift = counters.feedback_shift.filter(|_| shift_eligible);
             if !inferred_service_interval || matches!(bytes.len(), 4 | 8) {
                 decoded = match compatibility.tenor_nominal_q16 {
@@ -1583,31 +1830,61 @@ fn inspect_feedback_packets_with_compatibility(
                             scheduler.feedback_rate_is_plausible(*frames)
                                 && frames.ceil() <= max_frames as f64
                         });
-                    // First report: adopt the shift ALSA's search finds only
-                    // when it is the padded-Q10.14 one. A per-frame high-speed
-                    // scale (shift -3) belongs to the confirmed timebase
-                    // inference above; other shifts name no defined encoding,
-                    // so one corrupt report cannot rescale the clock.
-                    let padded = (shift_eligible && locked_shift.is_none())
+                    // First report: run ALSA's search. The padded-Q10.14 shift
+                    // is adopted at once; the high-speed shifts of
+                    // ShiftContext::confirmed only after three completions
+                    // (below), as the OUT-service inference above; other shifts
+                    // name no defined encoding, so one corrupt report cannot
+                    // rescale the clock. The safety window and the packet
+                    // capacity apply to the shifted value.
+                    let searched = (shift_eligible && locked_shift.is_none())
                         .then(|| alsa_feedback_shift(frames, scheduler.nominal_frames_per_packet()))
                         .flatten()
-                        .filter(|&shift| shift == PADDED_Q10_14_SHIFT)
-                        .map(|shift| shift_feedback((frames, rate), shift))
-                        .filter(|(frames, _)| {
+                        .map(|shift| (shift, shift_feedback((frames, rate), shift)))
+                        .filter(|(_, (frames, _))| {
                             scheduler.feedback_rate_is_plausible(*frames)
                                 && frames.ceil() <= max_frames as f64
                         });
+                    let padded = searched
+                        .filter(|&(shift, _)| shifts.immediate(shift))
+                        .map(|(_, shifted)| shifted);
+                    let confirmable = searched.filter(|&(shift, _)| shifts.confirmed(shift));
                     if let Some(rate) = compatible {
                         newest_service_interval = Some((rate, bytes));
                         decoded = Some(rate);
+                        counters.alive_report = true;
+                        Outcome::TimebaseCandidate
+                    } else if let Some((shift, shifted)) = confirmable {
+                        newest_shift_candidate = Some((shift, shifted, bytes));
+                        decoded = Some(shifted);
+                        counters.alive_report = true;
                         Outcome::TimebaseCandidate
                     } else if let Some(shifted) = padded {
                         counters.feedback_shift = Some(PADDED_Q10_14_SHIFT);
-                        decoded = Some(shifted);
+                        decoded = Some(compatibility.snap(
+                            shifted,
+                            scheduler.nominal_frames_per_packet(),
+                            service_us,
+                        ));
+                        newest = decoded;
+                        counters.record_valid_bytes(bytes);
+                        Outcome::Valid
+                    } else if compatibility.snap_to_nominal {
+                        // ALSA shifts the value into -25%..+50% and then snaps
+                        // it (endpoint.c:1894-1928): a report out of our window
+                        // is beyond 1/128, so it becomes nominal and accepted.
+                        decoded = Some(compatibility.snapped_nominal(
+                            frames,
+                            scheduler.nominal_frames_per_packet(),
+                            service_us,
+                        ));
                         newest = decoded;
                         counters.record_valid_bytes(bytes);
                         Outcome::Valid
                     } else {
+                        let raw_frames = frames / 2f64.powi(locked_shift.unwrap_or(0));
+                        counters.alive_report |=
+                            rejected_report_is_alive(raw_frames, scheduler, shifts);
                         if shift_eligible {
                             // endpoint.c:1918-1923: out of range, maybe the
                             // shift is wrong; detect again on the next report.
@@ -1617,16 +1894,49 @@ fn inspect_feedback_packets_with_compatibility(
                         Outcome::RateOutOfRange
                     }
                 }
+                Some(report)
+                    if compatibility.snap_to_nominal && report.0.ceil() > max_frames as f64 =>
+                {
+                    // endpoint.c:1914-1930: the snapped nominal rate fits
+                    // (admission requires ceil(nominal) frames).
+                    decoded = Some(compatibility.snap(
+                        report,
+                        scheduler.nominal_frames_per_packet(),
+                        service_us,
+                    ));
+                    newest = decoded.filter(|(frames, _)| frames.ceil() <= max_frames as f64);
+                    if newest.is_some() {
+                        counters.record_valid_bytes(bytes);
+                        Outcome::Valid
+                    } else {
+                        // Within 1/128, so not snapped, yet over capacity:
+                        // the same as the generic capacity arm below.
+                        if shift_eligible {
+                            counters.feedback_shift = None;
+                        }
+                        counters.alive_report = true;
+                        Outcome::PacketCapacityExceeded
+                    }
+                }
                 Some((frames, _)) if frames.ceil() > max_frames as f64 => {
                     if shift_eligible {
                         counters.feedback_shift = None;
                     }
+                    // Plausible but unrepresentable: ALSA caps freqmax to
+                    // wMaxPacketSize (endpoint.c:1172-1180) and keeps the
+                    // previous rate. The pipe is alive (ISO-2).
+                    counters.alive_report = true;
                     Outcome::PacketCapacityExceeded
                 }
-                Some(_) => {
+                Some(report) => {
                     if shift_eligible && locked_shift.is_none() {
                         counters.feedback_shift = Some(0);
                     }
+                    decoded = Some(compatibility.snap(
+                        report,
+                        scheduler.nominal_frames_per_packet(),
+                        service_us,
+                    ));
                     newest = decoded;
                     counters.record_valid_bytes(bytes);
                     Outcome::Valid
@@ -1676,6 +1986,38 @@ fn inspect_feedback_packets_with_compatibility(
                 trace.record(crate::FeedbackTraceEvent::ExplicitPacket { index, sample });
             }
         }
+    }
+    // ISO-4: lock a high-speed shift only after SERVICE_INTERVAL_CONFIRMATIONS
+    // consecutive completions agree on it, counted once per completion. A
+    // conforming report or an out-of-window one restarts the proof.
+    if newest.is_some() {
+        counters.shift_candidate = None;
+        counters.shift_confirmations = 0;
+    } else if let Some((shift, shifted, bytes)) =
+        newest_shift_candidate.filter(|_| !conflicting_report)
+    {
+        if counters.shift_candidate == Some(shift) {
+            counters.shift_confirmations = counters.shift_confirmations.saturating_add(1);
+        } else {
+            counters.shift_candidate = Some(shift);
+            counters.shift_confirmations = 1;
+        }
+        if counters.shift_confirmations >= SERVICE_INTERVAL_CONFIRMATIONS {
+            counters.feedback_shift = Some(shift);
+            counters.shift_candidate = None;
+            counters.shift_confirmations = 0;
+            counters.record_valid_bytes(bytes);
+            newest = Some(shifted);
+            log_info!(
+                "[USB] Explicit feedback format inferred: power-of-two shift {} ({}-byte reports, {} matching completions)",
+                shift,
+                bytes.len(),
+                SERVICE_INTERVAL_CONFIRMATIONS
+            );
+        }
+    } else if conflicting_report {
+        counters.shift_candidate = None;
+        counters.shift_confirmations = 0;
     }
     if counters.selected_timebase.is_none() {
         if newest.is_some() {
@@ -1817,41 +2159,17 @@ pub(super) fn pump_feedback_transfers(
             return Err(fault);
         }
         match status {
-            LIBUSB_TRANSFER_COMPLETED => {
-                if let Some((frames, rate)) = report {
-                    // A report delivered beyond the old lease cannot restart it.
-                    // Use callback time: a timely report processed slightly late is valid.
-                    if !health.report_is_timely(completed_at, started_at, counters.last_report_at) {
-                        return Err(FeedbackFault::Transfer(
-                            "explicit feedback report arrived after its terminal deadline".into(),
-                        ));
-                    }
-                    if scheduler.update_feedback_frames_per_packet(frames) {
-                        if let Some(trace) = &counters.trace {
-                            if let Some(event) =
-                                applied_feedback_trace(scheduler, frames, data_service_interval_us)
-                            {
-                                trace.record(event);
-                            }
-                        }
-                        counters.reports = counters.reports.saturating_add(1);
-                        // Completion callbacks can run out of order. Never
-                        // regress the last-report timestamp in that case.
-                        counters.last_report_at = Some(
-                            counters
-                                .last_report_at
-                                .map_or(completed_at, |last| last.max(completed_at)),
-                        );
-                        counters.last_frames_per_packet = Some(frames);
-                        counters.last_estimated_sample_rate = Some(rate);
-                        if counters.reports == 1 || counters.reports % 128 == 0 {
-                            dev_eprintln!("[USB] Explicit feedback endpoint=0x{:02x} bytes={:02x?} framesPerOutService={:.6} rateHz={:.3} perServiceQuirk={} empty={} malformed={} rateRejected={}",
-                                slot.endpoint.address, &counters.last_report_bytes[..counters.last_report_len],
-                                frames, rate, per_service, counters.empty_polls, counters.malformed, counters.rate_rejected);
-                        }
-                    }
-                }
-            }
+            LIBUSB_TRANSFER_COMPLETED => record_completed_feedback(
+                report,
+                completed_at,
+                scheduler,
+                data_service_interval_us,
+                per_service,
+                counters,
+                health,
+                started_at,
+                slot.endpoint.address,
+            )?,
             LIBUSB_TRANSFER_TIMED_OUT => {
                 counters.timeouts = counters.timeouts.saturating_add(1);
             }
@@ -1877,12 +2195,80 @@ pub(super) fn pump_feedback_transfers(
     Ok(())
 }
 
+/// Apply the newest report of one successfully completed feedback transfer.
+fn record_completed_feedback(
+    report: Option<(f64, f64)>,
+    completed_at: Instant,
+    scheduler: &mut IsoPacketScheduler,
+    data_service_interval_us: u32,
+    per_service: bool,
+    counters: &mut FeedbackCounters,
+    health: ExplicitFeedbackHealth,
+    started_at: Instant,
+    endpoint_address: u8,
+) -> Result<(), FeedbackFault> {
+    let lease = counters.lease_renewed_at();
+    let Some((frames, rate)) = report else {
+        // ISO-2: a live but unadopted report renews only the terminal lease.
+        // The rate stays at the last valid report or nominal, lock and
+        // bit-perfect stay withheld, and FeedbackStale still fires.
+        if counters.alive_report && health.report_is_timely(completed_at, started_at, lease) {
+            counters.last_alive_at =
+                Some(lease.map_or(completed_at, |last| last.max(completed_at)));
+            counters.alive_only_completions = counters.alive_only_completions.saturating_add(1);
+            if counters.alive_only_completions == 1 || counters.alive_only_completions % 1024 == 0 {
+                log_warn!(
+                    "[USB] Explicit feedback endpoint 0x{:02x} reports a rate that cannot be applied (packet capacity or rate window; {} completions); holding the last valid or nominal rate",
+                    endpoint_address,
+                    counters.alive_only_completions
+                );
+            }
+        }
+        return Ok(());
+    };
+    // A report delivered beyond the old lease cannot restart it.
+    // Use callback time: a timely report processed slightly late is valid.
+    if !health.report_is_timely(completed_at, started_at, lease) {
+        return Err(FeedbackFault::Transfer(
+            "explicit feedback report arrived after its terminal deadline".into(),
+        ));
+    }
+    if scheduler.update_feedback_frames_per_packet(frames) {
+        if let Some(trace) = &counters.trace {
+            if let Some(event) = applied_feedback_trace(scheduler, frames, data_service_interval_us)
+            {
+                trace.record(event);
+            }
+        }
+        counters.reports = counters.reports.saturating_add(1);
+        // Completion callbacks can run out of order. Never
+        // regress the last-report timestamp in that case.
+        counters.last_report_at = Some(
+            counters
+                .last_report_at
+                .map_or(completed_at, |last| last.max(completed_at)),
+        );
+        counters.last_frames_per_packet = Some(frames);
+        counters.last_estimated_sample_rate = Some(rate);
+        if counters.reports == 1 || counters.reports % 128 == 0 {
+            dev_eprintln!("[USB] Explicit feedback endpoint=0x{:02x} bytes={:02x?} framesPerOutService={:.6} rateHz={:.3} perServiceQuirk={} empty={} malformed={} rateRejected={}",
+                endpoint_address, &counters.last_report_bytes[..counters.last_report_len],
+                frames, rate, per_service, counters.empty_polls, counters.malformed, counters.rate_rejected);
+        }
+    }
+    Ok(())
+}
+
 /// Deadlines are measured from the first active transfer or the last actual rate.
 /// Empty successful polls and transport retries do not refresh that epoch.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ExplicitFeedbackHealth {
     pub(super) warning: Duration,
     pub(super) terminal: Duration,
+    /// Whether the terminal deadline ends the stream. It does not on a
+    /// MaxPacketsOnly endpoint, where feedback no longer sizes packets
+    /// ([`Self::diagnostic_only`]).
+    fatal: bool,
 }
 impl ExplicitFeedbackHealth {
     pub(super) fn new(poll_us: u32, refresh: Option<u8>) -> Self {
@@ -1895,7 +2281,24 @@ impl ExplicitFeedbackHealth {
         Self {
             warning: Duration::from_millis(USB_FEEDBACK_STALE_WARN_MS).max(cadence * 3),
             terminal: Duration::from_secs(1).max(cadence * 6),
+            fatal: true,
         }
+    }
+    /// ISO-6: on a MaxPacketsOnly endpoint every packet carries
+    /// wMaxPacketSize worth of frames (Linux `fill_max`, `endpoint.c`
+    /// 163-200), so explicit feedback no longer sizes the packets, and Linux
+    /// never ends a stream because its feedback stopped. The deadlines then
+    /// stay diagnostics (stale, unlocked, `FeedbackStale`): the terminal one
+    /// never ends the stream, and a report after it is adopted again.
+    pub(super) fn diagnostic_only(self) -> Self {
+        Self {
+            fatal: false,
+            ..self
+        }
+    }
+    /// Whether an expired terminal deadline ends the stream.
+    pub(super) fn ends_stream(&self, terminal_expired: bool) -> bool {
+        terminal_expired && self.fatal
     }
     fn report_is_timely(
         &self,
@@ -1903,8 +2306,24 @@ impl ExplicitFeedbackHealth {
         started: Instant,
         previous: Option<Instant>,
     ) -> bool {
-        completed.saturating_duration_since(previous.unwrap_or(started)) < self.terminal
+        !self.fatal
+            || completed.saturating_duration_since(previous.unwrap_or(started)) < self.terminal
     }
+    /// (locked, stale, terminal) for the output loop. Lock and stale follow
+    /// the last adopted report; the terminal deadline follows the last report
+    /// that proved the pipe alive (ISO-2), so a device whose every report is
+    /// plausible but unrepresentable keeps playing at the held rate.
+    pub(super) fn counters_state(
+        &self,
+        now: Instant,
+        started: Instant,
+        counters: &FeedbackCounters,
+    ) -> (bool, bool, bool) {
+        let (locked, stale, _) = self.state(now, started, counters.last_report_at);
+        let (_, _, terminal) = self.state(now, started, counters.lease_renewed_at());
+        (locked, stale, terminal)
+    }
+
     pub(super) fn state(
         &self,
         now: Instant,
@@ -2130,6 +2549,38 @@ pub(super) fn timed_out_packet_results(
 mod explicit_feedback_tests {
     use super::*;
 
+    // Task 1 (ISO-2) lease across a FORCE_IFACE_RESET restart of the pipe.
+    #[test]
+    fn an_interface_reset_restarts_the_feedback_lease_like_a_fresh_start() {
+        let health = ExplicitFeedbackHealth::new(1_000, None);
+        assert_eq!(health.terminal, Duration::from_secs(1));
+        let started = Instant::now();
+        let mut counters = FeedbackCounters {
+            last_report_at: Some(started + Duration::from_millis(100)),
+            last_alive_at: Some(started + Duration::from_millis(150)),
+            ..Default::default()
+        };
+        // The flush lands at 950 ms; the cancellations, alt 0, alt N and the
+        // interface delays take 300 ms before the pipe is resubmitted.
+        let restarted = started + Duration::from_millis(1_250);
+        let first_report = restarted + Duration::from_millis(20);
+        assert!(
+            health.counters_state(first_report, started, &counters).2,
+            "measured from the old lease, the reset's gap expires the deadline"
+        );
+        counters.restart_lease();
+        let (locked, stale, terminal) = health.counters_state(first_report, restarted, &counters);
+        assert!(!terminal && !stale, "a fresh lease");
+        assert!(!locked, "no lock until the restarted pipe reports");
+        assert!(health.report_is_timely(first_report, restarted, counters.lease_renewed_at()));
+        // A restarted pipe that never reports still fails one terminal later.
+        assert!(
+            health
+                .counters_state(restarted + health.terminal, restarted, &counters)
+                .2
+        );
+    }
+
     fn q16(frames: f64) -> [u8; 4] {
         ((frames * 65536.0).round() as u32).to_le_bytes()
     }
@@ -2321,6 +2772,170 @@ mod explicit_feedback_tests {
         }
     }
 
+    /// Feed `count` single-report completions; return each selected report.
+    fn completions(
+        bytes: &[u8],
+        count: usize,
+        scheduler: &IsoPacketScheduler,
+        service: u32,
+        speed: Speed,
+        max_frames: usize,
+        counters: &mut FeedbackCounters,
+    ) -> Vec<Option<(f64, f64)>> {
+        (0..count)
+            .map(|_| {
+                select_feedback_report(
+                    bytes,
+                    [(0, bytes.len(), bytes.len())],
+                    scheduler,
+                    service,
+                    speed,
+                    max_frames,
+                    false,
+                    counters,
+                )
+            })
+            .collect()
+    }
+
+    /// ISO-4: ALSA's power-of-two search (references/linux/sound/usb/
+    /// endpoint.c:1894-1908) locks these high-speed formats on the first
+    /// report. Here each needs three confirming completions, like the
+    /// OUT-service inference, and then stays locked.
+    #[test]
+    fn high_speed_per_frame_and_three_byte_reports_lock_after_three_completions() {
+        for (case, bytes, service, max_frames, expected, shift) in [
+            // (a) 125 us data endpoint, 16.16 per 1 ms frame: 8x high.
+            ("a", q16(48.0).to_vec(), 125, 8, 6.0, -3),
+            // (b) 3-byte 10.14 per 1 ms frame on high speed: 8x high.
+            ("b", vec![0x00, 0x00, 0x0c], 125, 8, 6.0, -3),
+            // (c) bInterval 4 (1 ms) with no clock readback: 16.16 per OUT
+            // service interval, 8x high as frames per microframe.
+            ("c", q16(48.0).to_vec(), 1_000, 64, 48.0, -3),
+            // ISO2-4: full-speed 10.14 per 1 ms frame in 4 bytes reads 2x
+            // high (48 << 14 is 12.0 as 16.16 per microframe). Away from
+            // 250 us, where -1 is also 16.16 per OUT service interval, it
+            // names only this encoding.
+            ("d", q16(12.0).to_vec(), 125, 16, 6.0, -1),
+            ("e", q16(12.0).to_vec(), 500, 64, 24.0, -1),
+            ("f", q16(12.0).to_vec(), 1_000, 128, 48.0, -1),
+        ] {
+            let scheduler = scheduler(service);
+            let mut counters = FeedbackCounters::default();
+            assert!(!counters.infer_service_interval);
+            let selected = completions(
+                &bytes,
+                5,
+                &scheduler,
+                service,
+                Speed::High,
+                max_frames,
+                &mut counters,
+            );
+            assert_eq!(selected[..2], [None, None], "case {case}");
+            for report in &selected[2..] {
+                let (frames, rate) = report.expect(case);
+                assert!((frames - expected).abs() < 1e-9, "case {case}: {frames}");
+                assert!((rate - 48_000.0).abs() < 1e-6, "case {case}: {rate}");
+            }
+            assert_eq!(counters.feedback_shift, Some(shift), "case {case}");
+        }
+        // At 250 us, -1 is also per-OUT-service units, so it still needs the
+        // readback-proven inference (see the AP80 Pro-X test); ruling 2.
+        let scheduler = scheduler(250);
+        let mut counters = FeedbackCounters::default();
+        let selected = completions(
+            &q16(12.0),
+            6,
+            &scheduler,
+            250,
+            Speed::High,
+            16,
+            &mut counters,
+        );
+        assert!(selected.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn widened_shift_search_keeps_the_safety_window_and_needs_consistent_proof() {
+        // A single 8x report among valid ones never rescales the clock.
+        let scheduler = scheduler(125);
+        let mut counters = FeedbackCounters::default();
+        for _ in 0..4 {
+            completions(
+                &q16(48.0),
+                1,
+                &scheduler,
+                125,
+                Speed::High,
+                8,
+                &mut counters,
+            );
+            completions(&q16(6.0), 1, &scheduler, 125, Speed::High, 8, &mut counters);
+        }
+        assert_eq!(counters.feedback_shift, Some(0));
+        // An out-of-window report between candidates restarts the proof.
+        let mut counters = FeedbackCounters::default();
+        for bytes in [q16(48.0), q16(48.0), q16(4.8), q16(48.0), q16(48.0)] {
+            assert!(
+                completions(&bytes, 1, &scheduler, 125, Speed::High, 8, &mut counters)[0].is_none()
+            );
+        }
+        // A single -1 report among valid ones never rescales the clock either.
+        let mut counters = FeedbackCounters::default();
+        for _ in 0..4 {
+            completions(
+                &q16(12.0),
+                1,
+                &scheduler,
+                125,
+                Speed::High,
+                16,
+                &mut counters,
+            );
+            completions(
+                &q16(6.0),
+                1,
+                &scheduler,
+                125,
+                Speed::High,
+                16,
+                &mut counters,
+            );
+        }
+        assert_eq!(counters.feedback_shift, Some(0));
+        // Full speed has no per-microframe ambiguity: -3 is never adopted.
+        let full = IsoPacketScheduler::new(48_000, 8, 1_000);
+        let mut counters = FeedbackCounters::default();
+        let selected = completions(&q16(384.0), 6, &full, 1_000, Speed::Full, 64, &mut counters);
+        assert!(selected.iter().all(Option::is_none));
+        // The unverified-clock window still applies after the shift: 8 x 1.05.
+        let unverified = scheduler.clone().with_verified_clock(false);
+        let mut counters = FeedbackCounters::default();
+        let selected = completions(
+            &q16(48.0 * 1.05),
+            6,
+            &unverified,
+            125,
+            Speed::High,
+            8,
+            &mut counters,
+        );
+        assert!(selected.iter().all(Option::is_none));
+        // Capacity still applies after the shift.
+        let mut counters = FeedbackCounters::default();
+        let selected = completions(
+            &q16(48.0 * 1.1),
+            6,
+            &scheduler,
+            125,
+            Speed::High,
+            6,
+            &mut counters,
+        );
+        assert!(selected.iter().all(Option::is_none));
+    }
+
     #[test]
     fn feedback_shift_detection_keeps_native_formats_and_rejects_unplaceable_values() {
         let scheduler = scheduler(125);
@@ -2338,10 +2953,12 @@ mod explicit_feedback_tests {
             );
             (decoded, counters)
         };
-        // Three-byte Q10.14 and four-byte Q16.16 keep their exact decode.
+        // Three-byte Q10.14 and four-byte Q16.16 keep their exact decode. A
+        // high-speed 3-byte report now takes part in shift detection (ISO-4),
+        // so its plain decode locks shift 0 like a 4-byte one.
         let (decoded, counters) = native(&[0, 0x80, 1]);
         assert_eq!(decoded, Some((6.0, 48_000.0)));
-        assert_eq!(counters.feedback_shift, None);
+        assert_eq!(counters.feedback_shift, Some(0));
         let (decoded, counters) = native(&q16(6.0));
         assert_eq!(decoded, Some((6.0, 48_000.0)));
         assert_eq!(counters.feedback_shift, Some(0));
@@ -2482,6 +3099,103 @@ mod explicit_feedback_tests {
         }
     }
 
+    /// ISO-1: a full-speed UAC1 asynchronous sink whose standard synch endpoint
+    /// declares wMaxPacketSize = 3 (UAC1 §3.7.2.2: "a 3-byte data packet").
+    /// usb_submit_urb refuses an iso packet longer than the endpoint maximum.
+    fn full_speed_uac1_three_byte_feedback_pipe() -> FeedbackEndpoint {
+        FeedbackEndpoint {
+            refresh: 1,
+            address: 0x81,
+            transfer_type: TransferType::Isochronous,
+            interval: 1,
+            service_interval_us: 1_000,
+            max_packet_bytes: 3,
+        }
+    }
+
+    #[test]
+    fn three_byte_full_speed_feedback_requests_three_byte_packets_and_decodes_10_14() {
+        let endpoint = full_speed_uac1_three_byte_feedback_pipe();
+        let transfers =
+            FeedbackTransfers::new(endpoint, Speed::Full, 16, FeedbackCompatibility::default())
+                .unwrap();
+        assert!(!transfers.slots.is_empty());
+        for slot in &transfers.slots {
+            assert_eq!(slot.packet_bytes, 3, "never above wMaxPacketSize");
+        }
+        // 48 kHz at full speed: 48 frames per 1 ms frame in 10.14 (48 << 14).
+        let report = [0x00, 0x00, 0x0c];
+        let scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+        let mut counters = FeedbackCounters::default();
+        assert_eq!(
+            select_feedback_report(
+                &report,
+                [(0, 3, 3)],
+                &scheduler,
+                1_000,
+                Speed::Full,
+                49,
+                false,
+                &mut counters
+            ),
+            Some((48.0, 48_000.0))
+        );
+    }
+
+    #[test]
+    fn feedback_request_never_exceeds_the_endpoint_and_keeps_four_and_eight_byte_reports() {
+        for (speed, max_packet_bytes, expected) in [
+            (Speed::Full, 4, 4),
+            (Speed::High, 4, 4),
+            (Speed::High, 3, 3),
+            // endpoint.c:400 min(4u, ep->syncmaxsize): a larger HS endpoint
+            // still gets one 16.16 report per packet.
+            (Speed::High, 8, 4),
+            (Speed::Full, 64, 4),
+            // Enhanced SuperSpeed Q32.32 (USB 3.2 §4.4.8.4.1) keeps 8 bytes.
+            (Speed::Super, 8, 8),
+            (Speed::SuperPlus, 8, 8),
+            (Speed::Super, 4, 4),
+        ] {
+            let endpoint = FeedbackEndpoint {
+                max_packet_bytes,
+                ..feedback_pipe()
+            };
+            let transfers =
+                FeedbackTransfers::new(endpoint, speed, 16, FeedbackCompatibility::default())
+                    .unwrap();
+            for slot in &transfers.slots {
+                assert_eq!(
+                    slot.packet_bytes, expected,
+                    "{speed:?} wMaxPacketSize={max_packet_bytes}"
+                );
+            }
+        }
+        // Interrupt feedback (no ALSA equivalent). ISO2-5: a 3-byte endpoint
+        // gets exactly one 3-byte packet; a full packet is not a short packet,
+        // so a 4-byte request would stay open and overflow on the next report.
+        // Wider endpoints keep their established request, ended by the short
+        // 3- or 4-byte report.
+        for (max_packet_bytes, expected) in [(3, 3), (4, 4), (8, 8), (64, 64)] {
+            let interrupt = FeedbackEndpoint {
+                transfer_type: TransferType::Interrupt,
+                max_packet_bytes,
+                ..feedback_pipe()
+            };
+            let transfers = FeedbackTransfers::new(
+                interrupt,
+                Speed::Full,
+                16,
+                FeedbackCompatibility::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                transfers.slots[0].packet_bytes, expected,
+                "interrupt wMaxPacketSize={max_packet_bytes}"
+            );
+        }
+    }
+
     #[test]
     fn physical_pcm_and_three_native_dsd_vectors_use_proven_universal_timebase() {
         // AP80 Pro-X physical captures: PCM44.1, native DSD64/128/256.
@@ -2581,6 +3295,93 @@ mod explicit_feedback_tests {
         )
     }
 
+    /// ISO-7: references/linux/sound/usb/quirks.c:2209-2217 sets snap_fb_quirk
+    /// on the Mayflower ARC AMP (0493:4170) sync endpoint, and
+    /// endpoint.c:1914-1928 replaces any report beyond +/-1/128 of nominal
+    /// with nominal. Its firmware can stick at nominal+1 sample per frame.
+    #[test]
+    fn mayflower_arc_amp_snaps_implausible_feedback_to_nominal() {
+        let mayflower = || {
+            FeedbackCompatibility::for_device(
+                0x0493,
+                0x4170,
+                Speed::High,
+                feedback_pipe(),
+                48_000,
+                crate::quirk::QuirkPolicy::SourceBacked,
+            )
+        };
+        // HS 48 kHz: 6 frames per microframe; nominal+1 per 1 ms frame is
+        // 6.125, inside the 7/8..3/2 window but beyond 1/128.
+        for (report, max_frames, expected) in [
+            (q16(6.125), 7, (6.0, 48_000.0)),
+            // Within 1/128 (0.78 %) of nominal: kept as reported.
+            (q16(6.03), 7, (6.03, 48_240.0)),
+            // Out of the window: snapped to nominal and applied, as in ALSA.
+            // (4x high: shift -2 names no encoding. A 2x or 8x report is a
+            // shift candidate, ISO-4/ISO2-4, and needs three completions.)
+            (q16(24.0), 32, (6.0, 48_000.0)),
+            // Over capacity: the nominal rate it is snapped to fits.
+            (q16(6.1), 6, (6.0, 48_000.0)),
+        ] {
+            let (frames, rate) =
+                compatible_report(&report, 125, max_frames, false, &mut mayflower())
+                    .unwrap_or_else(|| panic!("{report:02x?}"));
+            assert!((frames - expected.0).abs() < 1e-4, "{frames}");
+            assert!((rate - expected.1).abs() < 1.0, "{rate}");
+        }
+        // Within 1/128 but over capacity: not snapped and not adopted, but
+        // the pipe is alive (ISO-2), as in the generic capacity arm.
+        let mut compatibility = mayflower();
+        let mut counters = FeedbackCounters {
+            feedback_shift: Some(0),
+            ..Default::default()
+        };
+        assert!(select_feedback_report_with_compatibility(
+            &q16(6.01),
+            [(0, 4, 4)],
+            &scheduler(125),
+            125,
+            Speed::High,
+            6,
+            false,
+            &mut counters,
+            &mut compatibility,
+        )
+        .is_none());
+        assert!(counters.alive_report);
+        assert_eq!(counters.feedback_shift, None);
+        // Source-backed and hardware-unverified: the default VerifiedOnly
+        // policy keeps the shared rules on the Mayflower too.
+        let mut verified_only = FeedbackCompatibility::for_device(
+            0x0493,
+            0x4170,
+            Speed::High,
+            feedback_pipe(),
+            48_000,
+            crate::quirk::QuirkPolicy::VerifiedOnly,
+        );
+        assert_eq!(
+            compatible_report(&q16(6.125), 125, 7, false, &mut verified_only),
+            Some((6.125, 49_000.0))
+        );
+        // Exact identity only: a sibling product keeps the shared rules.
+        for (vendor, product) in [(0x0493, 0x4171), (0x0494, 0x4170)] {
+            let mut other = FeedbackCompatibility::for_device(
+                vendor,
+                product,
+                Speed::High,
+                feedback_pipe(),
+                48_000,
+                crate::quirk::QuirkPolicy::SourceBacked,
+            );
+            assert_eq!(
+                compatible_report(&q16(6.125), 125, 7, false, &mut other),
+                Some((6.125, 49_000.0))
+            );
+        }
+    }
+
     #[test]
     fn shared_release_keeps_device_specific_feedback_profiles_inactive() {
         for (vendor, product) in [(0x0644, 0x8038), (0x1852, 0x5034), (0x23ba, 1)] {
@@ -2590,6 +3391,7 @@ mod explicit_feedback_tests {
                 Speed::High,
                 feedback_pipe(),
                 48_000,
+                crate::quirk::QuirkPolicy::SourceBacked,
             );
             assert!(compatibility.tenor_nominal_q16.is_none());
             assert_eq!(compatibility.startup_packets_remaining, 0);
@@ -2612,6 +3414,7 @@ mod explicit_feedback_tests {
         let mut compatibility = FeedbackCompatibility {
             tenor_nominal_q16: Some(0x60000),
             startup_packets_remaining: 0,
+            ..Default::default()
         };
         for raw in [0, 1, 0xf0060000, 0x80000] {
             assert!(
@@ -2641,6 +3444,7 @@ mod explicit_feedback_tests {
         let mut tenor = FeedbackCompatibility {
             tenor_nominal_q16: Some(0x60000),
             startup_packets_remaining: 0,
+            ..Default::default()
         };
         let mut counters = FeedbackCounters {
             infer_service_interval: true,
@@ -2666,6 +3470,7 @@ mod explicit_feedback_tests {
         let mut playback = FeedbackCompatibility {
             tenor_nominal_q16: None,
             startup_packets_remaining: 4,
+            ..Default::default()
         };
         let mut counters = FeedbackCounters {
             infer_service_interval: true,
@@ -2721,6 +3526,7 @@ mod explicit_feedback_tests {
         let mut compatibility = FeedbackCompatibility {
             tenor_nominal_q16: None,
             startup_packets_remaining: 4,
+            ..Default::default()
         };
         let mut counters = FeedbackCounters::default();
         let prior_lock = Instant::now();
@@ -2792,6 +3598,7 @@ mod explicit_feedback_tests {
         let fresh = FeedbackCompatibility {
             tenor_nominal_q16: None,
             startup_packets_remaining: 4,
+            ..Default::default()
         };
         assert_eq!(fresh.startup_packets_remaining, 4);
     }
@@ -2801,6 +3608,7 @@ mod explicit_feedback_tests {
         let mut compatibility = FeedbackCompatibility {
             tenor_nominal_q16: None,
             startup_packets_remaining: 4,
+            ..Default::default()
         };
         let mut counters = FeedbackCounters::default();
         assert!(select_feedback_report_with_compatibility(
@@ -2835,8 +3643,14 @@ mod explicit_feedback_tests {
                 },
             ),
         ] {
-            let mut compatibility =
-                FeedbackCompatibility::for_device(vendor, 1, Speed::High, pipe, 48_000);
+            let mut compatibility = FeedbackCompatibility::for_device(
+                vendor,
+                1,
+                Speed::High,
+                pipe,
+                48_000,
+                crate::quirk::QuirkPolicy::SourceBacked,
+            );
             assert_eq!(
                 compatible_report(&q16(6.0), 125, 7, false, &mut compatibility),
                 Some((6.0, 48_000.0))
@@ -2994,13 +3808,14 @@ mod explicit_feedback_tests {
 
     #[test]
     fn iso_feedback_has_no_transfer_timeout_but_interrupt_feedback_does() {
-        let iso = FeedbackTransferSlot::new(feedback_pipe(), 8).unwrap();
+        let iso = FeedbackTransferSlot::new(feedback_pipe(), 8, 4).unwrap();
         let interrupt = FeedbackTransferSlot::new(
             FeedbackEndpoint {
                 transfer_type: TransferType::Interrupt,
                 ..feedback_pipe()
             },
             1,
+            4,
         )
         .unwrap();
         assert_eq!(iso.timeout_ms, 0);
@@ -3009,8 +3824,13 @@ mod explicit_feedback_tests {
 
     #[test]
     fn timeout_and_cancelled_sibling_become_eligible_for_feedback_resubmit() {
-        let mut transfers =
-            FeedbackTransfers::new(feedback_pipe(), 4, FeedbackCompatibility::default()).unwrap();
+        let mut transfers = FeedbackTransfers::new(
+            feedback_pipe(),
+            Speed::High,
+            4,
+            FeedbackCompatibility::default(),
+        )
+        .unwrap();
         let completed = Instant::now();
         let retry = completed + Duration::from_millis(5);
         let mut counters = FeedbackCounters::default();
@@ -3035,8 +3855,13 @@ mod explicit_feedback_tests {
 
     #[test]
     fn second_poll_submit_failure_retries_without_losing_the_active_poll() {
-        let mut transfers =
-            FeedbackTransfers::new(feedback_pipe(), 4, FeedbackCompatibility::default()).unwrap();
+        let mut transfers = FeedbackTransfers::new(
+            feedback_pipe(),
+            Speed::High,
+            4,
+            FeedbackCompatibility::default(),
+        )
+        .unwrap();
         assert_eq!(transfers.slots.len(), 2);
         let mut counters = FeedbackCounters::default();
         transfers.slots[0].last_submit_status = Some(0);
@@ -3184,8 +4009,10 @@ mod explicit_feedback_tests {
         let compatibility = FeedbackCompatibility {
             tenor_nominal_q16: None,
             startup_packets_remaining: 4,
+            ..Default::default()
         };
-        let mut transfers = FeedbackTransfers::new(endpoint, 4, compatibility).unwrap();
+        let mut transfers =
+            FeedbackTransfers::new(endpoint, Speed::High, 4, compatibility).unwrap();
         assert_eq!(transfers.slots.len(), 2);
         assert_eq!(transfers.slots[0].packet_count, 2);
         transfers.pending.extend([0, 1]);
@@ -3276,7 +4103,8 @@ mod explicit_feedback_tests {
             ..feedback_pipe()
         };
         let mut transfers =
-            FeedbackTransfers::new(endpoint, 4, FeedbackCompatibility::default()).unwrap();
+            FeedbackTransfers::new(endpoint, Speed::Super, 4, FeedbackCompatibility::default())
+                .unwrap();
         let mut counters = FeedbackCounters::default();
         let report = (6u64 << 32).to_le_bytes();
         let slot = &mut transfers.slots[1];
@@ -3328,7 +4156,9 @@ mod explicit_feedback_tests {
             diagnostics: Some(crate::ExplicitFeedbackDiagnostics::default()),
             ..Default::default()
         };
-        let rate = q16(48.0);
+        // 0.79 x nominal: out of range under every accepted shift. (An exact
+        // 8x report is now a per-frame format candidate, ISO-4.)
+        let rate = q16(4.75);
         assert!(select_feedback_report(
             &rate,
             [(0, 4, 4)],
@@ -3376,7 +4206,7 @@ mod explicit_feedback_tests {
         };
         assert_eq!(
             sample(Outcome::RateOutOfRange).decoded_rate_hz,
-            Some(384_000.0)
+            Some(38_000.0)
         );
         assert_eq!(sample(Outcome::RateOutOfRange).raw_bytes(), rate);
         assert_eq!(
@@ -3398,7 +4228,8 @@ mod explicit_feedback_tests {
             diagnostics: Some(crate::ExplicitFeedbackDiagnostics::default()),
             ..Default::default()
         };
-        let report = q16(48.0);
+        // 0.8 x nominal, unplaceable under any accepted shift.
+        let report = q16(4.8);
         select_feedback_report(
             &report,
             [(0, 4, 4)],
@@ -3713,6 +4544,201 @@ mod explicit_feedback_tests {
         );
     }
 
+    /// Feed one feedback completion per 8 ms through the production intake and
+    /// lease accounting; return (locked, stale, terminal) after each.
+    fn run_feedback_completions(
+        report: &[u8],
+        actual: usize,
+        steps: std::ops::RangeInclusive<u64>,
+        scheduler: &mut IsoPacketScheduler,
+        counters: &mut FeedbackCounters,
+        start: Instant,
+    ) -> Vec<(u64, (bool, bool, bool))> {
+        let health = ExplicitFeedbackHealth::new(1_000, None);
+        steps
+            .map(|step| {
+                let now = start + Duration::from_millis(8 * step);
+                let selected = select_feedback_report(
+                    report,
+                    [(0, report.len(), actual)],
+                    scheduler,
+                    1_000,
+                    Speed::Full,
+                    48,
+                    false,
+                    counters,
+                );
+                record_completed_feedback(
+                    selected, now, scheduler, 1_000, false, counters, health, start, 0x81,
+                )
+                .unwrap();
+                (8 * step, health.counters_state(now, start, counters))
+            })
+            .collect()
+    }
+
+    /// ISO-2: FS 48 kHz/16-bit stereo on a 192-byte endpoint holds exactly 48
+    /// frames. A slightly fast DAC reports 48.0005, which needs 49 frames, so
+    /// every report fails capacity (ALSA: f > freqmax, endpoint.c:1930-1943,
+    /// keeps the previous / nominal freqm). The device is alive and reporting:
+    /// the stream must keep playing at nominal, stale and unlocked.
+    #[test]
+    fn continuous_over_capacity_reports_keep_the_stream_alive_at_nominal_pacing() {
+        let start = Instant::now();
+        let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+        let mut counters = FeedbackCounters::default();
+        let states = run_feedback_completions(
+            &q16(48.0005),
+            4,
+            1..=320,
+            &mut scheduler,
+            &mut counters,
+            start,
+        );
+        for (ms, (locked, _, terminal)) in &states {
+            assert!(!locked, "an unadopted report never locks ({ms} ms)");
+            assert!(!terminal, "live reports keep the lease ({ms} ms)");
+        }
+        // Surfaced: FeedbackStale fires and bit-perfect is withheld.
+        assert!(states.iter().any(|(_, (_, stale, _))| *stale));
+        assert_eq!(counters.reports, 0);
+        assert!(counters.rate_rejected >= 320);
+        assert!(scheduler.applied_feedback_frames_per_packet().is_none());
+
+        // When the reports genuinely stop, the 1 s deadline still applies,
+        // measured from the last live report.
+        let last_live = start + Duration::from_millis(8 * 320);
+        let health = ExplicitFeedbackHealth::new(1_000, None);
+        assert!(
+            !health
+                .counters_state(last_live + Duration::from_millis(900), start, &counters)
+                .2
+        );
+        assert!(
+            health
+                .counters_state(last_live + Duration::from_secs(1), start, &counters)
+                .2
+        );
+    }
+
+    /// ISO-2: which rejected reports prove the pipe alive.
+    #[test]
+    fn only_decodable_reports_in_alsas_window_count_as_alive() {
+        let unverified = IsoPacketScheduler::new(48_000, 4, 1_000).with_verified_clock(false);
+        for (report, alive) in [
+            // Inside ALSA's 7/8..3/2 but outside the unverified 0.97..1.03:
+            // the window that refuses a DAC running in another rate family
+            // (iso_packet_scheduler unverified_clock_rejects_adjacent_rate_family)
+            // must still let the deadline expire.
+            (q16(48.0 * 1.05), false),
+            // Padded Q10.14 (shift +2, an accepted encoding), 5 % fast.
+            (q16(12.0 * 1.05), false),
+            // Padded Q10.14 that passes the window: adopted, not merely alive.
+            (q16(12.0 * 1.01), false),
+            // ALSA's search lands at 0.75..0.875 of nominal: ALSA rejects it too.
+            (q16(48.0 * 0.8), false),
+            // Shift -1 names no feedback encoding at full speed.
+            (q16(96.0), false),
+        ] {
+            let mut counters = FeedbackCounters::default();
+            let _ = select_feedback_report(
+                &report,
+                [(0, 4, 4)],
+                &unverified,
+                1_000,
+                Speed::Full,
+                64,
+                false,
+                &mut counters,
+            );
+            assert_eq!(counters.alive_report, alive, "{report:02x?}");
+        }
+    }
+
+    /// ISO-2 review fix: with an unverified clock, a DAC that acknowledged SET
+    /// but runs in the adjacent rate family (44.1 kHz for 48 kHz, 0.919x) is
+    /// inside ALSA's 7/8..3/2 window yet must not keep the stream alive.
+    #[test]
+    fn unverified_clock_adjacent_rate_family_still_fails_at_the_deadline() {
+        for report in [q16(44.1), q16(48.0 * 48.0 / 44.1)] {
+            let start = Instant::now();
+            let mut scheduler =
+                IsoPacketScheduler::new(48_000, 4, 1_000).with_verified_clock(false);
+            let mut counters = FeedbackCounters::default();
+            let states =
+                run_feedback_completions(&report, 4, 1..=130, &mut scheduler, &mut counters, start);
+            let first_terminal = states
+                .iter()
+                .find(|(_, (_, _, terminal))| *terminal)
+                .map(|(ms, _)| *ms);
+            assert_eq!(first_terminal, Some(1_000), "{report:02x?}");
+            assert!(counters.last_alive_at.is_none());
+        }
+    }
+
+    /// ISO-2: once a representable report arrives after a long live-but-
+    /// unadopted spell, it is timely (the lease was renewed) and locks.
+    #[test]
+    fn a_valid_report_after_a_live_unadopted_spell_is_adopted() {
+        let start = Instant::now();
+        let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+        let mut counters = FeedbackCounters::default();
+        run_feedback_completions(
+            &q16(48.0005),
+            4,
+            1..=250,
+            &mut scheduler,
+            &mut counters,
+            start,
+        );
+        let states = run_feedback_completions(
+            &q16(47.999),
+            4,
+            251..=252,
+            &mut scheduler,
+            &mut counters,
+            start,
+        );
+        let (_, (locked, stale, terminal)) = states.last().copied().unwrap();
+        assert!(locked && !stale && !terminal);
+        assert_eq!(counters.reports, 2);
+        let applied = scheduler.applied_feedback_frames_per_packet().unwrap();
+        assert!((applied - 47.999).abs() < 0.0001, "{applied}");
+    }
+
+    /// ISO-2: a device that sends nothing, or only undecodable garbage, still
+    /// fails at the 1 s terminal deadline (decisions-clock §7).
+    #[test]
+    fn absent_or_undecodable_feedback_still_fails_at_the_deadline() {
+        for (report, actual) in [
+            // Empty successful polls.
+            (vec![0u8; 4], 0),
+            // A two-byte packet is no defined feedback encoding.
+            (vec![0x00, 0x30], 2),
+            // A value no accepted shift can bring near nominal.
+            (q16(0.0001).to_vec(), 4),
+            (q16(1000.0).to_vec(), 4),
+        ] {
+            let start = Instant::now();
+            let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+            let mut counters = FeedbackCounters::default();
+            let states = run_feedback_completions(
+                &report,
+                actual,
+                1..=130,
+                &mut scheduler,
+                &mut counters,
+                start,
+            );
+            let first_terminal = states
+                .iter()
+                .find(|(_, (_, _, terminal))| *terminal)
+                .map(|(ms, _)| *ms);
+            assert_eq!(first_terminal, Some(1_000), "{report:02x?}/{actual}");
+            assert!(counters.last_report_at.is_none());
+        }
+    }
+
     #[test]
     fn nominal_warmup_stale_recovery_and_terminal_deadline_follow_last_actual_report() {
         let health = ExplicitFeedbackHealth::new(1000, None);
@@ -3813,6 +4839,61 @@ mod explicit_feedback_tests {
         assert!(!health.report_is_timely(prior_good + health.terminal, start, Some(prior_good)));
     }
 
+    /// ISO-6 follow-up: on a MaxPacketsOnly endpoint the filled packets, not
+    /// the feedback, size every packet (`endpoint.c` 163-200), and Linux
+    /// never ends a stream because feedback stopped. The deadline is then a
+    /// diagnostic: it still reads as expired (stale, unlocked), it never ends
+    /// the stream, and a report after it is adopted.
+    #[test]
+    fn a_fill_max_feedback_deadline_is_a_diagnostic_not_a_stream_end() {
+        let fatal = ExplicitFeedbackHealth::new(1000, None);
+        let diagnostic = fatal.diagnostic_only();
+        let start = Instant::now();
+        let after = start + fatal.terminal + Duration::from_millis(5);
+        assert!(fatal.ends_stream(true));
+        assert!(!fatal.ends_stream(false));
+        assert!(!diagnostic.ends_stream(true));
+        assert!(!diagnostic.ends_stream(false));
+        // The expiry itself is still reported for diagnostics.
+        assert_eq!(diagnostic.state(after, start, None), (false, true, true));
+        // A late report is refused on a fatal pipe, adopted on a diagnostic one.
+        assert!(!fatal.report_is_timely(after, start, None));
+        assert!(diagnostic.report_is_timely(after, start, None));
+        let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000).with_fill_max_frames(49);
+        let mut counters = FeedbackCounters::default();
+        assert!(matches!(
+            record_completed_feedback(
+                Some((48.0, 48_000.0)),
+                after,
+                &mut scheduler,
+                1_000,
+                false,
+                &mut counters,
+                fatal,
+                start,
+                0x81,
+            ),
+            Err(FeedbackFault::Transfer(_))
+        ));
+        record_completed_feedback(
+            Some((48.0, 48_000.0)),
+            after,
+            &mut scheduler,
+            1_000,
+            false,
+            &mut counters,
+            diagnostic,
+            start,
+            0x81,
+        )
+        .unwrap();
+        assert_eq!(counters.reports, 1);
+        assert_eq!(
+            diagnostic.counters_state(after, start, &counters),
+            (true, false, false)
+        );
+    }
+
     #[test]
     fn deadlines_honor_valid_uac1_refresh_and_sparse_polling() {
         let slow = ExplicitFeedbackHealth::new(1000, Some(9));
@@ -3843,6 +4924,7 @@ mod tx_length_prefix_tests {
                 frame_count: 2,
                 music_frames: if held { 0 } else { 2 },
                 epoch: 7,
+                dop_span: None,
             };
             add_tx_length_prefix(&mut payload).unwrap();
             assert_eq!(payload.packet_sizes, vec![10, 10]);

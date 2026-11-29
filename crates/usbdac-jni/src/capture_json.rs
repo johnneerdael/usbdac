@@ -170,7 +170,8 @@ pub fn format(stream: &DacCaptureStream) -> Value {
         "valid_bits": format.valid_bits(), "subslot_bytes": format.subslot_bytes(),
         "bytes_per_frame": format.bytes_per_frame(), "channel_map": channel_map(format.channel_map()),
         "configuration_id": stream.configuration_id(), "interface_number": stream.interface_number(),
-        "alt_setting": stream.alternate_setting(), "endpoint_address": stream.endpoint_address() })
+        "alt_setting": stream.alternate_setting(), "endpoint_address": stream.endpoint_address(),
+        "rate_verified": stream.rate_verified() })
 }
 
 pub fn stats(stream: &DacCaptureStream) -> Value {

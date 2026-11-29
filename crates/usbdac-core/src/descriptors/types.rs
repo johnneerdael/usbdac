@@ -197,6 +197,21 @@ pub struct AsInterfaceGeneralV2 {
 
 pub type AsInterfaceGeneral = AsInterfaceGeneralV2;
 
+/// A UAC 2.0 AS_GENERAL descriptor as the specification lays it out
+/// (`uac2_as_header_descriptor`, `include/linux/usb/audio-v2.h` 184-195),
+/// from [`crate::descriptors::parse_uac2_as_general`]. UAC 2.0 has no bDelay
+/// and no wFormatTag: the formats are the bmFormats bitmap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uac2AsGeneral {
+    pub b_terminal_link: u8,
+    pub bm_controls: u8,
+    pub b_format_type: u8,
+    pub bm_formats: u32,
+    pub b_nr_channels: u8,
+    pub bm_channel_config: u32,
+    pub i_channel_names: u8,
+}
+
 #[derive(Debug, Clone)]
 pub struct FormatTypeI {
     pub b_subslot_size: u8,
@@ -222,6 +237,11 @@ pub struct FormatTypeIII {
 // ── Endpoint-Specific Descriptor (CS_ENDPOINT) ──
 #[derive(Debug, Clone)]
 pub struct EndpointSpecific {
+    /// The class-specific endpoint descriptor carries no endpoint address;
+    /// this is its bDescriptorSubtype (EP_GENERAL is 1).
+    #[deprecated(
+        note = "the CS endpoint descriptor has no address; this holds bDescriptorSubtype"
+    )]
     pub b_endpoint_address: u8,
     pub bm_attributes: u8,
     pub b_lock_delay_units: u8,
@@ -233,14 +253,26 @@ impl EndpointSpecific {
         (self.bm_attributes & 0x80) != 0
     }
 
+    /// Not the Pitch control of either version: UAC 1.0 puts it in
+    /// bmAttributes D1 and UAC 2.0 in bmControls D1..0, which this type does
+    /// not keep. This reads bmAttributes D6, which both reserve.
+    #[deprecated(
+        note = "reads a reserved bit; Pitch is UAC 1.0 bmAttributes D1 or UAC 2.0 bmControls D1..0"
+    )]
     pub fn pitch_control(&self) -> bool {
         (self.bm_attributes & 0x40) != 0
     }
 
+    /// Not the Data Overrun control: UAC 2.0 puts it in bmControls D3..2,
+    /// which this type does not keep. This reads bmAttributes D5 (reserved).
+    #[deprecated(note = "reads a reserved bit; Data Overrun is UAC 2.0 bmControls D3..2")]
     pub fn data_overrun_control(&self) -> bool {
         (self.bm_attributes & 0x20) != 0
     }
 
+    /// Not the Data Underrun control: UAC 2.0 puts it in bmControls D5..4,
+    /// which this type does not keep. This reads bmAttributes D4 (reserved).
+    #[deprecated(note = "reads a reserved bit; Data Underrun is UAC 2.0 bmControls D5..4")]
     pub fn data_underrun_control(&self) -> bool {
         (self.bm_attributes & 0x10) != 0
     }

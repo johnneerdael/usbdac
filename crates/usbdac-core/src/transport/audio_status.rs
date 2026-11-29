@@ -1,6 +1,7 @@
 //! In-stream audio status notifications, scoped to the owning AC endpoint.
 
-use super::alternate_controls::advertised_controls;
+use super::alternate_controls::advisory_controls;
+use super::class_gap::{device_class_gap, ClassGap};
 use super::iso::InterruptTransferSlot;
 use super::uac1_status::{StreamWatch, Uac1Status};
 use super::usbfs::{source_control, ClaimedHandle, UsbfsControlTransfer};
@@ -10,6 +11,7 @@ use crate::descriptors::DescriptorIter;
 use libusb1_sys::constants::{LIBUSB_TRANSFER_COMPLETED, LIBUSB_TRANSFER_NO_DEVICE};
 use log::{info as log_info, warn as log_warn};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // ADC3 Appendix A.22 (Table A-22): CUR = 0x01. The interrupt source
@@ -183,6 +185,9 @@ struct ExpectedRead {
     address: Address,
     expected: Vec<u8>,
     recheck_on_alternate_change: bool,
+    /// A read that only a well-formed reply can act on (LIFE-3): a stall, a
+    /// failed transfer or a short reply is logged and tells nothing.
+    advisory: bool,
 }
 
 impl ExpectedRead {
@@ -196,6 +201,25 @@ impl ExpectedRead {
             },
             expected: expected.to_vec(),
             recheck_on_alternate_change: false,
+            advisory: false,
+        }
+    }
+
+    /// The Active Alternate Setting Control (AS_ACT_ALT_SETTING_CONTROL,
+    /// UAC2 §5.2.6.1.1, uac2_audio20.txt:6408-6424) of a streaming interface:
+    /// CUR is the alternate this stream set, or zero once the device has
+    /// dropped it.
+    ///
+    /// Advisory, as the Valid Alternate Settings read is
+    /// (`alternate_controls::live_availability`): Linux never sends it
+    /// (references/linux/sound/usb/format.c:556-561 reads the alternate
+    /// controls only for QUIRK_FLAG_VALIDATE_RATES; endpoint.c:920-955 reads
+    /// nothing after SET_INTERFACE), so an unanswered read is no proof the
+    /// alternate changed. Only a well-formed CUR naming another alternate is.
+    fn active_alternate(interface: u8, alternate: u8) -> Self {
+        Self {
+            advisory: true,
+            ..Self::new(interface, 0, 1, &[alternate])
         }
     }
 
@@ -230,6 +254,8 @@ fn add_read(reads: &mut Vec<ExpectedRead>, read: ExpectedRead) -> Result<(), Err
             )));
         }
         previous.recheck_on_alternate_change |= read.recheck_on_alternate_change;
+        // A strict expectation of the same control keeps its strict contract.
+        previous.advisory &= read.advisory;
     } else {
         reads.push(read);
     }
@@ -307,6 +333,109 @@ impl Revalidation {
     }
 }
 
+/// The gap a `QUIRK_FLAG_CTL_MSG_DELAY*` device needs after every class
+/// request (`references/linux/sound/usb/quirks.c:2221-2236`,
+/// `snd_usb_ctl_msg_quirk`, run after each `snd_usb_ctl_msg` at
+/// `helper.c:101`: 20 ms, 1 ms or 5 ms after a class request, failed ones
+/// included) (LIFE2-3).
+///
+/// The monitor runs on the USB event owner, whose bus queue is 16 ms deep
+/// (`iso_packet_scheduler::DEFAULT_BUS_QUEUE_MS`), so it cannot sleep 20 ms
+/// the way Linux's process context does. It keeps the same spacing without
+/// blocking: on a delay row it sends at most one status request per poll,
+/// none before the gap after the previous reply has passed, and the
+/// verification budget grows by one gap per request sent.
+///
+/// A stream's pacer shares the device's [`ClassGap`] with the blocking
+/// control paths, among them the volume re-read a Feature Unit change notice
+/// starts (VOL-10), so the gap holds between their requests and the
+/// monitor's too.
+#[derive(Debug)]
+struct ClassPacer {
+    delay: Duration,
+    next: Option<Instant>,
+    shared: Option<Arc<ClassGap>>,
+}
+
+impl ClassPacer {
+    /// A pacer of its own requests only.
+    fn new(delay: Duration) -> Self {
+        Self {
+            delay,
+            next: None,
+            shared: None,
+        }
+    }
+    /// A stream's pacer: its gap is also kept against the same device's
+    /// other class requests, through the record of the session that owns
+    /// it (`class_gap::device_class_gap`), never another device's.
+    fn device(delay: Duration) -> Self {
+        if delay.is_zero() {
+            return Self::new(delay);
+        }
+        Self::shared_with(delay, device_class_gap())
+    }
+    fn shared_with(delay: Duration, gap: Arc<ClassGap>) -> Self {
+        Self {
+            shared: (!delay.is_zero()).then_some(gap),
+            ..Self::new(delay)
+        }
+    }
+    fn paced(&self) -> bool {
+        !self.delay.is_zero()
+    }
+    /// Whether a class request may go out at `now`. On a shared pacer `true`
+    /// also claims the device's turn, which [`Self::sent`] releases: every
+    /// caller sends exactly one request after a `true`.
+    fn ready(&self, now: Instant) -> bool {
+        let own = self.next.map_or(true, |next| now >= next);
+        match &self.shared {
+            Some(gap) if own => gap.monitor_claim(now),
+            Some(gap) => {
+                // The monitor has a request to send: no blocking request
+                // takes the turn from it when its own gap ends.
+                gap.monitor_wait(now);
+                false
+            }
+            None => own,
+        }
+    }
+    /// Record that a class request completed at `at`, successfully or not.
+    fn sent(&mut self, at: Instant) {
+        if self.paced() {
+            self.next = Some(at + self.delay);
+        }
+        if let Some(gap) = &self.shared {
+            gap.monitor_release(at, self.delay);
+        }
+    }
+    /// Wait out the gap before a request that must go out now (arming,
+    /// before the endpoint's first data submission), and claim the turn.
+    fn wait(&self) {
+        if let Some(remaining) = self
+            .next
+            .and_then(|next| next.checked_duration_since(Instant::now()))
+        {
+            std::thread::sleep(remaining);
+        }
+        if let Some(gap) = &self.shared {
+            while !gap.monitor_claim(Instant::now()) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+/// A status interrupt on a delay row, checked one request per poll
+/// ([`ClassPacer`]). The check is a pure function of the packet and the
+/// replies, so each poll replays it from the start with the replies already
+/// received and sends only the next request.
+struct PacedNotification {
+    packet: Vec<u8>,
+    replies: Vec<Result<(usize, Vec<u8>), Error>>,
+    started: Instant,
+}
+
 struct EndpointStatus {
     control: u8,
     disabled: bool,
@@ -318,11 +447,52 @@ struct EndpointStatus {
     uac1: Option<Uac1Status>,
     uac1_reads: Vec<RawExpectedRead>,
     revalidation: Option<Revalidation>,
+    paced: Option<PacedNotification>,
 }
 
 pub(super) struct AudioStatus {
     endpoints: Vec<EndpointStatus>,
     fault_capture_control: Option<u8>,
+    /// VOL-10: (AudioControl interface, unit) of each Feature Unit change
+    /// notice since the last `take_control_notifications`.
+    control_notifications: Vec<(u8, u8)>,
+    pacer: ClassPacer,
+}
+
+/// VOL-10 of the 2026-11-28 grounding review: the (interface, entity) of each
+/// UAC2/UAC3 interrupt message that says a Feature Unit's mute (CS 0x01) or
+/// volume (CS 0x02) changed (bAttribute CUR). ALSA drops vendor and endpoint
+/// messages (bInfo D0, D1; mixer.c:3787-3794), then invalidates the cached
+/// value of the unit's controls and notifies them (mixer.c:3737-3785,
+/// snd_usb_mixer_interrupt_v2). Every channel counts. A trailing partial
+/// record is ignored, as ALSA's loop does.
+fn feature_unit_notifications(packet: &[u8]) -> Vec<(u8, u8)> {
+    packet
+        .chunks_exact(6)
+        .filter(|record| {
+            record[0] & 0x03 == 0
+                && record[1] == CURRENT_ATTRIBUTE
+                && matches!(record[3], 0x01 | 0x02)
+                && record[5] != 0
+        })
+        .map(|record| (record[4], record[5]))
+        .collect()
+}
+
+/// Whether an AudioStreaming alternate is one of a `protocol` status target,
+/// with its protocol byte read as the open reads it: DESC-12 plays an unknown
+/// byte as UAC1 (`references/linux/sound/usb/stream.c:1178-1184`).
+fn is_status_streaming_alt(class: u8, subclass: u8, raw_protocol: u8, protocol: u8) -> bool {
+    class == 1 && subclass == 2 && super::scan::alsa_as_protocol(raw_protocol) == protocol
+}
+
+/// Whether an AudioControl alternate serves a `protocol` status target, with
+/// its protocol byte read as Linux's mixer reads it: an unknown byte is UAC1
+/// (`references/linux/sound/usb/mixer.c:3916-3926`, "case UAC_VERSION_1:
+/// default:"), and the mixer's status interrupt is parsed by that protocol
+/// (mixer.c:3813-3828).
+fn is_status_control_alt(class: u8, subclass: u8, raw_protocol: u8, protocol: u8) -> bool {
+    class == 1 && subclass == 1 && super::scan::alsa_ac_protocol(raw_protocol) == protocol
 }
 
 fn capture_only_scope<'a>(
@@ -357,6 +527,8 @@ impl AudioStatus {
             return Ok(Self {
                 endpoints: Vec::new(),
                 fault_capture_control: None,
+                control_notifications: Vec::new(),
+                pacer: ClassPacer::device(Duration::ZERO),
             });
         }
         let config = claimed
@@ -382,9 +554,12 @@ impl AudioStatus {
             };
             let Some(ac) = owner.descriptors().find(|descriptor| {
                 descriptor.setting_number() == 0
-                    && descriptor.class_code() == 1
-                    && descriptor.sub_class_code() == 1
-                    && descriptor.protocol_code() == target.protocol
+                    && is_status_control_alt(
+                        descriptor.class_code(),
+                        descriptor.sub_class_code(),
+                        descriptor.protocol_code(),
+                        target.protocol,
+                    )
             }) else {
                 continue;
             };
@@ -469,9 +644,12 @@ impl AudioStatus {
                                 .filter(|d| d.setting_number() == alternate);
                             let descriptor = descriptors.next()?;
                             if descriptors.next().is_some()
-                                || descriptor.class_code() != 1
-                                || descriptor.sub_class_code() != 2
-                                || descriptor.protocol_code() != 0
+                                || !is_status_streaming_alt(
+                                    descriptor.class_code(),
+                                    descriptor.sub_class_code(),
+                                    descriptor.protocol_code(),
+                                    0,
+                                )
                             {
                                 return None;
                             }
@@ -555,6 +733,7 @@ impl AudioStatus {
                     uac1: Some(status),
                     uac1_reads,
                     revalidation: None,
+                    paced: None,
                 });
                 continue;
             }
@@ -565,7 +744,7 @@ impl AudioStatus {
                 .iter()
                 .filter(|other| other.control == target.control)
             {
-                if target.protocol != ac.protocol_code() {
+                if target.protocol != super::scan::alsa_ac_protocol(ac.protocol_code()) {
                     return Err(Error::Control(
                         "Conflicting AudioControl status protocols".into(),
                     ));
@@ -586,17 +765,26 @@ impl AudioStatus {
                         .ok_or_else(|| {
                             Error::Control("Status target streaming alternate disappeared".into())
                         })?;
-                    if descriptor.class_code() != 1
-                        || descriptor.sub_class_code() != 2
-                        || descriptor.protocol_code() != target.protocol
-                        || !claimed.claimed_interfaces.contains(&interface)
+                    if !is_status_streaming_alt(
+                        descriptor.class_code(),
+                        descriptor.sub_class_code(),
+                        descriptor.protocol_code(),
+                        target.protocol,
+                    ) || !claimed.claimed_interfaces.contains(&interface)
                     {
                         return Err(Error::Control(
                             "Invalid audio status streaming target".into(),
                         ));
                     }
-                    let controls = advertised_controls(target.protocol, descriptor.extra())
-                        .map_err(Error::Control)?;
+                    // A reserved bmControls pair is ignored, not fatal: the
+                    // control is optional and Linux never reads it
+                    // (`alternate_controls::live_availability`).
+                    let controls = advisory_controls(
+                        target.protocol,
+                        descriptor.extra(),
+                        interface,
+                        alternate,
+                    );
                     for &(_, _, address) in target
                         .data_endpoints
                         .iter()
@@ -655,7 +843,10 @@ impl AudioStatus {
                         }
                     }
                     if controls.active {
-                        add_read(&mut reads, ExpectedRead::new(interface, 0, 1, &[alternate]))?;
+                        add_read(
+                            &mut reads,
+                            ExpectedRead::active_alternate(interface, alternate),
+                        )?;
                     }
                 }
             }
@@ -695,6 +886,7 @@ impl AudioStatus {
                 uac1: None,
                 uac1_reads: Vec::new(),
                 revalidation: None,
+                paced: None,
             });
         }
         // Resolve contradictory targets before arming any endpoint.
@@ -704,7 +896,16 @@ impl AudioStatus {
         Ok(Self {
             endpoints,
             fault_capture_control: None,
+            control_notifications: Vec::new(),
+            pacer: ClassPacer::device(Duration::from_micros(
+                crate::settings::settings().control_delay_us(),
+            )),
         })
+    }
+
+    /// VOL-10: the Feature Unit change notices seen since the last call.
+    pub(super) fn take_control_notifications(&mut self) -> Vec<(u8, u8)> {
+        std::mem::take(&mut self.control_notifications)
     }
 
     /// Clear pre-stream sticky state immediately before this endpoint's first data submission.
@@ -713,12 +914,19 @@ impl AudioStatus {
         claimed: &ClaimedHandle,
         address: u8,
     ) -> Result<(), Error> {
-        let deadline = Instant::now() + VERIFICATION_BUDGET;
+        let mut deadline = Instant::now() + VERIFICATION_BUDGET;
         for endpoint in &mut self.endpoints {
             for fault in &mut endpoint.faults {
                 if fault.address.interface == address && !fault.armed {
+                    // LIFE2-3: before this endpoint's first data submission a
+                    // delay row's gap (quirks.c:2221-2236) is waited out, and
+                    // the budget grows by it.
+                    self.pacer.wait();
                     // Reading clears the sticky flag. A valid old true value is intentionally ignored.
-                    read_fault(claimed, fault.address, deadline)?;
+                    let result = read_fault(claimed, fault.address, deadline);
+                    self.pacer.sent(Instant::now());
+                    deadline += self.pacer.delay;
+                    result?;
                     fault.armed = true;
                 }
             }
@@ -733,6 +941,7 @@ impl AudioStatus {
             if endpoint.control == control {
                 endpoint.disabled = true;
                 endpoint.revalidation = None;
+                endpoint.paced = None;
             }
         }
     }
@@ -784,6 +993,26 @@ impl AudioStatus {
                 if status == LIBUSB_TRANSFER_NO_DEVICE {
                     return Err(Error::DeviceLost);
                 }
+                if status == LIBUSB_TRANSFER_COMPLETED {
+                    // VOL-10: a knob or button on the DAC; the stream's
+                    // proofs below are not affected by it. Kept once per
+                    // unit until taken, so a stream that never takes them
+                    // (capture) holds a bounded list.
+                    let notified: Vec<(u8, u8)> = if endpoint.uac1.is_some() {
+                        let control = endpoint.control;
+                        super::uac1_status::uac1_entity_notifications(bytes)
+                            .into_iter()
+                            .map(|unit| (control, unit))
+                            .collect()
+                    } else {
+                        feature_unit_notifications(bytes)
+                    };
+                    for unit in notified {
+                        if !self.control_notifications.contains(&unit) {
+                            self.control_notifications.push(unit);
+                        }
+                    }
+                }
                 if status != LIBUSB_TRANSFER_COMPLETED {
                     let recovery =
                         Revalidation::begin(endpoint.revalidation.is_some(), Instant::now())?;
@@ -801,10 +1030,22 @@ impl AudioStatus {
                     recovery.next = 0;
                     recovery.fallback = false;
                     endpoint.slot.submit(&claimed.handle, endpoint.endpoint)?;
+                } else if self.pacer.paced() {
+                    // LIFE2-3: a delay row checks the packet over several
+                    // polls; the interrupt is rearmed once the check is done.
+                    endpoint.paced = Some(PacedNotification {
+                        packet: bytes.to_vec(),
+                        replies: Vec::new(),
+                        started: Instant::now(),
+                    });
                 } else {
                     let deadline = Instant::now() + VERIFICATION_BUDGET;
-                    if let Some(status) = &endpoint.uac1 {
-                        status.poll(bytes, |request_type, request, value, index, length| {
+                    check_notification(
+                        endpoint.uac1.as_ref(),
+                        &endpoint.reads,
+                        &endpoint.faults,
+                        bytes,
+                        &mut |request_type, request, value, index, length| {
                             raw_read_control(
                                 claimed,
                                 request_type,
@@ -814,29 +1055,38 @@ impl AudioStatus {
                                 length,
                                 deadline,
                             )
-                            .map(|(_, response)| response)
-                        })?;
-                    } else {
-                        for index in triggered_reads(&endpoint.reads, bytes) {
-                            read_expected(claimed, &endpoint.reads[index], deadline)?;
-                        }
-                        for index in triggered_faults(&endpoint.faults, bytes) {
-                            let fault = &endpoint.faults[index];
-                            if read_fault(claimed, fault.address, deadline)? {
-                                let name = if fault.address.selector == 2 {
-                                    "overrun"
-                                } else {
-                                    "underrun"
-                                };
-                                return Err(Error::Transfer(format!(
-                                    "Confirmed audio endpoint {:#04x} {name}",
-                                    fault.address.interface
-                                )));
-                            }
-                        }
-                    }
+                        },
+                    )?;
                     endpoint.slot.submit(&claimed.handle, endpoint.endpoint)?;
                 }
+            }
+            if let Some(paced) = endpoint.paced.as_mut() {
+                let (uac1, reads, faults) = (&endpoint.uac1, &endpoint.reads, &endpoint.faults);
+                let outcome = poll_paced(
+                    paced,
+                    &mut self.pacer,
+                    Instant::now(),
+                    |packet, request| {
+                        check_notification(uac1.as_ref(), reads, faults, packet, request)
+                    },
+                    |request_type, request, value, index, length, deadline| {
+                        raw_read_control(
+                            claimed,
+                            request_type,
+                            request,
+                            value,
+                            index,
+                            length,
+                            deadline,
+                        )
+                    },
+                );
+                if let Some(outcome) = outcome {
+                    endpoint.paced = None;
+                    outcome?;
+                    endpoint.slot.submit(&claimed.handle, endpoint.endpoint)?;
+                }
+                continue;
             }
             let Some(recovery) = endpoint.revalidation.as_ref() else {
                 continue;
@@ -850,6 +1100,19 @@ impl AudioStatus {
             let read_count = endpoint.reads.len();
             let armed_faults: Vec<_> = endpoint.faults.iter().filter(|fault| fault.armed).collect();
             let total = raw_count + read_count + armed_faults.len();
+            // LIFE2-3: a delay row's gap after the previous class request
+            // (quirks.c:2221-2236); this endpoint tries again next poll.
+            if index < total && !self.pacer.ready(Instant::now()) {
+                continue;
+            }
+            // Each request gets the budget plus the gap it waited.
+            let pacer = &mut self.pacer;
+            let mut paced_request = |revalidation: Option<&mut Revalidation>| {
+                pacer.sent(Instant::now());
+                if let Some(revalidation) = revalidation {
+                    revalidation.deadline += pacer.delay;
+                }
+            };
             if index < raw_count {
                 let read = &endpoint.uac1_reads[index];
                 let using_fallback = recovery.fallback;
@@ -868,6 +1131,7 @@ impl AudioStatus {
                     deadline,
                 );
                 revalidation_attempted = true;
+                paced_request(endpoint.revalidation.as_mut());
                 let observation = match &result {
                     Ok((length, response)) => Some((*length, response.as_slice())),
                     Err(Error::DeviceLost) => return Err(Error::DeviceLost),
@@ -890,11 +1154,15 @@ impl AudioStatus {
                     }
                 }
             } else if index < raw_count + read_count {
-                read_expected(claimed, &endpoint.reads[index - raw_count], deadline)?;
+                let result = read_expected(claimed, &endpoint.reads[index - raw_count], deadline);
+                paced_request(endpoint.revalidation.as_mut());
+                result?;
                 revalidation_attempted = true;
             } else if index < total {
                 let fault = armed_faults[index - raw_count - read_count];
-                if read_fault(claimed, fault.address, deadline)? {
+                let result = read_fault(claimed, fault.address, deadline);
+                paced_request(endpoint.revalidation.as_mut());
+                if result? {
                     return Err(Error::Transfer(format!(
                         "Confirmed audio endpoint {:#04x} fault",
                         fault.address.interface
@@ -951,12 +1219,168 @@ fn descriptor_error(error: rusb::Error) -> Error {
     }
 }
 
+/// The reads a status interrupt `packet` names, each checked against what
+/// this stream set up (`check_expected`).
+fn notified_reads(
+    reads: &[ExpectedRead],
+    packet: &[u8],
+    mut read: impl FnMut(&ExpectedRead) -> Result<(usize, Vec<u8>), Error>,
+) -> Result<(), Error> {
+    for index in triggered_reads(reads, packet) {
+        check_expected(&reads[index], read(&reads[index]))?;
+    }
+    Ok(())
+}
+
+/// A class request: request type, request, value, index and length, answered
+/// with the reply length and data.
+type ClassRequest<'a> = dyn FnMut(u8, u8, u16, u16, usize) -> Result<(usize, Vec<u8>), Error> + 'a;
+
+/// Everything a status interrupt `packet` asks to be checked: the UAC1
+/// GET_STAT and route reads, or the UAC2/ADC3 expected reads and endpoint
+/// faults, each sent through `request` in a fixed order.
+fn check_notification(
+    uac1: Option<&Uac1Status>,
+    reads: &[ExpectedRead],
+    faults: &[EndpointFault],
+    packet: &[u8],
+    request: &mut ClassRequest<'_>,
+) -> Result<(), Error> {
+    if let Some(status) = uac1 {
+        return status.poll(packet, |request_type, code, value, index, length| {
+            request(request_type, code, value, index, length).map(|(_, response)| response)
+        });
+    }
+    notified_reads(reads, packet, |read| {
+        let address = read.address;
+        request(
+            address.request_type(),
+            CURRENT_ATTRIBUTE,
+            u16::from(address.selector) << 8,
+            address.index(),
+            read.expected.len(),
+        )
+    })?;
+    for index in triggered_faults(faults, packet) {
+        let address = faults[index].address;
+        let reply = request(
+            address.request_type(),
+            CURRENT_ATTRIBUTE,
+            u16::from(address.selector) << 8,
+            address.index(),
+            1,
+        );
+        if fault_reply(reply)? {
+            let name = if address.selector == 2 {
+                "overrun"
+            } else {
+                "underrun"
+            };
+            return Err(Error::Transfer(format!(
+                "Confirmed audio endpoint {:#04x} {name}",
+                address.interface
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// One poll of a paced status check (LIFE2-3, [`ClassPacer`]). `check` runs
+/// the whole check from the start; replies already received are replayed,
+/// and at most one new request goes out through `send`, only once the
+/// pacer's gap has passed, with a deadline of the budget plus one gap per
+/// request sent before it. Returns `None` while the check needs another
+/// poll, and its outcome once it has every reply it asks for.
+fn poll_paced(
+    paced: &mut PacedNotification,
+    pacer: &mut ClassPacer,
+    now: Instant,
+    check: impl FnOnce(&[u8], &mut ClassRequest<'_>) -> Result<(), Error>,
+    mut send: impl FnMut(u8, u8, u16, u16, usize, Instant) -> Result<(usize, Vec<u8>), Error>,
+) -> Option<Result<(), Error>> {
+    let PacedNotification {
+        packet,
+        replies,
+        started,
+    } = paced;
+    let mut cursor = 0;
+    let mut sent = false;
+    let mut deferred = false;
+    let outcome = check(packet, &mut |request_type,
+                                      request,
+                                      value,
+                                      index,
+                                      length| {
+        if let Some(reply) = replies.get(cursor) {
+            cursor += 1;
+            return reply.clone();
+        }
+        if sent || !pacer.ready(now) {
+            deferred = true;
+            // Every check returns a gone device at once, with no log and
+            // no fallback, so this unwinds the replay. It is discarded.
+            return Err(Error::DeviceLost);
+        }
+        let gaps = u32::try_from(replies.len()).unwrap_or(u32::MAX);
+        let deadline = *started + VERIFICATION_BUDGET + pacer.delay.saturating_mul(gaps);
+        let reply = send(request_type, request, value, index, length, deadline);
+        pacer.sent(Instant::now());
+        sent = true;
+        replies.push(reply.clone());
+        cursor += 1;
+        reply
+    });
+    (!deferred).then_some(outcome)
+}
+
+fn fault_reply(reply: Result<(usize, Vec<u8>), Error>) -> Result<bool, Error> {
+    let (length, response) = reply?;
+    if length != 1 {
+        return Err(Error::Control(
+            "Invalid audio endpoint fault CUR length".into(),
+        ));
+    }
+    parse_fault(&response)
+}
+
 fn read_expected(
     claimed: &ClaimedHandle,
     read: &ExpectedRead,
     deadline: Instant,
 ) -> Result<(), Error> {
-    let (result, response) = read_control(claimed, read.address, read.expected.len(), deadline)?;
+    check_expected(
+        read,
+        read_control(claimed, read.address, read.expected.len(), deadline),
+    )
+}
+
+/// Whether a status read still says what this stream set up. A strict read
+/// fails on anything but the exact value. An advisory read fails only on a
+/// well-formed reply (exactly the expected length) with another value; a
+/// failed transfer or a short reply is logged as no information. A gone
+/// device is an error either way.
+fn check_expected(
+    read: &ExpectedRead,
+    reply: Result<(usize, Vec<u8>), Error>,
+) -> Result<(), Error> {
+    let reply = match reply {
+        Err(Error::DeviceLost) => return Err(Error::DeviceLost),
+        Ok((length, _)) if read.advisory && length != read.expected.len() => {
+            Err(format!("{length}-byte reply"))
+        }
+        Err(error) if read.advisory => Err(error.to_string()),
+        other => Ok(other?),
+    };
+    let (result, response) = match reply {
+        Ok(reply) => reply,
+        Err(reason) => {
+            log_warn!(
+                "[USB] Active Alternate Setting of interface {} unavailable after a status interrupt ({reason}); streaming continues",
+                read.address.interface
+            );
+            return Ok(());
+        }
+    };
     if result != read.expected.len() || response[..read.expected.len()] != read.expected {
         return Err(Error::Control(format!(
             "Audio status changed or invalid readback for {:?}: expected {:?}, received {:?}",
@@ -1043,13 +1467,7 @@ fn parse_fault(response: &[u8]) -> Result<bool, Error> {
 }
 
 fn read_fault(claimed: &ClaimedHandle, address: Address, deadline: Instant) -> Result<bool, Error> {
-    let (length, response) = read_control(claimed, address, 1, deadline)?;
-    if length != 1 {
-        return Err(Error::Control(
-            "Invalid audio endpoint fault CUR length".into(),
-        ));
-    }
-    parse_fault(&response)
+    fault_reply(read_control(claimed, address, 1, deadline))
 }
 
 // UAC1 EP_GENERAL is exactly seven bytes. Duplicate advertisements,
@@ -1466,6 +1884,232 @@ mod tests {
         );
     }
 
+    // LIFE-3: the Active Alternate Setting Control is advisory. Linux never
+    // reads it (references/linux/sound/usb/format.c:556-561 sends the
+    // alternate-setting requests only for QUIRK_FLAG_VALIDATE_RATES, and
+    // endpoint.c:920-955 sends none after SET_INTERFACE). After the device
+    // notifies a change of it (UAC2 §5.2.6.1.1, uac2_audio20.txt:6408-6424),
+    // a stalled, short or failed read tells nothing: the stream keeps going.
+    // Only a well-formed CUR that names another alternate (zero: the device
+    // dropped it) stops the stream, as before.
+    #[test]
+    fn an_active_alternate_interrupt_stops_only_on_a_well_formed_other_alternate() {
+        let reads = vec![ExpectedRead::active_alternate(3, 2)];
+        let notification = [0, 1, 0, 1, 3, 0];
+        let stall = || Err(Error::Control("Audio status read: Broken pipe".into()));
+        assert_eq!(notified_reads(&reads, &notification, |_| stall()), Ok(()));
+        assert_eq!(
+            notified_reads(&reads, &notification, |_| Ok((0, vec![]))),
+            Ok(()),
+            "a short reply is no information"
+        );
+        assert_eq!(
+            notified_reads(&reads, &notification, |_| Ok((1, vec![2]))),
+            Ok(())
+        );
+        for other in [0, 1] {
+            assert!(matches!(
+                notified_reads(&reads, &notification, |_| Ok((1, vec![other]))),
+                Err(Error::Control(_))
+            ));
+        }
+        assert_eq!(
+            notified_reads(&reads, &notification, |_| Err(Error::DeviceLost)),
+            Err(Error::DeviceLost)
+        );
+        // The same during revalidation, which checks every read.
+        assert_eq!(check_expected(&reads[0], stall()), Ok(()));
+        assert!(check_expected(&reads[0], Ok((1, vec![0]))).is_err());
+    }
+
+    // The clock, selector and multiplier expectations keep their strict
+    // contract: a stalled read of one of them still stops the stream.
+    #[test]
+    fn a_stalled_clock_expectation_still_stops_the_stream() {
+        let reads = vec![ExpectedRead::new(1, 9, 1, &48_000u32.to_le_bytes())];
+        assert!(
+            notified_reads(&reads, &[0, 1, 0, 1, 1, 9], |_| Err(Error::Control(
+                "stall".into()
+            )))
+            .is_err()
+        );
+        // Merged with a strict read of the same address, the strict one wins.
+        let mut merged = vec![ExpectedRead::new(3, 0, 1, &[2])];
+        add_read(&mut merged, ExpectedRead::active_alternate(3, 2)).unwrap();
+        assert!(check_expected(&merged[0], Err(Error::Control("stall".into()))).is_err());
+    }
+
+    // LIFE2-3: quirks.c:2221-2236 leaves a gap after every class request on a
+    // CTL_MSG_DELAY row. The monitor keeps it without sleeping on the USB
+    // event owner: one request per poll, each with the budget plus its gaps.
+    fn clock_notification() -> (Vec<ExpectedRead>, Vec<u8>) {
+        let reads = vec![
+            ExpectedRead::new(1, 9, 1, &48_000u32.to_le_bytes()),
+            ExpectedRead::new(1, 9, 2, &[1]),
+        ];
+        (reads, vec![0, 1, 0, 1, 1, 9, 0, 1, 0, 2, 1, 9])
+    }
+
+    fn clock_reply(value: u16) -> Result<(usize, Vec<u8>), Error> {
+        Ok(if value >> 8 == 1 {
+            (4, 48_000u32.to_le_bytes().to_vec())
+        } else {
+            (1, vec![1])
+        })
+    }
+
+    #[test]
+    fn a_delay_row_sends_one_status_request_per_poll_after_its_gap() {
+        let (reads, packet) = clock_notification();
+        let gap = Duration::from_millis(20);
+        let mut pacer = ClassPacer::new(gap);
+        let started = Instant::now();
+        let mut paced = PacedNotification {
+            packet,
+            replies: Vec::new(),
+            started,
+        };
+        let mut sent = Vec::new();
+        let mut poll = |paced: &mut PacedNotification, pacer: &mut ClassPacer, now| {
+            poll_paced(
+                paced,
+                pacer,
+                now,
+                |packet, request| check_notification(None, &reads, &[], packet, request),
+                |_, _, value, _, _, deadline| {
+                    sent.push((value, deadline));
+                    clock_reply(value)
+                },
+            )
+        };
+        assert_eq!(poll(&mut paced, &mut pacer, started), None);
+        // The gap has not passed: nothing is sent.
+        assert_eq!(poll(&mut paced, &mut pacer, Instant::now()), None);
+        let later = Instant::now() + gap + Duration::from_millis(1);
+        assert_eq!(poll(&mut paced, &mut pacer, later), Some(Ok(())));
+        assert_eq!(
+            sent,
+            vec![
+                (0x0100, started + VERIFICATION_BUDGET),
+                (0x0200, started + VERIFICATION_BUDGET + gap),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_paced_check_stops_on_the_first_changed_reply() {
+        let (reads, packet) = clock_notification();
+        let mut pacer = ClassPacer::new(Duration::from_millis(5));
+        let mut paced = PacedNotification {
+            packet,
+            replies: Vec::new(),
+            started: Instant::now(),
+        };
+        let outcome = poll_paced(
+            &mut paced,
+            &mut pacer,
+            Instant::now(),
+            |packet, request| check_notification(None, &reads, &[], packet, request),
+            |_, _, _, _, _, _| Ok((4, 44_100u32.to_le_bytes().to_vec())),
+        );
+        assert!(matches!(outcome, Some(Err(Error::Control(_)))));
+        // A gone device is never mistaken for the replay's own unwinding.
+        let mut paced = PacedNotification {
+            packet: paced.packet,
+            replies: Vec::new(),
+            started: Instant::now(),
+        };
+        let mut pacer = ClassPacer::new(Duration::from_millis(5));
+        let outcome = poll_paced(
+            &mut paced,
+            &mut pacer,
+            Instant::now(),
+            |packet, request| check_notification(None, &reads, &[], packet, request),
+            |_, _, _, _, _, _| Err(Error::DeviceLost),
+        );
+        assert_eq!(outcome, Some(Err(Error::DeviceLost)));
+    }
+
+    // The CTL_MSG_DELAY gap is one device's (quirks.c:2221-2236 sleeps after
+    // a request to that device only): two attachments on delay rows, each with
+    // its own session context, never pace each other.
+    #[test]
+    fn two_attachments_keep_their_own_class_gap() {
+        let delay = Duration::from_millis(20);
+        let first = super::super::context::SessionContext::unregistered();
+        let second = super::super::context::SessionContext::unregistered();
+        let mut first_pacer = {
+            let _scope = first.enter();
+            ClassPacer::device(delay)
+        };
+        let mut second_pacer = {
+            let _scope = second.enter();
+            ClassPacer::device(delay)
+        };
+        let now = Instant::now();
+        assert!(first_pacer.ready(now), "the first device's turn is free");
+        // The first device's request is in flight; the second's is not held.
+        assert!(
+            second_pacer.ready(now),
+            "one device's class request held another device's"
+        );
+        let replied = Instant::now();
+        first_pacer.sent(replied);
+        second_pacer.sent(replied);
+        // Within one device the gap still holds.
+        let again = {
+            let _scope = first.enter();
+            ClassPacer::device(delay)
+        };
+        assert!(!again.ready(replied));
+    }
+
+    // LIFE2-3 with VOL-10: a Feature Unit change notice starts the volume
+    // re-read on another thread while the monitor checks the same notice
+    // (for UAC1, its GET_STAT). Linux's gap follows every class request to the
+    // device (quirks.c:2221-2236), so the stream's pacer keeps it against the
+    // re-read's blocking requests too, in both directions.
+    #[test]
+    fn a_stream_pacer_keeps_the_gap_against_a_volume_re_read() {
+        let gap = Arc::new(ClassGap::new());
+        let delay = Duration::from_millis(20);
+        let mut pacer = ClassPacer::shared_with(delay, Arc::clone(&gap));
+        // The re-read's GET_CUR is in flight: the monitor's check waits.
+        let turn = gap.acquire(delay, None).expect("free");
+        assert!(!pacer.ready(Instant::now()));
+        drop(turn);
+        let replied = Instant::now();
+        assert!(!pacer.ready(replied));
+        assert!(pacer.ready(replied + delay));
+        // The monitor's request is in flight, then its gap runs: the re-read
+        // waits for both, and the waiting monitor kept its priority above.
+        let limit = Instant::now() + delay;
+        assert!(gap.acquire(delay, Some(limit)).is_none());
+        let sent = Instant::now();
+        pacer.sent(sent);
+        let turn = gap.acquire(delay, None).expect("after the gap");
+        assert!(Instant::now() >= sent + delay);
+        drop(turn);
+        // Without a delay row nothing is shared.
+        let unpaced = ClassPacer::shared_with(Duration::ZERO, gap);
+        assert!(unpaced.shared.is_none() && unpaced.ready(Instant::now()));
+    }
+
+    #[test]
+    fn without_a_delay_row_a_notification_is_checked_at_once() {
+        let pacer = ClassPacer::new(Duration::ZERO);
+        assert!(!pacer.paced());
+        assert!(pacer.ready(Instant::now()));
+        let (reads, packet) = clock_notification();
+        let mut sent = Vec::new();
+        let outcome = check_notification(None, &reads, &[], &packet, &mut |_, _, value, _, _| {
+            sent.push(value);
+            clock_reply(value)
+        });
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(sent, vec![0x0100, 0x0200]);
+    }
+
     #[test]
     fn identical_expectations_merge_but_contradictions_fail() {
         let mut reads = Vec::new();
@@ -1480,5 +2124,75 @@ mod tests {
         target.add_data_endpoint(4, 1, 0x81);
         assert_eq!(target.streaming, vec![(3, 2), (4, 1)]);
         assert_eq!(target.data_endpoints, vec![(4, 1, 0x81)]);
+    }
+}
+
+#[cfg(test)]
+mod streaming_protocol_tests {
+    use super::*;
+
+    // DESC-12: an AudioStreaming alternate with an unknown protocol byte
+    // plays as UAC1 (stream.c:1178-1184), and the open gives its stream a
+    // UAC1 status target. The monitor must read the alternate the same way,
+    // or it refuses that target and ends the stream.
+    #[test]
+    fn a_status_target_reads_the_streaming_protocol_as_the_open_does() {
+        for raw in [0x00, 0x01, 0x10, 0xff] {
+            assert!(is_status_streaming_alt(1, 2, raw, 0), "{raw:#x}");
+            assert!(!is_status_streaming_alt(1, 2, raw, 0x20), "{raw:#x}");
+        }
+        assert!(is_status_streaming_alt(1, 2, 0x20, 0x20));
+        assert!(is_status_streaming_alt(1, 2, 0x30, 0x30));
+        assert!(!is_status_streaming_alt(1, 2, 0x20, 0));
+        assert!(!is_status_streaming_alt(1, 1, 0, 0));
+        assert!(!is_status_streaming_alt(0xff, 2, 0, 0));
+    }
+
+    // An AudioControl interface with an unknown protocol byte is UAC1 to
+    // Linux's mixer (mixer.c:3916-3926), so its status endpoint serves the
+    // UAC1 target the open builds for it.
+    #[test]
+    fn a_status_owner_reads_the_audio_control_protocol_as_linux_does() {
+        for raw in [0x00, 0x01, 0x10, 0xff] {
+            assert!(is_status_control_alt(1, 1, raw, 0), "{raw:#x}");
+            assert!(!is_status_control_alt(1, 1, raw, 0x20), "{raw:#x}");
+        }
+        assert!(is_status_control_alt(1, 1, 0x20, 0x20));
+        assert!(is_status_control_alt(1, 1, 0x30, 0x30));
+        assert!(!is_status_control_alt(1, 1, 0x20, 0));
+        assert!(!is_status_control_alt(1, 2, 0, 0));
+        assert!(!is_status_control_alt(0xff, 1, 0, 0));
+    }
+}
+
+#[cfg(test)]
+mod feature_unit_notification_tests {
+    use super::*;
+
+    #[test]
+    fn uac2_cur_notices_for_volume_and_mute_name_their_unit() {
+        // bInfo, bAttribute, wValue (CN, CS), wIndex (interface, entity).
+        let packet = [
+            0, 1, 0, 2, 0, 5, // volume, master channel, FU 5
+            0, 1, 2, 1, 0, 6, // mute, channel 2, FU 6
+            1, 1, 0, 2, 0, 7, // vendor-specific: dropped (mixer.c:3792)
+            2, 1, 0, 2, 0x81, 0, // endpoint: dropped
+            0, 2, 0, 2, 0, 8, // RANGE: not a level change
+            0, 1, 0, 3, 0, 9, // another control selector
+            0, 1, 0, 2, 0, 0, // the interface itself
+        ];
+        assert_eq!(feature_unit_notifications(&packet), vec![(0, 5), (0, 6)]);
+        // A trailing partial record is ignored, as ALSA does.
+        assert_eq!(feature_unit_notifications(&packet[..8]), vec![(0, 5)]);
+    }
+
+    #[test]
+    fn uac1_status_words_from_the_control_interface_name_their_unit() {
+        // bStatusType (D3..0 originator 0 = AudioControl), bOriginator.
+        let packet = [0x80, 5, 0x81, 1, 0xc0, 6, 0x00, 7, 0x80, 0];
+        assert_eq!(
+            super::super::uac1_status::uac1_entity_notifications(&packet),
+            vec![5, 7]
+        );
     }
 }

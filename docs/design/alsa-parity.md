@@ -148,26 +148,158 @@ Capture and implicit feedback can share one IN endpoint only when they use the s
 ### Live AudioStreaming alternate admission
 
 After clock setup, read the standard Valid Alternate Settings control
-when the selected UAC2 or full ADC3 AudioStreaming descriptor advertises
-it. Check the bitmap against that USB interface and require the selected
-alternate to be valid before sending SET_INTERFACE. If the interface
-also advertises Active Alternate Setting, read it back before starting
-transfers. Alternate zero remains available for cleanup after control
-failure. Negotiation still selects from static candidates. Reselecting an
-alternate after a live rejection would require renegotiating the exposed
-format and endpoint geometry. [USB-IF UAC2 §5.2.6.1](https://www.usb.org/sites/default/files/Audio2_with_Errata_and_ECN_through_Sep_14_2026.pdf), [USB-IF ADC3 §5.2.2.1 via IEC](https://www.iteh.eu/catalog/standards/clc/777313ac-7790-430c-8e99-17c611c46dd2/en-iec-62680-1-5-2019)
+when the selected UAC2 or full ADC3 AudioStreaming descriptor (or a
+sibling alternate of the same interface) advertises it. Check the bitmap
+against that USB interface. A well-formed reply that clears the selected
+alternate refuses it before SET_INTERFACE, and the recovery paths below
+then try another alternate. Alternate zero remains available for cleanup.
+Negotiation still selects from static candidates. [USB-IF UAC2 §5.2.6.1](https://www.usb.org/sites/default/files/Audio2_with_Errata_and_ECN_through_Sep_14_2026.pdf), [USB-IF ADC3 §5.2.2.1 via IEC](https://www.iteh.eu/catalog/standards/clc/777313ac-7790-430c-8e99-17c611c46dd2/en-iec-62680-1-5-2019)
+
+The control is a hint, not a gate (grounding finding LIFE-3/DESC-4).
+Linux reads it only for devices with `QUIRK_FLAG_VALIDATE_RATES` and
+warns that the request "may lead to unexpected USB bus behavior"
+([`format.c` 556-561](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/format.c#L556-L561));
+even then a failed read means "not valid", never a fatal error
+(`check_valid_altsetting_v2v3`, `format.c` 524-538). So a reserved
+bmControls pair (UAC2 §4.9.2: 0b10 and 0b11 are not allowed), Active
+advertised without Valid, a stall, or a short, padded or inconsistent
+bitmap (wrong bSize, D0 clear, an undeclared alternate set) is logged as
+`Valid Alternate Settings unavailable (...)` or `AS_GENERAL bmControls
+ignored (...)`, and the alternate the descriptors chose is selected. A
+gone device is still an error. The request is sent only where its answer
+decides something: before each SET_INTERFACE to a non-zero AudioStreaming
+alternate, and in the live-alternate recovery paths below
+(`alternate_controls::live_availability`).
+
+The Active Alternate Setting control is no longer read after
+SET_INTERFACE. The readback decided nothing that SET_INTERFACE had not,
+Linux never sends it (`endpoint_set_interface`, `endpoint.c` 920-955),
+and a stall or a wrong byte failed the open. The AudioControl status
+monitor still reads it when the device itself sends an interrupt for the
+active alternate (see "AudioControl notifications during a stream"); a
+reserved pair there is read as no control instead of failing the stream
+start. That read is advisory too: a stall or a short reply, after the
+interrupt or during revalidation, is logged and the stream keeps going.
+Only a well-formed reply naming another alternate stops it.
 
 For hardware acceptance, capture the Valid Alternate Settings read after
-clock selection and the Active Alternate Setting read after activation
-on a device that advertises both. Exercise an unavailable alternate and
-a failed readback, then verify that the stream submits no transfers and
-cleanup returns the interface to alternate zero.
+clock selection on a device that advertises it. Exercise an unavailable
+alternate, a stalled request and a malformed reply: the first must refuse
+before any transfer with the interface back at alternate zero, the other
+two must play. Physical alternate-control validation remains pending.
 
-Rust workspace tests, the Android arm64 target, Kotlin unit tests, and
-the four-ABI AAR and sample builds passed. Both packages contain the
-same native library per ABI. The AAR SHA-256 is
-`c81fef47bdda8dc448169f755d82ed50ac10d6a5456308d2f34c51dd53272453`.
-Physical alternate-control validation remains pending.
+### SET_INTERFACE retry on a protocol error
+
+Every SET_INTERFACE the library sends goes through one helper
+(`ClaimedHandle::try_set_alternate_setting` in `transport/usbfs.rs`):
+negotiation, stream open, capture, duplex, ADC3, clock recovery and the
+hand-back reset to alternate 0. A protocol error (usbfs `EPROTO`; on the
+Darwin libusb source, `LIBUSB_ERROR_IO`) is retried at most five times,
+after 5, 10, 20, 40 and 80 ms, as Linux does
+([`endpoint.c` 937-947, `endpoint_set_interface`](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/endpoint.c#L920-L955)).
+Any other error, including a gone device (`ENODEV`) or an unknown
+alternate, returns at once. `InterfaceDelayMs` (`IFACE_DELAY`) is applied
+once, after the call succeeds. Each retry is logged as
+`SET_INTERFACE protocol error (...); retry n/5 in m ms`. The Kotlin
+hand-back in `UsbInterfaces.kt` uses Android's `setInterface` and does not
+retry.
+
+### Endpoint bInterval through usbfs
+
+Linux's in-kernel driver does not use `bInterval` for audio data endpoints at
+full speed, nor outside 1 to 4 at high speed: it services every frame or
+microframe (`snd_usb_parse_datainterval`,
+`references/linux/sound/usb/helper.c` 107-121), because it sets
+`urb->interval` itself. A user-space driver cannot. Through usbfs the kernel
+schedules an isochronous URB every `1 << (bInterval - 1)` frames or
+microframes of its own parsed copy of `bInterval` (`drivers/usb/core/devio.c`),
+and at enumeration it rewrites an out-of-range value, so an isochronous
+`bInterval` of 0 becomes 4 at full speed and 7 at high speed, 8 ms either way
+(`drivers/usb/core/config.c`); neither file is in the pinned snapshot. The
+library therefore sizes an endpoint for the interval usbfs will actually
+schedule (`scan::service_interval_micros`, 2^(bInterval-1) frames or
+microframes) and skips an endpoint whose `bInterval` is 0 (UAC 1.0 §4.6.1.1:
+"Must be set to 1", `references/usb-if/text/uac1_audio10.txt` 3129-3131).
+When that is why no endpoint can carry a request, the `Unsupported` refusal
+names the endpoint, its `bInterval`, the interval usbfs uses and the one Linux
+would use (`scan::usbfs_interval_refusal`). Such a device plays on Linux and
+through Android's own USB audio, but not through this library; this is a
+platform limit, not something a quirk can change. The capture and implicit
+feedback paths skip such endpoints without a refusal of their own.
+
+### Android hand-back of the whole card
+
+The Kotlin SDK claims only the interfaces a session drives: AudioControl,
+the playback AudioStreaming interfaces, and IN interfaces only for capture,
+duplex or implicit feedback (`planClaims`, `planCaptureClaims` in
+`UsbInterfaces.kt`). Claiming AudioControl still costs Android the whole
+card. `snd-usb-audio` matches only AudioControl
+(`references/linux/sound/usb/card.c:1303-1308`, `usb_audio_ids`) and binds
+the streaming and MIDI interfaces it parses to that card as secondaries
+(`card.c:287-322`, `snd_usb_create_stream`). The force claim detaches
+AudioControl, which runs `usb_audio_disconnect` and tears down the card,
+capture and MIDI included (`card.c:1112-1119`, `__usb_audio_disconnect`).
+The secondaries stay bound, because `card.c:1137-1138` returns for
+`USB_AUDIO_IFACE_UNUSED`. When AudioControl is released and probed again,
+`card.c:281-285` skips every interface that is still bound ("skipping,
+already claimed"). Before this change, the re-created card had no
+microphone and no MIDI after a playback session, and no playback after a
+capture session, until the device was replugged.
+
+Close now follows `planHandBack`. First the session's own non-AudioControl
+interfaces are reset to alternate 0 and released, in reverse claim order.
+Then every interface the session did not claim is detached with a force
+claim: AUDIO or VENDOR_SPEC class with the streaming or MIDI subclass (the
+classes `snd_usb_create_stream` binds), and any other AudioControl
+interface. Each detached interface is released, the secondaries first,
+and the session's own AudioControl is released last.
+
+The detach is gated on the bound driver. AOSP's force claim sends
+`USBDEVFS_DISCONNECT` after any `EBUSY`, and devio.c's DISCONNECT unbinds
+whatever driver is bound, another process's usbfs claim included. That
+would end a DAW's MIDI connection, or a system service's direct usbfs
+MIDI connection if a build has one. So each candidate is first queried
+with `USBDEVFS_GETDRIVER` on the session's usbfs fd
+(`usbdac_core::usbfs_interface_driver`, JNI `usbInterfaceDriver`). It is
+detached only when the answer is `snd-usb-audio`, the name
+`usb_audio_driver` registers (`card.c:1316-1317`). It is skipped and
+logged when the answer is `usbfs` or another driver, when no driver is
+bound (`ENODATA`, which needs no detach), and when the query fails or is
+refused, for example by an SELinux policy. On a build that refuses the
+query, hand-back is as it was before this section: the microphone and
+MIDI return only after a replug. The other
+AudioControl interfaces are included because the probe refuses a device
+whose old card is still held by one of them (`card.c:963-968`, "USB device
+is in the shutdown state"). A failed detach is skipped and is not an
+error. A detached interface that cannot be released is reported like any
+other release failure. Interfaces of other classes are never touched.
+
+A vendor PCM session (Pioneer, Roland; fenced in this release) claims no
+AudioControl but tears the card down all the same (LIFE2-4): its vendor
+interface matches a `USB_DEVICE_VENDOR_SPEC` row of the quirks table
+(`quirks-table.h:20-26`, in `usb_audio_ids` at `card.c:1303-1304`), so the
+probe bound it as a card primary, and the force claim ran
+`usb_audio_disconnect` on it (`card.c:1132-1141`). Another interface of the
+same chip would then keep it in the shutdown state and the reprobe of the
+vendor interface would be refused (`card.c:964-968`). Such a session runs
+the same GETDRIVER-gated detach, over AudioControl, card secondaries and
+the other vendor-class interfaces, and releases its vendor interfaces
+last. A session that claimed neither AudioControl nor a vendor PCM
+interface gives back only its own claims. The topology of the affected
+controllers is not verified on hardware.
+
+The kernel side is read in the pinned source. The usbfs and AOSP side is
+not in `references/`. AOSP's `android_hardware_UsbDeviceConnection.cpp`
+force claim issues `USBDEVFS_DISCONNECT` and claims again after `EBUSY`,
+and its `releaseInterface` issues `USBDEVFS_CONNECT` after a successful
+release. Linux `drivers/usb/core/devio.c` maps those to
+`usb_driver_release_interface` and `device_attach`, and `proc_getdriver`
+copies the bound driver's name or returns `-ENODATA`. Whether Android's
+SELinux policy allows `USBDEVFS_GETDRIVER` for an app is not established. Both were read
+upstream, not in a pinned snapshot. For hardware acceptance, open a
+playback session on a headset or DAC with a microphone and MIDI, close it,
+and check that Android lists the input device and the MIDI port again
+without a replug. Then repeat with `openCapture`.
 
 ### Full ADC3 alternate selection after clock setup
 
@@ -175,8 +307,9 @@ Read Valid Alternate Settings once the requested clock is configured.
 The reply applies to the streaming interface and can govern sibling
 alternates that omit the control from their own descriptor. A valid
 bitmap can exclude an otherwise compatible setting. That result
-allows another candidate. A failed request or malformed reply stops
-the attempt. [USB-IF ADC3 §5.2.2.1.2 via IEC](https://webstore.iec.ch/en/publication/63921),
+allows another candidate. A failed request or malformed reply is no
+information: the current candidate is kept (see "Live AudioStreaming
+alternate admission"). [USB-IF ADC3 §5.2.2.1.2 via IEC](https://webstore.iec.ch/en/publication/63921),
 [USB-IF UAC2 §5.2.6.1.2](https://www.usb.org/sites/default/files/Audio2_with_Errata_and_ECN_through_Sep_14_2026.pdf)
 
 For playback, consider sibling OUT settings and eligible alternates
@@ -190,7 +323,7 @@ transaction before moving to its next matching candidate.
 For hardware acceptance, configure a rate whose live bitmap excludes
 the preferred alternate. Verify the selected replacement, repeat for
 an implicit feedback IN alternate, and confirm that a failed bitmap
-read aborts with clock and alternate ownership restored.
+read keeps the descriptor-selected candidate.
 
 Rust workspace tests, the Android arm64 target check, Kotlin unit
 tests, and the four-ABI AAR and sample builds passed. Both Android
@@ -230,7 +363,8 @@ their live availability controls. A valid bitmap with a clear bit
 permits another compatible alternate on the same terminal and resolved
 clock. Keep the pacing family and, for implicit feedback, the same
 physical IN pipe. Rank only the descriptor-supported pairs that can
-carry the exact rate. Control errors and malformed replies abort the
+carry the exact rate. A stalled request or malformed reply is no
+information and keeps the preferred alternate; a gone device aborts the
 check. [USB-IF UAC2 §5.2.6.1.2](https://www.usb.org/sites/default/files/Audio2_with_Errata_and_ECN_through_Sep_14_2026.pdf)
 
 Format negotiation returns the replacement's actual endpoint and
@@ -371,13 +505,58 @@ Android arm64 target check passed, and the release AAR and sample
 contain matching native libraries for all four ABIs. The AAR SHA-256
 is `a9e8020be14abdc46dd7a7172c3a5a1ef8cfbac76c13a3f5511328c0b6589f4a`.
 
+### UAC1 EP_GENERAL placement
+
+A UAC1 endpoint's Sampling Frequency Control bit (EP_GENERAL bmAttributes
+D0, UAC1 §4.6.1.2) is looked for where Linux looks
+(`parse_uac_endpoint_attributes`, `references/linux/sound/usb/stream.c`
+595-610): after the data endpoint, then after the alternate's other
+endpoint, then among the interface's descriptors before its endpoints.
+The first CS_ENDPOINT descriptor found decides.
+
+- **Playback (CLK2-3).** An EP_GENERAL of 7 bytes or more is read. One
+  that is shorter, of another subtype, or missing everywhere means no rate
+  control, as in Linux (`stream.c` 638-642). Then no rate SET is sent
+  (`clock.c` 479-480), and the descriptor-based fixed-rate and host-paced
+  admission applies. Before, such an endpoint was sent the SET and refused
+  when both requests stalled. A multi-rate asynchronous alternate with no
+  EP_GENERAL now gets no SET, so it has no rate evidence: it opens only
+  rate-unverified (with `requireVerifiedRate` off) and is refused by
+  default. Linux plays it at whatever rate the device runs.
+- **Capture (CAP-6).** A record found after the other endpoint or before the
+  endpoints is used as the data endpoint's own, so the activation proof
+  reads it. A record of 7 bytes or more is read. Capture keeps its
+  stricter rules: a multi-rate alternate with no record at all, or with a
+  record shorter than 7 bytes, is still not offered.
+- **UAC1 duplex.** The playback endpoint's record is found and read as for
+  playback: searched in the same three places, 7 bytes or more, and none
+  (or a short one, or another subtype) means no rate control. The
+  playback AS_GENERAL, here and in the playback rate profile, is read at 7
+  bytes or more, as Linux reads it (`stream.c` 744), not exactly 7. A
+  found record with reserved bmAttributes bits or a bLockDelayUnits above
+  2 is still refused, as on capture.
+
 ### Host-paced UAC1 capture without a rate control
 
 A multi-rate adaptive UAC1 IN alternate can use the host's rate word
 when its descriptors explicitly omit Sampling Frequency control and
 identify the associated timing OUT endpoint. Require unpadded PCM
 packets so the driver can count actual frames. Select the caller's
-exact advertised rate using the timing pipe. [USB-IF UAC1 §§3.7.2.2 and 5.2.3.2.3](https://www.usb.org/sites/default/files/audio10.pdf),
+exact advertised rate using the timing pipe.
+
+An adaptive IN (UAC1 or UAC2) that is its alternate's only endpoint
+(`bNumEndpoints` 1, no second endpoint descriptor) has no sync OUT pipe
+to pair with and is offered without one, as Linux streams it
+(`snd_usb_audioformat_set_sync_ep` returns before looking for a sync
+endpoint when `bNumEndpoints < 2`, `references/linux/sound/usb/pcm.c`
+356-364), although UAC1 §3.7.2.2 expects one
+(`references/usb-if/text/uac1_audio10.txt` 1458-1459). Its rate takes
+the ordinary path: a Sampling Frequency control is SET (and read back
+through the clock gate), a single rate is fixed, and a multi-rate UAC1
+alternate without the control is host-paced capture like the one above
+and needs the same live rate proof before any frame is delivered. An
+adaptive IN with a second endpoint still needs that endpoint to be its
+proven timing pipe (`pcm.c` 378-390). [USB-IF UAC1 §§3.7.2.2 and 5.2.3.2.3](https://www.usb.org/sites/default/files/audio10.pdf),
 [USB 2.0 §§5.12.4.1–2](https://www.alsa-project.org/files/pub/datasheets/usb/usb_20.pdf),
 [ALSA UAC1 endpoint rate setup](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/clock.c#L433-L449)
 
@@ -387,6 +566,20 @@ intervals. Allow a two-frame tolerance for packet boundaries and
 fixed-point rounding. Standalone capture and duplex wait for this
 proof before delivering audio. If timing or frame-count proof is lost,
 suppress capture until it recovers or the bounded deadline expires.
+A single packet with an error status, or one that is not whole frames,
+does not lose the proof: it is left out of the measurement (no frames
+and no service time). Both keep their whole frames, as Linux trims a
+packet to whole frames (`pcm.c` 1364-1366) and only logs an error status
+before copying its bytes (`retire_capture_urb`,
+`references/linux/sound/usb/pcm.c` 1335-1373). An error-status packet
+is counted in `failed_packets`, a packet that ends in a partial frame
+in `malformed_packets`, and their delivered frames in `captured_frames`.
+A packet longer than its request is still dropped (`pcm.c` 1340-1345).
+Ruling 28 ("drop only the bad packet's frames") first dropped an
+error-status packet's bytes; CAP-4 now keeps them, as Linux does, so
+the only loss is a trailing partial frame. A packet whose submitted
+length differs from the endpoint's is a geometry change and still
+restarts the proof.
 Exercise two rates on one adaptive alternate during final hardware
 acceptance and confirm the measured cadence follows the rate word.
 
@@ -414,6 +607,19 @@ when they explicitly omit the rate control. Multi-rate adaptive capture
 uses the host timing proof above. Keep the original readable
 rates through teardown. After transfers retire, restore those rates
 while the endpoints are still active, then reset both alternates.
+
+Each endpoint's rate goes through the playback open's gate
+(`stream_open::rate_gate`, via `capture_stream::uac1_endpoint_rate_gate`).
+An endpoint whose original rate cannot be read (a `GET_SAMPLE_RATE` row,
+whose rate Linux never reads, `clock.c` 495-498; or a stalled GET_CUR)
+is accepted before any write only where that gate would admit an
+acknowledged SET with no read-back; it is then always SET, opens
+rate-unverified (the capture side reports `rate_verified` false, the
+playback side its usual unverified-clock tier) and is not handed back,
+as Linux hands back no UAC1 rate. A failed SET without an exact
+read-back and a different positive rate refuse in either direction.
+Linux treats the GET_CUR as advisory throughout (`set_sample_rate_v1`,
+`references/linux/sound/usb/clock.c` 495-525).
 [USB-IF UAC1 §§4.6.1.2 and 5.2.3.2.3.1](https://www.usb.org/sites/default/files/audio10.pdf),
 [ALSA UAC1 endpoint rate setup](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/clock.c#L433-L484)
 
@@ -441,7 +647,10 @@ and vendor notifications do not change stream timing evidence.
 [USB-IF ADC3 §6.1 via IEC](https://webstore.iec.ch/en/publication/63921)
 
 Stop the stream if a relevant readback fails or disagrees with the
-active route. For playback, clear the verified clock and feedback lock
+active route. The Active Alternate Setting readback is the exception: it
+is advisory (Linux never reads it, `format.c` 556-561), so a stall or a
+short reply is logged and the stream keeps going; only a well-formed
+reply naming another alternate stops it. For playback, clear the verified clock and feedback lock
 before reporting the failure. A subsequent negotiation can select a
 different alternate or clock. Retire the interrupt transfer together
 with the stream's USB work before releasing interfaces or power.
@@ -522,6 +731,16 @@ sample frames. Playback primes the endpoint with silence in its wire
 format while keeping application audio queued. Capture retires the
 initial IN transfers without delivering their payload, and waits for
 its existing feedforward timing proof before counting the lock delay.
+The delay is read from the EP_GENERAL Linux finds for the endpoint
+(`stream.c` 595-610, as for the UAC1 rate control and Pitch Control):
+the first CS_ENDPOINT descriptor after the alternate's first endpoint in
+descriptor order, else after its second, else among the interface's
+descriptors (whichever endpoint carries the data, as Linux searches
+`endpoint[0]` then `endpoint[1]`), at 7, 8 or 10
+bytes or more by protocol. An alternate with an unknown protocol byte
+is read as UAC1 (DESC-12). A short record, or one of another subtype,
+promises no delay; it no longer fails the open, and a later record no
+longer counts as a conflict.
 [USB-IF UAC1 §4.6.1.2](https://www.usb.org/sites/default/files/audio10.pdf),
 [USB-IF UAC2 §4.10.1.2](https://www.usb.org/sites/default/files/Audio2_with_Errata_and_ECN_through_Sep_14_2026.pdf),
 [USB-IF ADC3 §4.8.1.2 via IEC](https://webstore.iec.ch/en/publication/63921)
@@ -545,7 +764,17 @@ activating the selected alternate and read the current rate back.
 Acknowledging the write can also mean the device rounded the request.
 A positive mismatch refuses playback. An explicitly uncontrolled PCM
 endpoint can instead use an exact fixed descriptor rate or an eligible
-host-paced rate. Report a device rate only when the endpoint actually
+host-paced rate. UAC1 capture follows the same gate as playback
+(`uac1_capture_rate_admission`): an exact read-back verifies, an
+acknowledged SET with a failed, skipped (`GET_SAMPLE_RATE`) or zero
+read-back opens rate-unverified where the playback tier admits it,
+and a failed SET without proof or a different positive rate refuses.
+Linux never stops on the read (`set_sample_rate_v1`,
+`references/linux/sound/usb/clock.c` 495-525; UAC1 §5.2.3.2.3.1 makes
+CUR optional, `references/usb-if/text/uac1_audio10.txt` 5041-5045), so
+the remaining refusals are stricter than Linux. A rate-unverified
+capture is reported through `DacCaptureStream::rate_verified()` and is
+not watched for a rate change by the status interrupt. Report a device rate only when the endpoint actually
 returns it. UAC1 Type I continuous descriptors provide inclusive
 integer-Hz rate ranges. [USB-IF UAC1 §§4.6.1.2 and 5.2.3.2.3.1](https://www.usb.org/sites/default/files/audio10.pdf), [ALSA UAC1 sample-rate control](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/clock.c#L464-L519)
 
@@ -565,15 +794,113 @@ tests, and the four-ABI AAR and sample builds passed. Both Android
 packages contain identical native libraries for each ABI. The AAR
 SHA-256 is `e3a11ce4b524cb82a9c3cc3d81b0cc86162665bbcf24d961621c7ca6fbc3bcf3`.
 
+### AudioStreaming alternates with an unknown protocol byte
+
+An AudioStreaming alternate whose `bInterfaceProtocol` is neither 0
+(UAC1), 0x20 (UAC2) nor 0x30 (UAC3) used to be dropped. Linux logs
+"unknown interface protocol %#02x, assuming v1" and parses it as UAC1
+(`snd_usb_parse_audio_interface`, `references/linux/sound/usb/stream.c`
+1178-1184), so `scan::alsa_as_protocol` maps such a byte to UAC1
+(DESC-12). Every reader of the protocol takes the mapped value: the
+playback descriptor parser and channel map, the UAC1 sampling-frequency
+control and its EP_GENERAL (CLK2-3), the endpoint Pitch Control, the
+UAC1 AudioControl status target, and capture discovery. Roland's
+vendor-class override (`stream.c` 1170-1176) is not involved: the class
+parser reads only Audio-class (`bInterfaceClass` 1) streaming
+interfaces.
+
+### Endpoint attributes on playback: Pitch Control and MaxPacketsOnly
+
+When the playback data endpoint's EP_GENERAL descriptor advertises a
+Pitch Control the host may set (UAC1 bmAttributes D1; UAC2 bmControls
+D1..0 = `0b11`), the stream open sends one SET_CUR TRUE to the endpoint
+once its alternate is active and before a UAC1 rate, and a
+`FORCE_IFACE_RESET` reset sends it again after the alternate, as Linux's
+`snd_usb_endpoint_prepare` calls `snd_usb_init_pitch`
+(`references/linux/sound/usb/endpoint.c` 1521, `pcm.c` 206-262; UAC1
+§5.2.3.2.3.2, UAC2 §5.2.6.4.1). Linux's UAC2 request carries 0 in
+wIndex; this one carries the endpoint, as UAC2 §5.2.2 requires
+(`references/usb-if/text/uac2_audio20.txt` 4926-4927). Linux also
+sends it for a read-only UAC2 pair (`0b01`), which cannot be set. The
+EP_GENERAL is the one Linux finds, as for the UAC1 rate control (CLK2-3):
+the first CS_ENDPOINT descriptor after the alternate's first endpoint in
+descriptor order, else after its second, else among the interface's
+descriptors (`transport/clock.rs` `ep_general_places`, shared by every
+EP_GENERAL reader)
+(`stream.c` 595-610), and an alternate with an unknown protocol byte is
+read as UAC1 (DESC-12, `stream.c` 1178-1184). UAC3 sends nothing, as in Linux
+(`pcm.c` 251-253). Linux ignores the result only at probe (`stream.c`
+1264); its prepare fails when the request fails (`endpoint.c` 1521-1523,
+`pcm.c` 255-259). A refused UAC1 request, which is Linux's own, fails the
+open (and a `FORCE_IFACE_RESET` reset) with a control error, as there.
+A refused UAC2 request is logged and the stream continues: Linux sends a
+different request (wIndex 0), so a device that refuses this one may be
+one Linux plays (a recorded deviation). Capture and duplex input do not enable pitch, so
+the Opencomm2 dongle (`3511:2b1e`), whose microphone works only with
+pitch off (`quirks.c` 2413-2416), needs no rule.
+
+MaxPacketsOnly (bmAttributes D7) on UAC1 playback follows Linux's
+`fill_max` under `QuirkPolicy::SourceBacked` (ISO-6 / DESC-10,
+`transport/max_packets_only.rs`). When the EP_GENERAL Linux finds for the
+data endpoint (the same search as the Pitch Control above, `stream.c`
+595-621) sets the bit, every packet carries wMaxPacketSize / frame bytes
+audio frames (`endpoint.c` 163-200, 1382, 1424), whatever the nominal rate
+or explicit feedback says, and its length is those frames times the stride
+(`pcm.c` 1573-1585): every byte on the wire is audio, so a completed
+packet's audio length is its wire length less any TX length prefix, and
+completion validation, loss accounting and the macOS submit retry count it
+as such (`PacketAcceptance::with_fill_max`). The device is fed faster than
+its nominal rate and the ring and the reported position follow the frames
+sent, which is what Linux accepts. Since the feedback no longer sizes the
+packets, its 1 s deadline does not end such a stream: Linux has no feedback
+deadline at all (`snd_usb_handle_sync_urb`, `endpoint.c` 1768-1944, keeps
+the last rate when a report is missing or out of range), so on a filled
+endpoint the deadline stays a diagnostic (feedback stale and unlocked, a
+`FeedbackStale` event and a log line) and a later report is adopted again
+(`ExplicitFeedbackHealth::diagnostic_only`). An implicit-feedback sink
+keeps the IN packet sizes (`endpoint.c` 216-228). The specification asks instead for
+short packets padded with zero bytes (`uac1_audio10.txt` 3151-3157); this
+follows Linux. Linux clears the bit on two playback devices that set it
+wrongly and break when it is honoured, the MOTU MicroBook IIc (`07fd:0004`)
+and the Shanling UP4 (`0a12:1244`) (`quirks.c` 2393-2407), and so does
+`Settings::clears_max_packets_only`. Linux's Jieli `1224:2a25` rule, which
+sets the bit for a microphone (`quirks.c` 2409-2412), and the fixed-format
+table entries that set it (`quirks-table.h` 501, 2951, 3048) are not
+modelled. The default policy keeps nominal or feedback-sized packets: no
+device that needs the bit has been tested, and the two Linux clears show
+that a set bit can be wrong. For UAC2 the bit "can only be used for Type II
+formatted data", whose header separates data from padding
+(`uac2_audio20.txt` 4655-4664), so on the Type I PCM and DoP alternates
+usbdac plays it stays ignored under every policy; Linux honours it there too
+(`stream.c` 621), a deliberate deviation.
+
 ## Channel layout and hardware routing
 
 Expose descriptor channel labels alongside count and preserve wire order in capture and playback. Distinguish spatial positions from unnamed channels. Treat unsupported conversion requests as typed failures. Model class selectors and mixer crosspoints as typed nodes and writable edges. Probe control readability and writability before exposing them, use protocol-specific CUR/RANGE encodings, verify writes and roll back partially applied route sets where supported. Device topology and vendor routing are distinct capabilities. Start vendor integration with known device/firmware identities and read-only route discovery, then implement verified changes for supported models. ALSA's Scarlett Gen 2–4 families encode generation/model differences, hardware ports, mixer/mux data and control transactions. Plan per-family implementations with exact evidence rather than forwarding arbitrary messages through the public API. [ALSA USB mixer](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/mixer.c), [ALSA Scarlett controls](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/mixer_scarlett2.c)
+
+### Feature Unit volume route
+
+The playback volume route of a stream is one Feature Unit per path from its USB streaming Input Terminal to a non-USB Output Terminal, the first usable one walking from the input (`transport/volume_route.rs` `walk_volume_paths`); units in series behind it are not touched. Linux builds a control for every Feature Unit reachable from every Output Terminal (`parse_audio_unit`, `references/linux/sound/usb/mixer.c` 3183-3241 of the pinned mainline snapshot). Linux leaves the choice of which control is the master to userspace; usbdac drives the units of the route from one control and lowers all of them at open, refusing the route if any one cannot be verified. The exact-ID mixer map and `parse_audio_feature_unit` rules that keep the discovery off a unit apply under every quirk policy ([source-backed quirks](../sdk/source-backed-quirks.md#feature-unit-rules-under-every-policy)). The walk passes through Mixer, Selector (all inputs), Processing, Extension and Effect Units of every UAC version, which Linux recurses through in `parse_audio_unit` and `check_input_term` (`mixer.c` 3183-3241, 1019-1089); Linux builds no control for an Effect Unit but walks it, and neither walks a Sample Rate Converter. Where paths merge, the unit behind the merge is kept so that every path has exactly one unit. Linux has no such rule; usbdac also refuses the route (no start-up attenuation it could guarantee) when a path from the input with no unit merges into an output a unit feeds, or reaches a listener Output Terminal (wTerminalType 0x0300-0x03FF, "intended to be heard by the user", `references/usb-if/text/uac2_termt20.txt` 319-323; a bi-directional handset, headset or speakerphone 0x0400-0x04FF, 360-394; a telephone set 0x0500, 0x0502 or 0x0503, 397-418); a unit-free line or digital output (0x06xx), phone line (0x0501) or embedded sink (0x07xx) is accepted. A unit whose range read fails or is invalid is passed over for the next unit on its path. Linux skips a control with an invalid range (`mixer.c` 2020-2029) but keeps one whose GET_MIN/MAX failed, with a failsafe 0..1 range, to retry later (`-EAGAIN`, `mixer.c` 459, 1406-1410, 2021); usbdac does not use such a unit, because its range is unknown and it cannot be lowered and verified; unlike Linux, a path left with no lowered unit makes the route uncontrolled, because Linux has no start-up attenuation to guarantee. A UAC 1.0 GET_RES failure gives a resolution of 1 (`mixer.c` 462-465; the SET_RES halving at 467-476 is not done, it would change the DAC's state). Differing per-channel ranges use their common range where Linux uses the first channel's (`mixer.c` 1416-1425). The per-device range and dB corrections of `volume_control_quirks`, the DragonFly and MV-SILICON scales of `mixer_quirks.c` and the playback dB maps of `mixer_maps.c` are ported with exact IDs; most apply only under `SourceBacked`, a dB map that can only make the report truthful and never raises a write also under the default policy ([source-backed quirks](../sdk/source-backed-quirks.md#volume-range-and-db-corrections)).
 
 ## USB Audio Class 3
 
 Select UAC3 from the interface protocol and the Audio Interface Association profile. Keep explicit protocol dispatch in class parsers and control addressing. BADD is a separate configuration/profile contract with inferred topology and a fixed 48 kHz stream profile. Match the documented endpoint direction, sync and packet capacity before inferring width and channels. Full ADC3 requires parsing its 64-bit format mask and fetching bounded High Capability descriptor bodies by cluster ID through the AudioControl interface. Validate declared lengths and IDs on both reads and derive channel order from cluster segments. Inspect existing mixed-configuration Android ownership before any SET_CONFIGURATION. Recompute claims and capabilities if configuration changes. UAC3 (2019 errata) §3.3 requires the first configuration descriptor (index 0) of a compliant device to contain an ADC 1.0 or 2.0 compliant Audio Interface Association. The Kotlin SDK's fallback to it is opt-in and playback-only: `UsbDac.openPlaybackForRequest` with `PlaybackConfigurationFallback.LEGACY_FIRST_IF_DESCRIPTOR_INCOMPATIBLE` (default `DISABLED`) selects the first configuration only when complete descriptors prove that the active full-UAC3 configuration cannot carry the exact request. It does not fire when the native UAC3 path refuses for any other reason, an explicit configuration ID wins, and a failed fallback keeps its USB resources until the explicit hand-back. [USB-IF ADC3 via IEC 62680-1-5](https://www.iteh.eu/catalog/standards/clc/777313ac-7790-430c-8e99-17c611c46dd2/en-iec-62680-1-5-2019), [USB-IF BADD via IEC 62680-1-6](https://cdn.standards.iteh.ai/samples/102576/dceddfdc0b3e48879b48480be81b1805/IEC-62680-1-6-2019.pdf), [ALSA ADC3 stream parsing](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/stream.c#L872-L1099)
 
 Track the power domain associated with each active entity and reference-count shared domains. Bring a stopped domain to D0, honor specified recovery time, then verify control and streaming state. Keep it awake while a stream or active control holds it. Shut down after the final owner and after retiring transfers, including abort and device hand-back. Preserve UAC1/UAC2 paths through existing CI and verify actual Android configuration and power transitions before stating hardware coverage. [ALSA UAC3 declarations](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/include/linux/usb/audio-v3.h), [ALSA power-domain control](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/power.c)
+
+Optional or off-path ADC3 metadata does not refuse a stream (CAP-U3), as
+it does not on Linux. A Power Domain descriptor that does not parse is
+skipped and an entity listed by two domains stays with the first, as
+`snd_usb_find_power_domain` does (`power.c` 28-46). A cluster needs no End
+segment (an Information segment or the end of the descriptor closes a
+channel block), a reserved segment type is skipped by its `wLength`, and a
+longer Information, Ambisonic or description segment keeps its defined
+fields (`stream.c` 345-365, `convert_chmap_v3`). Reserved or
+contradictory Clock Source `bmAttributes` bits are kept as described,
+since nothing acts on them (`clock.c` 205 reads D1..0 of UAC2 only). What
+the stream itself needs still refuses: a cluster whose channel blocks do
+not add up to `bNrChannels`, a channel block without an identity, or a
+truncated segment.
 
 ### Full ADC3 alternate sample-rate limits
 
@@ -763,6 +1090,76 @@ restore tests. Apply the same semantics to the future shared ADC3 resolver
 using its 32-bit controls and ADC3 descriptor offsets.
 [ALSA clock-validity check](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/clock.c#L243-L287)
 
+After programming, UAC2 playback now enforces validity as ALSA's
+`set_sample_rate_v2v3` does (`validation:` returns `-ENXIO`,
+`references/linux/sound/usb/clock.c:692-694`). An explicit FALSE after
+the rate is in place (`apply_sampling_frequency`, outcome
+`clock_invalid`) refuses negotiation and open with `ClockUnverified`
+instead of entering the adaptive / fixed-clock fallback. Linux
+validates the clock only while programming the rate, before it selects
+the alternate (`clock.c:690-694`,
+`references/linux/sound/usb/endpoint.c:1525-1531`), so the read after
+SET_INTERFACE (`active_clock_validity` in `stream_open`) is not a
+refusal of its own: a FALSE reading there withdraws verification and the
+stream then goes through the same admission gate as any unverified
+clock (`clock_admission`). With `require_verified_rate` on (the default),
+the `RequireVerifiedRate` quirk, DSD or DoP, or a multiplied clock it is
+refused with `ClockUnverified`; otherwise it plays rate-unverified, never
+bit-perfect, and raises `CompatibilityFallback` `unverified_clock` with
+its own reason. A PCM stream on a device with `SkipClockValidation`
+(the built-in Fosi DS2) keeps ignoring the reading even with
+`require_verified_rate` on: it plays rate-unverified, as it did before
+this check existed. ALSA's generic UAC2
+exception is ported with it (`clock.c:197-207`): a FALSE reading is
+treated as valid when the rate table has exactly one rate, the terminal's
+bCSourceID is the source itself and the clock type is not external.
+UAC2 capture and duplex input apply the same rule
+(`clock::capture_clock_validity`, CLK2-1): the capture clock-route
+transaction and the capture activation, before and after the alternate
+switch, read RANGE only after a FALSE reading, as Linux runs the same
+`uac_clock_source_is_valid` for a capture format (`clock.c:320-326`,
+`692-694`). UAC3 takes no single-rate exception, as in Linux, which
+applies it to UAC2 only (`clock.c:195-207`). A
+read-only Sampling Frequency Control is never written
+(`clock.c:607-610`); its current rate must equal the request. A failed
+advertised validity read stays a logged, non-fatal error after the
+alternate switch, which is more lenient than ALSA.
+
+Full UAC3 rate evidence goes through the same gate. Linux programs a
+UAC3 clock, every profile but BADD, with UAC2's code:
+`snd_usb_init_sample_rate` falls through from `UAC_VERSION_3` to
+`set_sample_rate_v2v3` (`clock.c:698-720`), which reads the rate, sends
+the SET unless the read equals the request (`clock.c:655-662`), never to
+a read-only source (`clock.c:606-610`), only logs an unusable or
+different read-back (`clock.c:543-546`, `670-678`) and fails on Clock
+Validity FALSE after programming (`clock.c:691-694`). usbdac's ADC3
+step (`transport/adc3.rs` `adc3_source_step`) does the same requests and
+sends the read-back to `adc3_reading_admission`, which is
+`stream_open::source_reading_gate` over `clock_admission` and
+`rate_gate`, the gate UAC2 playback, capture and duplex input use
+(`capture_stream::v2v3_capture_rate_admission`). Full ADC3 playback feeds
+its read-back after programming, the read-back after the alternate
+switch and the Clock Validity after the switch into the open's
+`ClockEvidence`; UAC3 capture and duplex input feed theirs, before and
+after the switch, with the owner's acknowledged SET as the attempt, as
+UAC2 capture does. With the defaults nothing changes: an unusable
+read-back refuses with `ClockUnverified`. Under
+`require_verified_rate = false`, `AllowUnusableAfterSuccessfulSet` or
+`SkipClockValidation` an acknowledged SET with a failed or zero
+read-back opens rate-unverified (never bit-perfect, `unverified_clock`),
+as on UAC2; Clock Validity FALSE after the switch is admitted the same
+way by `require_verified_rate = false` or `SkipClockValidation`
+(ruling 7). Either way a different positive rate, no acknowledged SET
+(a read-only source), DSD or DoP, a multiplied clock without an exact
+read-back, a failed SET and `Quirk::RequireVerifiedRate` refuse, and
+Clock Validity FALSE before the playback switch refuses as on Linux.
+The BADD profile's fixed 48 kHz has no Clock Source to read and keeps
+its descriptor proof. A UAC3 source whose rate cannot be read before
+programming still fails ADC3 negotiation and capture selection, which
+snapshot the original rate for the hand-back; an independent duplex
+input takes UAC2's rule and goes without an original under the
+opt-outs.
+
 ### Duplex claim and SDK handoff
 
 The Rust pair worker can consume a distinct IN endpoint only if it belongs to
@@ -771,7 +1168,17 @@ the implicit source and specific vendor controls. Add an explicit duplex
 registration entry point that proves capture claim IDs against the existing
 capture preflight for the same configuration. It must retain all base
 playback claims and authorize only capture IN interfaces and their owning
-AudioControl functions. Keep the existing playback registration policy for
+AudioControl functions. (A standalone capture registration also admits the
+other streaming and MIDI interfaces of a UAC2 or UAC3 input's audio function,
+so it can own a clock that function shares; CAP2-1. Kotlin gates those claims on
+`USBDEVFS_GETDRIVER` as the LIFE-2 hand-back does: force only for
+`snd-usb-audio`, a plain claim when no driver is bound, and a logged skip
+for `usbfs`, another driver or an unreadable answer. Without the whole
+function, UAC2 capture changes no clock, and full UAC3 capture changes no
+clock source that another streaming interface of the function uses on the
+current selector pins, refusing a different rate with the interfaces named;
+with it, both put the function's streaming interfaces at alternate 0
+before the SET; ruling 54.) Keep the existing playback registration policy for
 callers who request only playback.
 
 The Android pair entry point should perform one permission check, one config
@@ -815,6 +1222,9 @@ fall back to the matching input terminal of that same function with equal
 channel count, following the upstream comparison. Full ADC3 uses the parsed
 HC cluster and fixed BADD layouts derive from the verified endpoint profile.
 Retain stable unnamed indices when descriptions are unavailable or ambiguous.
+A mask with more bits than channels labels the first set bits, and reserved
+bits are ignored, as upstream `convert_chmap` truncates
+(`references/linux/sound/usb/stream.c:303-317`).
 Apply no speaker inference to native RAW_DATA and expose its transport
 channels as unnamed when no source-backed identity exists. Compare maps on
 stream open to catch changed descriptors, and serialize through the same
@@ -1066,9 +1476,58 @@ vendor matching while retaining explicit user overrides. Linux v7.3
 also extends its slow CLOCK_VALID retry from the MOTU MicroBook IIc
 to the exact older AVB/hybrid USB identity. The retry belongs after
 rate or source programming and remains bounded. Read-only discovery
-does not need to wait for a clock it has not changed.
-[Linux v7.3 quirk table](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks.c#L2423-L2553),
-[Linux v7.3 MOTU validity settling](https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/clock.c#L208-L246)
+does not need to wait for a clock it has not changed. Status (CLK-6):
+the bounded loop (`retry_programmed_clock_validity` in
+`transport/clock.rs`, through `get_programmed_clock_validity`) runs in
+the release build under every quirk policy, for exactly `07fd:0004`
+and `07fd:0005`: after a FALSE reading once a rate or selector is
+programmed, CLOCK_VALID is read again every 100 ms, up to 50 times, and
+a failed read ends the wait, as `clock.c:209-244` does. It is in the
+default tier because, like the delay rows, it cannot make a working
+device fail: without it the FALSE reading refuses the open (Linux
+`clock.c` `set_sample_rate_v2v3` `-ENXIO`, CLK-2). One difference
+remains: Linux tests the single-rate exception before the MOTU wait,
+here the wait comes first, so a MOTU clock that always reads FALSE and
+meets that exception opens about 5 s later than on Linux.
+[Quirk table at the pinned snapshot](https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2484-L2952),
+[MOTU validity settling at the pinned snapshot](https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/clock.c#L210-L248)
+
+### Flag table at the pinned snapshot and its default tier
+
+`SOURCE_QUIRKS` is now `quirk_flags_table` of the pinned snapshot in
+`references/linux` (commit `7cd8495c0f16`, `quirks.c` 2484-2952), row for
+row; a unit test parses that file and compares every row, its flags and
+its line. The refresh added 21 exact rows that v7.3 lacks. Linux applies
+the matching row unconditionally (`quirks.c` 3033-3053). The library
+applies an exact row's pure delays (`CTL_MSG_DELAY`, `CTL_MSG_DELAY_1M`,
+`CTL_MSG_DELAY_5M`, `IFACE_DELAY`) and `GET_SAMPLE_RATE` under every quirk
+policy, since they cannot make a working device fail and the skipped read-back
+leaves the stream rate-unverified. Every other flag still applies only under
+`QuirkPolicy::SourceBacked`. The tier of each flag is decided in
+`AlsaQuirkFlag::applies_under` ([source-backed compatibility](../sdk/source-backed-quirks.md)).
+
+The in-stream status monitor (`transport/audio_status.rs`) keeps the
+`CTL_MSG_DELAY*` gap too (LIFE2-3), but cannot sleep it the way
+`snd_usb_ctl_msg_quirk` does (`quirks.c` 2221-2236): it runs on the USB
+event owner, whose bus queue is 16 ms deep, so a 20 ms sleep would starve
+the isochronous stream. On a delay row it sends at most one class request
+per poll and none before the gap after the previous reply has passed, and
+each request's deadline is the 50 ms verification budget plus one gap per
+request sent before it. A notification is checked over as many polls as it
+has reads and is rearmed when the check finishes; a revalidation spaces its
+reads the same way. Arming an endpoint fault control, before the endpoint's
+first data submission, waits the gap out between reads. The gap is kept
+across threads too (`transport/class_gap.rs`): a volume request, among them
+the re-read a Feature Unit change notice starts (VOL-10) while the monitor
+checks the same notice, waits until no request is in flight, the gap after
+the last one has passed and the monitor is not waiting for its own turn, and
+the monitor waits for the gap after the volume request's reply. The monitor
+goes first, since it has a verification budget and the volume paths do not.
+The record is per attachment (each session context holds its own), as
+Linux sleeps after a request to that device only (`quirks.c` 2221-2236), so
+two delay-row devices open at once never pace each other.
+Linux sends no request at all on these notifications, so the monitor still
+sends more than Linux does.
 
 ### Owned ADC3 routing wake
 
@@ -1087,8 +1546,9 @@ and reject drift. Preserve the existing read-only discovery entry point.
 The exact legacy Playback Designs profile now exposes its alternate-one
 DoP capability independently of advertised PCM and direct native DSD.
 Linux v7.3 exact RAW flags and vetoes take precedence over the pinned
-vendor defaults, and the two known MOTU identities get bounded
-post-programming validity settling. Standalone UAC2 capture can try a
+vendor defaults. The bounded post-programming validity settling for
+the two known MOTU identities is in the release build (CLK-6, see the
+stable compatibility refresh above). Standalone UAC2 capture can try a
 verified alternate source and retain its own hand-back snapshot.
 
 Full ADC3 playback and duplex fallback can prove a fully claimed
@@ -1180,7 +1640,11 @@ correct the documented deviation in high-speed four-byte reports before
 the normal plausibility and packet-ceiling checks. For Playback Designs
 VID `23ba`, disregard the first four explicit isochronous feedback
 packet opportunities. A discarded report cannot establish or extend
-feedback lock. [ALSA start rules](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/quirks.c#L1930-L1956), [ALSA report correction](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/endpoint.c#L1825-L1864)
+feedback lock. On the Mayflower ARC AMP `0493:4170` (exact identity),
+replace any report more than 1/128 from nominal with the nominal rate,
+as upstream's `snap_fb_quirk` does; this rule is implemented as a
+source-backed opt-in (`QuirkPolicy::SourceBacked`), the TEAC, T+A and
+Playback Designs rules remain deferred. [ALSA snap rule](../../references/linux/sound/usb/quirks.c) (`snd_usb_endpoint_start_quirk`, pinned snapshot lines 2209-2217; applied in `endpoint.c` 1914-1928) [ALSA start rules](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/quirks.c#L1930-L1956), [ALSA report correction](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/endpoint.c#L1825-L1864)
 
 The Rust workspace, Android arm64 NDK check, Kotlin unit tests,
 sample build and SDK snippet check passed. The local AAR contains the
@@ -1361,6 +1825,40 @@ alternate activation. Compare effective ratios and overlapping raw
 clock hops before pairing an implicit feedback source. Independent
 duplex streams with different wire rates can share a root only if
 their requested rates resolve to the same source frequency.
+
+A multiplier that has neither control (bmControls `0x00`; UAC 2.0
+§4.7.2.3 lets both be absent, `references/usb-if/text/uac2_audio20.txt`
+2622-2626) has no ratio to read. Linux treats every multiplier as a
+pass-through (`references/linux/sound/usb/clock.c` 434-439, "FIXME:
+multipliers only act as pass-thru element") and programs the source at
+the terminal rate. usbdac now does the same for such a multiplier
+(CLK-7, `ClockHopKind::PassThroughMultiplier`): the route is planned
+and its source programmed 1:1 for playback, capture and duplex, with
+the usual SET, read-back and Clock Validity checks, but the rate is
+never reported verified, because no read-back proves the wire rate.
+Like any multiplied clock without exact evidence it is refused under
+the default `requireVerifiedRate = true`. With `requireVerifiedRate`
+off it plays or records rate-unverified (`CompatibilityFallback`
+`unverified_clock`, `rateVerified` false), never bit-perfect. A failed
+SET, a different positive source rate, DSD, a `RequireVerifiedRate`
+quirk and the fixed-clock fallback still refuse. The other read-back
+opt-outs (`ALLOW_UNUSABLE_AFTER_SUCCESSFUL_SET`, `SkipClockValidation`)
+waive a read-back, not an unknown ratio, so they do not admit it, and
+a capture source behind it must have a readable original. Two paths
+are proved to share a wire rate (implicit feedback pairing, and the
+FCA1616's CAP2-3 companion OUT) only when both pass through the same
+pass-through multipliers: one path through such a multiplier and the
+other straight to the source are not, since the ratio is unknown. A
+multiplier with only one of its two controls stays refused. A full
+UAC3 (ADC3) multiplier with neither control (bmControls D3..0 `0b0000`,
+UAC 3.0 Table 4-45, `references/usb-if/text/uac3_audio30.txt`
+4235-4236) is a pass-through the same way, since Linux's walk is shared
+(`clock.c` 434-439): `adc3_multiplier_hop` makes it a
+`PassThroughMultiplier`, the ADC3 clock graph enumerates its plans, the
+source is programmed 1:1 and the rate is never verified, refused by
+default and rate-unverified with `require_verified_rate = false`
+(`pass_through_gate`). Two ADC3 paths share a clock only through the
+same pass-through multipliers (`adc3_shared_clock`).
 
 Acceptance needs a UAC2 device with a readable multiplier and a
 non-unit ratio. Trace the requested endpoint rate, the derived root
@@ -1678,3 +2176,186 @@ Physical DJM routing acceptance remains pending.
 The DJM-A9 has separate PCM and routing entries in ALSA. Verify its USB
 wire cadence before adding it to the supported sessions for this API.
 [ALSA DJM-A9 addition](https://github.com/torvalds/linux/commit/5289d00696396224507ee083f5aee6119569c8d3)
+
+## Sample format corrections
+
+### Big-endian PCM alternates
+
+Linux plays three M-Audio devices with big-endian PCM, keyed on the device
+ID and the alternate setting (`snd_usb_is_big_endian_format`,
+`references/linux/sound/usb/quirks.c:1809-1831`, used at `format.c:111-125`):
+the Quattro `0763:2001` and the Fast Track Pro `0763:2012` on alternates 2, 3,
+5 and 6, the Audiophile USB `0763:2003` on every alternate (`chip->setup` is
+the `device_setup` module parameter, 0 by default, and the library has no such
+parameter). The library applies the same rule under every quirk policy, since
+little-endian PCM plays as full-scale noise on these devices. Signed PCM in a
+2- or 3-byte subslot is packed little-endian as usual and then reversed per
+subslot (`transport/encode.rs`, `swap_pcm_subslots`), after any software gain
+and on the host's wire-byte path too, so the values the DAC receives are the
+values written. Capture reverses the bytes again in `CaptureHandle::read`, for
+standalone and duplex capture. DoP and native DSD are refused on those
+alternates. Capture admits only class-1 AudioStreaming interfaces; Linux binds
+the Quattro's 24-bit interfaces through `QUIRK_DATA_STANDARD_AUDIO`
+(`quirks-table.h:1691-1720`), so if those interfaces are vendor-class the
+library cannot open them at all, and the Quattro rule then only takes effect on
+a class-1 alternate numbered 2, 3, 5 or 6. Linux's `device_setup` alternate
+skipping (`quirks.c:1522-1621`, which keeps only the Fast Track Pro's 16-bit
+alternate 1 by default) is not ported. Hardware evidence is pending for all
+three devices.
+
+### Undefined Type I format tags
+
+Linux plays a Type I alternate whose format field names no format as PCM:
+a UAC2 `bmFormats` of 0 and a UAC1 `wFormatTag` of 0 (`TYPE_I_UNDEFINED`)
+or of 64 and above (`references/linux/sound/usb/format.c:43-49, 91-97`,
+"some devices don't define this correctly"). The playback parser
+(`transport/scan.rs`, `uac1_type_i_format_tag` and `uac2_type_i_formats`) and
+the capture parser (`capture_format`) now do the same, with a debug log line,
+so such an alternate is published as PCM and can be selected. RAW_DATA alone
+(`bmFormats` D31) stays non-PCM, because Linux marks it
+`SNDRV_PCM_FMTBIT_SPECIAL` before the format-0 test (`format.c:60-66`); the
+defined A-law and mu-law values and the undefined UAC1 tags 6 to 63 also keep
+their meaning. A UAC1 tag of `0xFFFF` was previously read as the library's
+internal native-DSD tag; it is now PCM like any other tag of 64 or more.
+
+### Containers sized from the subslot
+
+Linux chooses the PCM format of a Type I alternate from `bSubslotSize` alone
+(`references/linux/sound/usb/format.c:104-130`); `bBitResolution` only becomes
+the format's significant bits, and a value wider than the subslot is merely
+logged (`format.c:105-108`). Frmts20 §2.3.1.3 (`uac2_frmts20.txt:500-510`) and
+UAC1 Frmts §2.2.2 (`uac1_frmts10.txt:320-331`) let the device discard trailing
+bits it does not use. The library now reads a resolution wider than the subslot
+as the full subslot (`scan::container_bit_resolution`, playback and capture),
+and admits an alternate whose resolution is not 16, 24 or 32 for the next
+standard depth that fits its subslot (`capabilities::pcm_request_depth`): a
+3/20 or 4/20 alternate for a 24-bit request, 2/12 for 16, 4/28 for 32. The
+encoder packs the request left-justified and clears the bits below the
+resolution (`encode_pcm_bytes`, now also for 3-byte subslots under 24 bits).
+Such an alternate ranks behind every alternate that keeps all requested bits,
+reports its own `valid_bits`, and blocks the bit-perfect claim
+(`SessionState::pcm_truncated`, `FormatChanged`). DoP carriers, PCM8 and float
+keep exact resolution matching, and subslots outside 1 to 4 bytes stay
+refused. The cached capability model's read-only pre-checks apply the same
+rule (`negotiate::model_excludes` and `rates_for_format`, through
+`alternate_carries_depth`), so `resolve_playback`, `negotiate_candidates` and
+`NearestSupported` reach such an alternate too (DESC2-1). The Rust planner and
+the Kotlin `OutputSelector` (`pcmRequestDepth`, `pcmAlternateSupports`) plan
+the alternate as a conversion to its own valid bits, so a 24-bit source on a
+20-bit alternate is lossy and a 16-bit source is bit-exact; the cached Kotlin
+verdict reports `DIRECT` only for an alternate of the request's own
+resolution. A DSD-to-PCM conversion onto such a wire targets its own valid
+bits in both the Rust engine (`engine_for`) and Android's `DsdPcmOutput`, and
+the candidate's `meaningful_depth_bits` is capped at the wire's valid bits, so
+a 3/20 candidate reports 20, not 24 (FMT2-2). Full UAC3 playback (`transport/adc3.rs`) still requires 16, 24 or
+32 bits.
+
+### DoP marker phase across a cancelling flush
+
+Linux stamps the DoP marker when it fills a URB
+(`references/linux/sound/usb/pcm.c:1446-1457`, `fill_playback_urb_dsd_dop`)
+and never cancels the URBs of a running stream: a seek is drop and prepare,
+which stops the endpoint. The library stamps at fill time too, but its flush
+cancels the transfers on the bus (`cancel_in_flight_on_flush`), whose frames
+had already used up phase. `transport/dop_phase.rs` records each DoP transfer's
+first-frame phase, frame count and submission order. On a flush with
+cancellation it also cancels the held silence filled after the flush, holds
+every refill until all cancelled transfers are back (on an implicit-feedback
+stream the empty-OUT-queue check is deferred for that window and the batch
+that ends it, so the implicit refill runs first; `FLUSH_CANCEL_TIMEOUT` still
+bounds it; the same deferral covers implicit PCM, `flush_cancel::FlushBatch`,
+because ALSA never counts an empty OUT queue as an xrun on an implicit sink,
+`endpoint.c:575-584`), and then sets the ring's
+phase to follow the last frame that reached the bus: a transfer that completed
+before its cancellation counts as played, a cancelled one as not played at
+all, even if the controller had sent part of it. No transfer of the new
+epoch carries music before the output loop has handled the flush: when the
+host's flush and its first write of the new position both land after the
+loop's flush check and before that pass refills, the refill is held silence
+(`RuntimeStats::dop_handled_flush_epoch`), which the next pass cancels with
+the old position, so the new music follows the rewound phase and none of it
+is consumed early (ISO2-3, FMT2-4). The remaining case, a partly sent
+transfer, needs the per-packet results of that transfer or hardware evidence
+to close (ruling 20).
+
+The flush cancels its targets newest submission first
+(`flush_cancel::newest_first`). usbfs cancels one URB at a time and waits for
+it (`USBDEVFS_DISCARDURB` is `proc_unlinkurb` calling `usb_kill_urb`, Linux
+v6.12 `drivers/usb/core/devio.c:2005-2026`), and the controller keeps playing
+the rest meanwhile (xHCI turns a cancelled TD into No-op TRBs and restarts the
+ring behind it, `drivers/usb/host/xhci-ring.c:1083-1091, 1179-1185`). In slot
+order a transfer could be cut out of the middle of the queue while a later one
+still played, and the markers then repeated on the wire where the later one
+began; the USB/IP `dop-seek` mode found this (one such repeat per six-seek run
+before the change, none after). Newest first, every transfer submitted after a
+cancelled one is already back when that one is cancelled, so what plays is a
+prefix of the submission order, which `phase_after_flush` assumes. The same
+mode shows the remaining residual: a transfer the device consumed whose unlink
+still arrived first is given back cancelled (`usb_hcd_giveback_urb` reports
+`urb->unlinked`, `drivers/usb/core/hcd.c:1724-1731`), counts as not played, and
+the restart can repeat its last marker.
+
+### Interface reset around a flush (FORCE_IFACE_RESET)
+
+`QUIRK_FLAG_FORCE_IFACE_RESET` is "Force an interface reset whenever stopping
+& restarting a stream (e.g. after xrun)"
+(`references/linux/sound/usb/usbaudio.h:215-217`). `snd_usb_endpoint_stop`
+marks a flagged device's OUT interface for setup (`endpoint.c:1714-1719`),
+and the next `snd_usb_endpoint_prepare` deselects the alternate and selects
+it again before the URBs are resubmitted (`endpoint.c:1501-1533`), with
+`IFACE_DELAY`'s 50 ms after each SET_INTERFACE (`endpoint.c:950-951`). A
+UAC2/UAC3 clock is not set again unless its rate changes
+(`init_sample_rate`, `endpoint.c:1439-1463`); a UAC1 endpoint rate is
+(`endpoint.c:1487-1491`), after the alternate (`endpoint.c:1510-1517`).
+
+Inside a stream the library stops the OUT endpoint only at a flush that
+cancels the transfers on the bus (`cancel_in_flight_on_flush`, the default
+on seek and track change); pause and underrun keep it running with silence,
+and every open starts from alternate 0. The flag has two tiers
+(`Settings::interface_reset_tier`). Under the default policy a flagged row
+cancels nothing at a flush: the endpoint never stops, so it never restarts
+without the reset, no request is added, and the queue plays out as with
+`cancel_in_flight_on_flush = false` (LIFE2-1; the reset itself can end a
+stream, so ruling 25 keeps it out of the default tier). Under `SourceBacked`
+(`Quirk::ForceInterfaceReset`, applied wherever the source-backed row
+applies) such a flush (`transport/iface_reset.rs`,
+`restart_with_interface_reset` in `transport/output.rs`):
+
+1. cancels every OUT transfer in flight, the new position's too (the
+   SET_INTERFACE would end them under libusb, which reports that as a gone
+   device), and the explicit feedback polls;
+2. waits until libusb has handed all of them back (`FLUSH_CANCEL_TIMEOUT`);
+3. sets alternate 0, then the stream's alternate, through the common helper
+   (the `-EPROTO` retry, `InterfaceDelayMs`); as at open, a device that
+   advertises Valid Alternate Settings is asked for it before the stream's
+   alternate (Linux does not ask), and a well-formed reply that clears it
+   fails the stream;
+4. on UAC 1.0, sets the endpoint rate again as the open did after the
+   alternate, and reads it back when the open proved the rate that way: a
+   different positive rate fails the stream; a failed or zero read-back goes
+   through the open's clock gate (`rate_gate`): PCM after an acknowledged SET
+   continues rate-unverified where the open would admit it
+   (`require_verified_rate` off, or on with `SkipClockValidation`,
+   `ALLOW_UNUSABLE_AFTER_SUCCESSFUL_SET` or the UAC1 `GET_SAMPLE_RATE` rule);
+   DSD, DoP, a failed SET, any other device under `require_verified_rate` and
+   every stream of a device with the `RequireVerifiedRate` quirk fail. When
+   the open had no read-back proof, a replayed SET that fails goes to the
+   same gate as a failed SET with no proof, so it fails the stream, as Linux
+   fails the prepare (`clock.c:485-492`, LIFE2-2);
+5. restarts the feedback polls with a fresh lease (the deadline measured from
+   the restart, lock withheld until a new report), and lets the output loop
+   retire the cancelled transfers and refill them.
+
+The DoP rewind (`dop_phase.rs`) begins with every cancelled transfer and
+resolves them as they retire, so the marker phase continues from the last
+frame that reached the bus. Because the reset also cancels transfers filled
+after the flush, a few milliseconds of new-position music already on the bus
+can be discarded; their frames are counted in
+`flush_discarded_new_music_frames` and logged (rate-limited), never as lost
+audio. Implicit-feedback, duplex, playback-first and
+vendor PCM streams have their own activation sequences and IN pipes the
+reset would end; on a flagged device they are not stopped at a flush (the
+queue plays out, logged once). A flush that cuts nothing stops nothing and
+resets nothing. Host tests cover the decision, the request order on a fake
+device, the UAC1 replay, the DoP phase and the feedback lease; the output-loop
+wiring needs libusb and was reviewed by reading. Hardware unverified.

@@ -74,8 +74,10 @@ pub const DEFAULT_VOLUME_STEPS: u8 = 16;
 /// Handle to the DAC's hardware volume control.
 ///
 /// Cheap to clone. Calls serialize with each other and with the library's own
-/// volume I/O. Writes are verified by reading the level back; a failed
-/// multi-channel write restores the channels already written.
+/// volume I/O. Writes are verified by reading the level back. A write that
+/// fails part-way, on one unit or several, puts back the channels it was
+/// raising and keeps the ones it lowered; the level reported is then the
+/// loudest channel's, an upper bound.
 #[derive(Clone)]
 pub struct VolumeControl {
     shared: Arc<DacShared>,

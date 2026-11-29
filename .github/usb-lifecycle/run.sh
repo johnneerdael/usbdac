@@ -99,11 +99,14 @@ elif [ "${1:-}" = run ] || [ "${1:-}" = check ]; then
     action=$1
     selection=${2:-full}
     if [ "$#" -gt 2 ]; then echo "select at most one mode" >&2; exit 2; fi
-    full_modes='normal bad-cur stale-cur badd full-uac3 duplex retire jni-retire full-uac3-clock reconfigure selector zero-res full-uac3-clock-bad full-uac3-clock-stale full-uac3-volatile refuse-set full-uac3-nearest dop-carrier32 dop-stereo24 dop-no-carrier'
+    full_modes='normal bad-cur stale-cur badd full-uac3 duplex retire jni-retire full-uac3-clock reconfigure selector zero-res full-uac3-clock-bad full-uac3-clock-stale full-uac3-volatile refuse-set full-uac3-nearest dop-carrier32 dop-stereo24 dop-no-carrier fs-uac1-async-fb3 uac2-fixed-clock pcm2702-volume fanout-volume bare-listener-volume uac1-capture-no-rate-get dop-seek maudio-be full-uac3-clock-zero full-uac3-clock-bad-optout full-uac3-clock-bad-allowset full-uac3-clock-bad-skipval full-uac3-clock-stale-optout full-uac3-clock-zero-optout full-uac3-capture full-uac3-capture-bad full-uac3-capture-zero full-uac3-capture-bad-optout full-uac3-capture-zero-optout full-uac3-capture-stale-optout full-uac3-duplex full-uac3-capture-unread full-uac3-capture-partial'
     case "$selection" in
         full) expected=$full_modes ;;
-        clock-faults) expected='full-uac3-clock-bad full-uac3-clock-stale' ;;
+        clock-faults) expected='full-uac3-clock-bad full-uac3-clock-stale full-uac3-clock-zero' ;;
+        clock-optouts) expected='full-uac3-clock-bad-optout full-uac3-clock-bad-allowset full-uac3-clock-bad-skipval full-uac3-clock-stale-optout full-uac3-clock-zero-optout' ;;
         dop) expected='dop-carrier32 dop-stereo24 dop-no-carrier' ;;
+        capture-uac3) expected='full-uac3-capture full-uac3-capture-bad full-uac3-capture-zero full-uac3-capture-bad-optout full-uac3-capture-zero-optout full-uac3-capture-stale-optout full-uac3-duplex full-uac3-capture-unread full-uac3-capture-partial' ;;
+        grounding) expected='fs-uac1-async-fb3 uac2-fixed-clock pcm2702-volume fanout-volume bare-listener-volume uac1-capture-no-rate-get dop-seek maudio-be' ;;
         *)
             case " $full_modes " in
                 *" $selection "*) expected=$selection ;;

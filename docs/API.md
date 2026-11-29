@@ -8,7 +8,7 @@ The [release validation scope](sdk/evidence.md#release-validation-scope) disting
 software coverage, QEMU enumeration and physical streaming evidence.
 
 Add [`usbdac-core` from crates.io](https://crates.io/crates/usbdac-core) to use
-the USB driver from Rust on Android or Linux. Run `cargo add usbdac-core@0.1.26`,
+the USB driver from Rust on Android or Linux. Run `cargo add usbdac-core@0.2.0`,
 then follow the lifecycle below to open the device and stream decoded audio.
 The [Rust API reference](https://docs.rs/usbdac-core)
 covers individual types and methods.
@@ -74,7 +74,15 @@ Android host using Rust directly does the following:
 4. Pass `connection.fileDescriptor` and the resulting `DeviceInfo` to
    `Dac::open`. The library duplicates the descriptor. The host keeps its
    connection open until the `Dac` is closed or dropped, then releases the
-   interfaces.
+   interfaces: streaming interfaces first, then every other audio streaming,
+   MIDI and AudioControl interface of the device that it did not claim and
+   that `usbdac_core::usbfs_interface_driver(fd, n)` reports bound to
+   `snd-usb-audio` (claim each with `claimInterface(iface, true)` and release
+   it), and its AudioControl interface last. Skip an interface held by `usbfs`
+   or any other driver, one with no driver, and one whose driver cannot be
+   read. The force claim would unbind another process's claim too. Without that middle step Android re-creates the
+   card without its microphone and MIDI until a replug, as `UsbDac` sessions
+   avoid (`android/usbdac/.../internal/UsbInterfaces.kt`, `planHandBack`).
 
 `DeviceInfo.claimed_interfaces` holds the actual successful claims for the
 active configuration. It includes the required control and playback interfaces
@@ -203,10 +211,10 @@ Capture, duplex and routing have their own entry points; they are listed under
 | `buffer_capacity_ms` | 500 | Hard capacity; `write` never accepts more. |
 | `start_threshold_ms` | 100 | Audio the ring must hold before the stream starts or resumes after `flush()`. Never above the target. |
 | `processing_buffer_target_ms` | 100 | Recommended depth while software gain is not 1.0 on PCM (DoP and native DSD always keep the deep target). Nothing is flushed when the depth changes: see `writable_bytes`. |
-| `require_verified_rate` | `true` | Refuse to stream unless the DAC confirms the sampling frequency. Off: an acknowledged SET whose read-back is missing or zero is admitted on every device (UAC1, UAC2 and UAC3), and the stream is never bit-perfect. On, that admission needs `Quirk::SkipClockValidation`, `ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet` or the source-backed `SkipSampleRateReadback` rule, which is UAC1-only. A multiplied clock, DSD, `Quirk::RequireVerifiedRate` and a positive different rate are refused either way. |
+| `require_verified_rate` | `true` | Refuse to stream unless the DAC confirms the sampling frequency. Off: an acknowledged SET whose read-back is missing or zero is admitted on every device (UAC1, UAC2 and full UAC3, which Linux programs through UAC2's `set_sample_rate_v2v3`, `clock.c` 698-720), for playback, capture and duplex input, and the stream is never bit-perfect. On, that admission needs `Quirk::SkipClockValidation`, `ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet`, the source-backed `SkipSampleRateReadback` rule, which is UAC1-only, or the source-backed `SWAP_RATES` rule, whose read-back is never taken as proof. A multiplied clock without an exact read-back, DSD, a failed SET, `Quirk::RequireVerifiedRate` and a positive different rate are refused either way. |
 | `clock_readback_policy` | `RequireVerified` | `AllowUnusableAfterSuccessfulSet` admits a missing or zero PCM read-back after a successful SET, as above; the stream stays unverified. |
 | `async_fallback_policy` | `FullSpeedUac1` | Host-paced nominal timing for full-speed UAC1 PCM without a feedback pipe; `Forbid` refuses it. See "Asynchronous endpoints without feedback". |
-| `quirk_policy` | `VerifiedOnly` | `SourceBacked` also applies the implemented, exact-identity ALSA facts of the source-backed table; that is not hardware verification. |
+| `quirk_policy` | `VerifiedOnly` | The default applies, from an exact-identity row of the ALSA flag table, only the flags that add delays (`CTL_MSG_DELAY`, `CTL_MSG_DELAY_1M`, `CTL_MSG_DELAY_5M`, `IFACE_DELAY`) or skip the UAC 1.0 rate read-back (`GET_SAMPLE_RATE`, whose stream opens rate-unverified); `AlsaQuirkFlag::applies_under` gives each flag's tier. `SourceBacked` also applies every other implemented flag of the row, and Linux's per-device Feature Unit volume range and dB corrections that change what is written (`docs/sdk/source-backed-quirks.md`); neither is hardware verification. |
 | `adaptive_queue` | `true` | Deepen the bus queue after lost audio, within the bounds in "The bus queue". Applies only to the default queue geometry without implicit feedback. |
 | `clock_settle_delay_ms` | `None` | Wait after programming the clock. `None`: the device quirk, else 20 ms. |
 | `dsd_big_endian` | `None` | Legacy native DSD byte order on the wire. `None`: the device quirk, else little-endian. Standard UAC3 DSD stays little-endian. |
@@ -250,13 +258,56 @@ until the ring holds the start threshold again.
 - A transfer that had already finished when the cancel reached the controller
   is accounted as played normally (and, being from before the flush, not as
   music of the new position).
-- Transfers filled after the flush are never cancelled.
+- Transfers filled after the flush are never cancelled, except on a
+  `FORCE_IFACE_RESET` device (below), whose reset takes everything off the
+  bus. Music of the new position cancelled that way never played; it is not
+  counted as lost or as an underrun and does not clear bit-perfect, but its
+  frames are counted in the output thread's runtime diagnostics
+  (`flush_discarded_new_music_frames`, next to the flush cancellation count;
+  not a public field) and logged, rate-limited, as `FORCE_IFACE_RESET
+  cancelled n music frame(s) of the new position`.
 - Nothing is cancelled unless the bus carries music of the old position. A
   flush while paused, or while the stream is still priming, or with only held
   silence queued, leaves the bus alone, and `pause()` itself never cancels: the
   DAC stays locked on silence.
 - Explicit feedback polls and implicit IN timing transfers stay active across
-  a playback flush.
+  a playback flush, except on a `FORCE_IFACE_RESET` device (below).
+- On an implicit-feedback stream (PCM or DoP) the cancel can take the whole
+  OUT queue off the bus at once. That empty queue is not an `implicit_xrun`:
+  the empty-queue check waits while cancellations are outstanding and through
+  the batch that brings the last one back, so the implicit refill runs first,
+  as Linux never counts an empty OUT queue as an xrun on an implicit-feedback
+  sink (`endpoint.c` 575-584). The one-second cancellation bound still
+  applies, and a queue that is empty outside that window still ends the
+  stream.
+- On a device whose exact ALSA row carries `FORCE_IFACE_RESET`, under the
+  default `QuirkPolicy::VerifiedOnly` a flush cancels nothing on the bus: the
+  OUT endpoint never stops, so it never restarts without the interface reset
+  Linux sends after a stop (`endpoint.c` 1714-1719), and no request is added.
+  The queue plays out, as with `cancel_in_flight_on_flush = false`, and up to
+  `bus_queue_ms` of the old position is heard after a seek on those devices.
+- Under `QuirkPolicy::SourceBacked`, where that row applies
+  (`Quirk::ForceInterfaceReset`), a flush that cancels anything stops the OUT
+  endpoint, so it is handled as Linux handles that flag
+  (`endpoint.c` 1714-1719): every OUT transfer on the bus is cancelled, the
+  new position's too, along with the explicit feedback polls; once libusb has
+  handed all of them back the interface is set to alternate 0 and back to the
+  stream's alternate (with `InterfaceDelayMs` where the row has
+  `IFACE_DELAY`; where the device advertises Valid Alternate Settings, that
+  control is read before the stream's alternate, as at open, and a
+  well-formed refusal fails the stream), a UAC 1.0 endpoint rate is set again
+  as at open, and only then is anything resubmitted. The clock is not reprogrammed. The feedback
+  deadline restarts as at stream start. A UAC 1.0 rate that the open proved and
+  that reads back differently afterwards fails the stream; one that can no
+  longer be read continues rate-unverified only where the open's clock gate
+  would admit it: PCM after an acknowledged SET, with `require_verified_rate`
+  off or, with it on (the default), under `Quirk::SkipClockValidation`,
+  `ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet` or the UAC1
+  `GET_SAMPLE_RATE` rule. It fails the stream otherwise: DSD and DoP always,
+  a failed SET, and every stream of a device with `Quirk::RequireVerifiedRate`.
+  A stream with implicit feedback, a duplex capture,
+  a playback-first bootstrap or a vendor PCM profile is not stopped on such a
+  device: its queue plays out, as with `cancel_in_flight_on_flush = false`.
 - A DAC may notice the short gap in the isochronous stream a cancel makes. DoP
   and native DSD DACs re-detect the stream and can click or re-lock; if a DAC
   does, set `cancel_in_flight_on_flush = false`: the queue then plays out, as
@@ -324,9 +375,10 @@ implicit feedback keeps the configured depth.
 `PlaybackUrbFixup`, `SkipSampleRateReadback`, `SkipImplicitFeedback`,
 `MixerPlaybackMinMute`, `MixerPlaybackLinearVolume`, `RawDsd32Be`, `FixedRate`,
 `ImplicitSilenceOnEmpty`, `SkipClockSelectorWrites`,
-`IgnoreOptionalControlErrors`, `TxLengthPrefix` and `PlaybackFirst`. The last
-two act only from the scoped source-backed table: in a Rust `QuirkOverride` they
-have no effect, and the JSON config rejects them (section 11). `Quirk`
+`IgnoreOptionalControlErrors`, `TxLengthPrefix`, `PlaybackFirst`,
+`SwapBaseRate` and `ForceInterfaceReset`. The last four act only from the scoped source-backed table: in
+a Rust `QuirkOverride` they have no effect, and the JSON config rejects them
+(section 11). `Quirk`
 is `#[non_exhaustive]`. Config fields set explicitly win over quirks. The built-in table has two entries (MOONDROP Dawn
 Pro; Fosi Audio DS2), both verified in the project this was extracted from.
 
@@ -380,7 +432,18 @@ RatePolicy::{ Exact (default), NearestSupported }
 `Encoding` is an exhaustive enum: it is not `#[non_exhaustive]`, so a new
 variant in a later release is a breaking change for a `match` without a
 wildcard arm. A PCM request needs an alternate setting whose valid bits equal
-`bit_depth`; the library does not pick a deeper one.
+`bit_depth`; the library does not pick a deeper one. An alternate whose valid
+bits are not 16, 24 or 32 (20 bits in a 3- or 4-byte subslot, say) carries the
+next standard depth that fits its subslot, as Linux sizes the format from
+`bSubslotSize`: request 24 bits for it. `StreamFormat.valid_bits` then reports
+20, the encoder keeps the top 20 bits, and the stream is never reported
+bit-perfect (`BitPerfectBlocker::FormatChanged`), because the DAC does not
+receive the low bits written. An alternate with every requested bit always
+ranks ahead of such an alternate. A `bBitResolution` larger than the subslot is
+read as the full subslot. This applies to UAC 1.0, 2.0 and full UAC 3.0 (ADC3)
+alternates alike; an ADC3 alternate with `bmFormats` 0 is played as PCM, as a
+UAC 2.0 one is. DoP still needs an alternate of exactly the carrier
+depth. `pcm_bit_depths` lists the alternates' valid bits, not request depths.
 
 `StreamFormat` is what will go on the wire: `sample_rate` (PCM rate, DoP
 carrier rate, or for native DSD the rate of subslot-sized words, `bit_rate / (8 *
@@ -554,7 +617,7 @@ completions and invalid IN packets (`implicit_fifo_depth`,
 | `HostUsb { operation, kind, detail }` | `host_usb` | macOS only: the libusb open, an interface claim or the whole-device capture of `open_darwin` failed. `kind` is `AccessDenied`, `InUse`, `DeviceLost`, `NotSupported` or `Other`; it does not by itself mean a DAC fault. |
 | `Unsupported { reason, offered }` | `unsupported` | No alternate setting carries the request; `offered` lists what the DAC has. |
 | `ImplicitFeedbackUnsupported` | `implicit_feedback_unsupported` | The request needs an asynchronous route and no compatible feedback source is available. See below. |
-| `ClockUnverified { requested_hz, reported_hz }` | `clock_unverified` | The DAC did not confirm the rate and `require_verified_rate` is on, or it reported a different rate. |
+| `ClockUnverified { requested_hz, reported_hz }` | `clock_unverified` | The DAC did not confirm the rate and `require_verified_rate` is on, it reported a different rate, or its clock reports itself invalid at the requested rate (then `reported_hz` can equal `requested_hz`). |
 | `DeviceLost` | `device_lost` | Unplugged or stopped answering. |
 | `Transfer(String)` | `transfer` | An isochronous transfer or the stream machinery failed. |
 | `Control(String)` | `control` | A class control request (clock, volume, mute) failed. |
@@ -595,9 +658,14 @@ Full-speed feedback uses frames per USB frame and high-speed feedback uses
 frames per USB microframe. The driver scales the rate to the OUT service
 interval and checks that the largest packet needed by fractional scheduling fits
 the endpoint. It uses the newest valid report in each batch. Empty or rejected
-reports do not extend the feedback deadline. A stale explicit source clears
-live lock and emits `FeedbackStale`. Playback can hold the last valid rate
-until a timely report restores lock or the stream fails with `Error::Transfer`.
+and malformed reports do not extend the feedback deadline. A stale explicit
+source clears live lock and emits `FeedbackStale`. Playback can hold the last
+valid rate until a timely report restores lock or the stream fails with
+`Error::Transfer`. A well-formed report that passes the rate window but
+cannot be applied (it exceeds packet capacity, or its format awaits
+confirmation) extends only the deadline: the stream stays stale and unlocked
+at the held rate instead of failing. A report outside the window, including
+the narrower unverified-clock window, never extends it.
 [Timing thresholds](https://johnneerdael.github.io/usbdac/decisions-clock.html#feedback)
 
 For four-byte high-speed reports, the driver first tests the USB microframe
@@ -609,6 +677,16 @@ same USB route while the DAC session stays open. A later stream still checks
 its clock and validates a fresh report. A valid standard report takes
 precedence, and feedback lock starts fresh on every stream. The feedback
 poll interval defines when to read a report.
+
+Without that readback, a high-speed report that reads eight times nominal
+(16.16 per 1 ms frame, or three-byte 10.14 per frame) is rescaled by the
+power-of-two shift Linux's `snd_usb_handle_sync_urb` finds, but only after
+three consecutive completions agree and the rescaled value passes the rate
+window and packet capacity. At a 1 ms data interval this also covers 16.16
+per OUT service interval. The same rule adopts a four-byte report that reads
+twice nominal, the full-speed 10.14 per-frame value in a 16.16 slot, except
+at a 250 us data interval, where the same value is also 16.16 per OUT service
+interval and only the readback-proven inference may decide.
 
 `Quirk::ExplicitFeedbackPerServiceInterval` can force the alternate units
 when a trace establishes them and clock readback is unavailable. Scope the
@@ -649,10 +727,25 @@ For an in-app capture flow and Kotlin and Rust export examples, see
 
 ### Descriptor parsing
 
-`usbdac_core::descriptors` exposes the UAC 1.0, 2.0 and 3.0 descriptor parsers the
-transport uses (`AudioControlParser`, `AudioStreamingParser`, `DescriptorIter`,
-`parse_*` functions and the descriptor types). They work on byte slices and need
-no device. They are lower level than the rest and may change before 1.0.
+`usbdac_core::descriptors` exposes UAC 1.0, 2.0 and 3.0 descriptor parsers
+(`AudioControlParser`, `AudioStreamingParser`, `DescriptorIter`, `parse_*`
+functions and the descriptor types). They work on byte slices and need no device.
+They are lower level than the rest and may change before 1.0; the transport
+parses AudioStreaming descriptors with its own code.
+
+A descriptor does not say whether it is UAC 1.0 or 2.0, so the AudioStreaming
+decoders tell the layouts apart by `bLength`: a Format Type I or III under 11
+bytes, a Format Type II of 8 bytes and a class-specific endpoint descriptor of 8
+bytes or more are UAC 2.0, longer ones UAC 1.0. `FormatTypeI.sample_rates` is the
+UAC 1.0 table (`[lower, upper]` when continuous) and empty for UAC 2.0, whose rates
+come from the clock. `AsInterfaceGeneralV2` cannot hold a UAC 2.0 AS_GENERAL, so
+`parse_as_general`, `parse_as_general_v2`, `parse_as_interface_general` and
+`parse_as_general_descriptor` are deprecated: use `parse_uac1_as_general`
+(`AsInterfaceGeneralV1`) or `parse_uac2_as_general` (`Uac2AsGeneral`) when the
+interface protocol is known. `EndpointSpecific.b_endpoint_address` holds the
+descriptor subtype (the descriptor has no address), and `pitch_control`,
+`data_overrun_control` and `data_underrun_control` read reserved bits; all four
+are deprecated.
 
 ### Capture, duplex and routing
 
@@ -661,7 +754,8 @@ Standalone and paired PCM capture, and standard routing controls, are separate f
 
 ```rust
 Dac::capture_preflight(fd, &DeviceInfo) -> Result<(u8, Vec<u8>, Vec<u8>)>   // (configuration, control interfaces, input interfaces)
-Dac::open_capture_device(fd, DeviceInfo, DacConfig) -> Result<Dac>          // input only, no playback claim, no volume step
+Dac::capture_function_preflight(fd, &DeviceInfo) -> Result<CaptureFunctionPreflight> // the same plus the other AS and MIDI interfaces of each UAC2 or UAC3 input's audio function
+Dac::open_capture_device(fd, DeviceInfo, DacConfig) -> Result<Dac>          // input only, no playback claim, no volume step; claim the function interfaces too to let it change a clock the function shares
 dac.open_capture(&CaptureRequest, capacity_frames) -> Result<DacCaptureStream>
 
 Dac::open_duplex_device(fd, DeviceInfo, DacConfig) -> Result<Dac>           // playback claims plus every input and control interface of capture_preflight
@@ -671,21 +765,43 @@ CaptureRequest { sample_rate, channels, valid_bits, channel_map: Option<ChannelM
 CaptureFormat::{ sample_rate(), valid_bits(), subslot_bytes(), channel_map(), channels(), bytes_per_frame() }
 capture.read(&mut [u8]) -> Result<usize>     // whole interleaved frames; 0 when active and empty
 capture.available_frames() / stats() / state() / last_error() / close()
+capture.rate_verified() -> bool              // false in the rate-unverified tier
 ```
 
 - A capture request is exact linear PCM: the rate, the channel count and the valid
   bits must match what the DAC offers, and an optional `ChannelMap` must match too.
   There is no rate substitution, conversion or remix. The returned format carries the
   device's own slot size, so padding bytes pass through unchanged.
+- `rate_verified()` is true when the device read back the requested rate, the alternate
+  has one fixed rate, or the live rate proof measured it before any frame was delivered.
+  A UAC 1.0 endpoint whose rate SET was acknowledged but could not be read back (a
+  `GET_SAMPLE_RATE` row by default; any device with `require_verified_rate = false` or
+  `ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet`) opens with `false`, through the
+  same gate as playback; a failed SET without an exact read-back and a different positive
+  rate refuse with `ClockUnverified`. A UAC 2.0 or full UAC 3.0 clock admitted by the same opt-outs
+  (its read-back failed or read 0 after an acknowledged SET, or, under
+  `require_verified_rate = false` or `SkipClockValidation`, its Clock Validity read
+  FALSE) also opens with `false`. A vendor rate request also reports `false`. The
+  JNI `captureFormat` JSON carries it as `rate_verified`, Kotlin as
+  `DacCaptureStream.rateVerified`.
 - `ChannelMap` is the ordered channel identity (`ChannelPosition`) from the
   descriptors: the terminal's channel configuration for UAC 1.0, the AS channel
   cluster for UAC 2.0, the high-capability cluster for UAC 3.0. Unnamed channels keep
-  their zero-based wire index. Nothing is reordered.
+  their zero-based wire index. Nothing is reordered. A descriptor mask with more bits
+  set than channels labels the first set bits, and reserved bits name nothing, as
+  Linux's `convert_chmap` reads it; the public `ChannelMap::uac1`/`uac2`
+  constructors stay strict.
 - `CaptureStats` keeps the causes of missing input apart: `missing_frames` and the
   failed, short, empty and malformed packet counters describe the bus,
   `overrun_frames` is audio dropped because the reader was too slow,
-  `proof_suppressed_frames` counts valid frames withheld during startup and rate proof,
-  and `device_position_frames()` includes those frames as a lower bound from configuration.
+  `proof_suppressed_frames` counts valid frames withheld during startup and rate proof
+  (a single failed or malformed packet once the rate is proven is only that packet,
+  counted in `failed_packets` or `malformed_packets`; it does not withhold the frames
+  around it). A packet that ends in a partial frame is counted in `malformed_packets`
+  and its whole frames are still delivered and counted in `captured_frames`, as Linux
+  trims it. A packet with an error status is counted in `failed_packets` and its whole
+  frames are delivered too, as Linux copies them. `device_position_frames()`
+  includes the suppressed frames as a lower bound from configuration.
   The presentation timeline begins after the suppressed region. Standalone capture drops
   oldest queued frames on overflow; duplex drops newly arriving frames when its bounded
   owned-frame pool is full. `contention_frames` is retained for compatibility.
@@ -743,9 +859,16 @@ are zero.
 | 4 / 24 | the `i24` shifted left by 8 (lowest byte zero) |
 | 4 / 32 | `i32` little-endian |
 | 3 / 16 | the `i16` shifted left by 8 (lowest byte zero) |
+| 3 / 20 | 24-bit request: packed `i24`; the encoder clears the low 4 bits |
+| 4 / 20 | 24-bit request: the `i24` shifted left by 8; the encoder clears the low 12 bits |
 
 The bytes written are the bytes on the wire. The test suite checks this
-round trip for the first four rows.
+round trip for the first four rows. One exception: the M-Audio Audiophile USB
+(`0763:2003`, every alternate), Fast Track Pro (`0763:2012`) and Quattro
+(`0763:2001`, alternates 2, 3, 5 and 6 on both) take 16- and 24-bit PCM
+most-significant byte first, as Linux's `snd_usb_is_big_endian_format` records.
+Write little-endian as everywhere else; the library reverses the bytes of each
+subslot on the wire and on capture reads, so the sample values are unchanged.
 
 **DoP.** Each sample is the DoP word in the same subslot layout: 16 DSD bits in
 the two bytes below the marker. For a 3-byte subslot the sample is
@@ -869,15 +992,97 @@ means volume must be the DAC's hardware control, not software gain.
 
 ## 8. Volume
 
-`dac.volume()` returns a `VolumeControl` when the DAC's Feature Unit has a
-writable volume (UAC 1.0, 2.0 or 3.0, master control or all channels). It works with
+`dac.volume()` returns a `VolumeControl` when the stream's route has a Feature
+Unit with a writable volume (UAC 1.0, 2.0 or 3.0, master control or all
+channels). It works with
 or without a stream, as long as the `Dac` is open: closing a stream, or a stream
 that failed, leaves the control, its ranges and the cached level and mute in
 place, and a write that is in flight is not failed by the stream stopping. The
 route changes only when a later stream plays through another Feature Unit (the
 cached level is then read again) or when the `Dac` closes. The control is found through
 the first PCM playback terminal at open and looked up again if a stream plays
-through another terminal.
+through another terminal. If that lookup fails on a transfer (a RANGE read
+STALLs), the route found before stays only when the stream's terminal resolves,
+from the descriptors, to the same units and channel count. A refusal the
+descriptors cause (an ambiguous topology, a path with no unit merging into a
+controlled output or reaching a listener output such as a speaker, headphones,
+a headset or a telephone, no set with one
+unit per path) never keeps it. Otherwise the
+route is dropped, so with `require_hardware_volume` the stream is refused rather
+than played through a unit that was never lowered.
+
+The route is one Feature Unit per path from the stream's USB Input Terminal to
+an output that is not a USB streaming terminal: the first unit on that path
+with a usable volume, walking from the input. A unit above a fan-out is the unit
+of every path through it; units in series behind the chosen one are not touched
+(no start-up step, no writes, no hand-back). The walk passes through Mixer,
+Selector (every input; the active one is not read), Processing, Extension and
+Effect Units; where paths merge, the unit behind the merge is the unit of both
+paths, and a topology with no set of exactly one unit per path has no route. A
+route is also refused when a path from the input with no volume unit (a
+selector or mixer input fed straight from the input) merges into an output that
+a chosen unit feeds. An output reached only by such paths does not refuse it
+when it is a line connector, S/PDIF or other external or digital terminal
+(wTerminalType 0x06xx), a phone line (0x0501) or an embedded sink (0x07xx): its
+level feeds other equipment or a line. It does refuse the route when it is a
+listener terminal, which would play at a level nothing lowered: an Output
+Terminal of type 0x0300-0x03FF (speaker, headphones, head-mounted display audio,
+desktop, room, communication or LFE speaker; UAC2 Terminal Types §2.3), a
+bi-directional terminal 0x0400-0x04FF (handset, headset, speakerphone; §2.4),
+or a telephone set (0x0502 Telephone, 0x0503 Down Line Phone, and the undefined
+0x0500; §2.5). A
+unit whose range cannot be read or used is passed over for the next unit on its
+path; a path left with none makes discovery fail, so the route is not
+controlled. A
+terminal that feeds a headphone
+and a speaker output through a separate unit each has a route of two units. The
+first unit the topology walk meets is the primary: its range is `range()`, and
+`get()` reports the level of the loudest unit (the primary's when they are in
+step), so the reported level is an upper bound on every branch. Writes drive every unit of the route: a unit
+with the primary's ranges takes the same raw value; a unit with other ranges
+takes the primary's level in dB, rounded down to its own step and clamped to its
+own range. The control never sets the primary below the highest minimum of the
+route's units (`range().min_db` is that level), so no unit is ever clamped up
+above the primary. After the start-up step every unit is brought down to the
+quietest unit's level (with `StartupVolume::Keep` too), on each unit's own
+steps; alignment only ever lowers. A silent primary (CUR 0x8000) stays silent
+and the other units go to their minimum or stay silent. A primary below another unit's minimum
+stays where it is too: the other units go to their own minimum and `get()` reports the loudest
+of them, so nothing is raised (VOL2-3). Only a primary whose maximum is below another unit's
+minimum, which no level can bring in step, is not offered. A step
+down never raises the level (from the silence code, a one-unit route writes
+nothing); a step up is a raise the host asked for, so from silence it goes to
+the floor. When a write fails part-way on one unit, a raise (volume up, unmute)
+is rolled back on the units already changed, best effort; a cut (volume down,
+mute) keeps the progress made, so a branch the user turned down or silenced is
+not turned back up. Either way the level published is the loudest unit's, from
+a fresh read or, where a unit cannot be read, from what the library last knew,
+counting a write it could not read back at the louder of the level before and
+the level written; `muted` is unknown when the units disagree. A route with
+one unit stops the same way: its channels are written one at a time, so a raise
+whose second channel fails puts the first back, and a cut whose second channel
+fails keeps the first lowered and reports the louder channel. Channels at
+different levels (that cut, or a knob on the DAC) read as the loudest one, so
+`get()`, `step()` and the next stream open keep working; a step down then
+brings the louder channel down and raises no channel, and `set_db` or
+`set_fraction` puts every channel on the level asked for. A mute or
+unmute whose writes all succeeded but whose read-back fails counts as failed
+part-way: an unmute on several units is muted again, and otherwise the cached
+state is forgotten rather than left saying muted. On a route with one unit, an
+unmute whose SET itself fails (a STALL, or a timeout the DAC may have acted on)
+forgets the cached state too; a mute whose SET fails leaves it as it was, so it
+says muted only if an earlier read-back confirmed it. A level at or
+below `range().min_db` (`set_db(f64::NEG_INFINITY)`, `set_fraction(0.0)`) is
+the bottom of the control: every unit goes to its level at that floor, or stays
+where it is when that is quieter, so no unit is raised and a silent unit (CUR
+0x8000) stays silent. A step down moves every unit down to its follow level or leaves it,
+so units out of step after a cut that stopped part-way come down too. `set_mute` needs a
+writable master mute on every unit, and `muted` reads true only when every unit
+is muted. A one-unit route with its channels in step sends the same
+transfers as before, with one exception: from the silence code neither a step
+down nor the bottom of the control writes anything, where both used to write
+MIN and so raise the level. Where a write fails part-way it now reads the unit
+back to publish the true level, and a cut is no longer undone.
 
 ```rust
 volume.range() -> Result<VolumeRange>             // { min_db, max_db, res_db }
@@ -901,18 +1106,28 @@ volume.hand_back() -> Result<bool>
   `set_fraction` is the exact inverse of the read-back mapping.
 - `step(direction, steps)` moves by `1/steps` of the 0..1 curve and always by at
   least one DAC step. At either end it returns the current level.
-- Writes are verified by reading the level back; a multi-channel write that
-  fails restores the channels already written. A readback that differs from the
-  write is `Error::Control`.
+- Writes are verified by reading the level back, every channel against its
+  own target; a write that fails part-way restores the channels it was
+  raising and keeps the ones it lowered. A readback equal to the write,
+  or at most one DAC step below it, is accepted (UAC 1.0 lets a DAC round, and
+  some DACs apply a coarser step than their RES: a read-back that is the write
+  clipped down to RES doubled, up to 1 dB, is accepted too), and the level
+  returned and cached is the one read back. A readback louder than the write,
+  or further below it, is `Error::Control`.
 - `original_db()` is the level the DAC had the first time the library read it
   (before any write, so before the start-up attenuation), if all channels
   agreed. `hand_back()` writes it back, each channel its own original, and ends
   the record. With `HandBack::RestoreOriginal` this happens at close; with
   `Keep` the record survives in the process so a later `open` of the same device
   still knows the true original.
-- `VolumeChanged` events are sent for changes made through this library, not
-  for a physical knob; call `get()` to poll (it sends the event if the level
-  differs from the last one it saw).
+- `VolumeChanged` events are sent for changes made through this library and,
+  while a stream is open, for a change the DAC reports on its AudioControl
+  status interrupt endpoint for a unit of the route (a knob or button; VOL-10,
+  `mixer.c` 3737-3828): the library reads the route again and sends the event
+  when the level differs, or clears the cached level when that read fails. A
+  knob on a DAC that reports nothing, or turned while no stream is open, is
+  not seen; call `get()` to poll (it sends the event if the level differs from
+  the last one it saw).
 
 ### Start-up volume protection
 
@@ -921,8 +1136,9 @@ therefore protects the first audio. With the default
 `StartupVolume::Attenuate { max_db: -40.0 }`, once the hardware volume control
 is found:
 
-1. each controlled channel's level is read and recorded first, as the original
-   (what `hand_back` and a `RestoreOriginal` close restore);
+1. each controlled channel's level, on every unit of the route, is read and
+   recorded first, as the original (what `hand_back` and a `RestoreOriginal`
+   close restore);
 2. each channel is lowered to `min(its level, max_db)` and every channel is read
    back and compared with what was meant, all before `open` returns and so
    before any stream can be opened;
@@ -940,18 +1156,23 @@ host sets afterwards is never pulled back, a stream that opens later does not
 repeat it, and a stream that plays through another Feature Unit gets the same
 protection for that unit, with its own recorded original.
 
-If a write or the read-back fails, the attenuation is not verified: the control
-is treated as **unusable**. `dac.volume()` is `None`,
+A start-up channel that reads back at most one DAC step below the ceiling level
+written counts as lowered, and `applied_db` is the level read back; one that
+reads back louder than written does not.
+
+If a write or the read-back fails, on any unit of the route, the attenuation is
+not verified: the control is treated as **unusable** (the branch behind that
+unit would play at whatever level the DAC had). `dac.volume()` is `None`,
 `Capabilities::has_hardware_volume` is false, the failure is logged, and what the
 library may have changed stays on record for hand-back.
 
 ```rust
 StartupVolumeReport {
-    original_db: Vec<f64>,   // per channel, before the library touched it
-    applied_db: Vec<f64>,    // per channel, now
-    limit_db: f64,           // the quietest original channel
+    original_db: Vec<f64>,   // per channel of the primary unit, before the library touched it
+    applied_db: Vec<f64>,    // per channel of the primary unit, now
+    limit_db: f64,           // the quietest original channel of any unit
     attenuated: bool,        // applied is below original on some channel
-    clamped_to_minimum: bool,
+    clamped_to_minimum: bool, // on any unit
     max_db: Option<f64>,     // the ceiling asked for; None for Keep
 }
 ```
@@ -1053,6 +1274,7 @@ object Native {
 
     // Device: preflight, open, close, capabilities, negotiation, events, feedback capture
     @JvmStatic external fun baddDescriptorWitness(fd: Int, activeId: Int, snapshot: ByteArray): Int
+    @JvmStatic external fun usbInterfaceDriver(fd: Int, interfaceNumber: Int): String
     @JvmStatic external fun dacFeedbackPreflight(fd: Int, deviceInfoJson: String): String
     @JvmStatic external fun dacCapturePreflight(fd: Int, deviceInfoJson: String): String
     @JvmStatic external fun dacOpenCaptureDevice(fd: Int, deviceInfoJson: String, configJson: String?): Long
@@ -1179,6 +1401,11 @@ The exported symbols are `Java_dev_usbdac_internal_Native_<name>`.
   an open session: a duplicate shares the kernel's URB queue, so the witness's
   libusb context could reap the stream's transfers. The function does not check
   this itself.
+- `usbInterfaceDriver` asks the kernel which driver is bound to one interface
+  (`USBDEVFS_GETDRIVER` on `fd`, `usbdac_core::usbfs_interface_driver`). It
+  returns `driver:<name>`, `none` when no driver is bound, or `error:<reason>`
+  when the request failed or was refused, and never throws. It sends no USB
+  request and needs no claim. The Kotlin hand-back calls it at close.
 - `streamSetHostProcessing` is the buffering hint of `set_host_processing`.
 - The routing functions take and return JSON; a snapshot is an opaque id that
   belongs to one open DAC, and at most eight are kept. The vendor functions
@@ -1227,6 +1454,9 @@ bad handles are `invalid_argument`. A Rust panic is converted to a
 | 7 | DeviceLost | 0 | 0 | null |
 | 8 | CompatibilityFallback | tier code | 0 | reason |
 | 9 | NominalAsyncHostStarvation | host ring empty duration in ms | 0 | null |
+| 10 | VolumeLevelUnknown | muted: always -1 unknown | the route's maximum in dB (an upper bound) | the volume state JSON (fraction 1.0) |
+
+VolumeLevelUnknown follows a change the DAC reported on its status interrupt endpoint whose read-back failed (VOL-10). The level is not known; the state is the route's loudest level, so a display is never quieter than the DAC may play. The Kotlin session does not publish it on `DacSession.events`: it sets `DacVolume.state` to that bound and `DacVolume.knownState` to `null`.
 
 NominalAsyncHostStarvation occurs once per continuous host-ring starvation episode on nominal asynchronous output; refill, pause, or drain resets the episode. It does not measure the DAC FIFO or its drift. The host chooses whether to pause, re-prime, seek, or select another route.
 
@@ -1266,12 +1496,12 @@ The preflight response is `{ "configuration_id": 1, "interfaces": [2] }`.
                 "quirks": ["skip_clock_validation", {"settle_delay_ms": 80}] } ] }
 ```
 
-`feedback_smoothing` is `direct` or `ewma`; `quirk_policy` is `verified_only` or `source_backed`. `async_fallback_policy` is `full_speed_uac1` or `forbid`; `clock_readback_policy` is `require_verified` or `allow_unusable_after_successful_set`. Unknown values are rejected. The source-backed tier imports only implemented, scoped facts and does not establish physical verification. `hand_back` is `restore_original` or `keep`. `startup_volume` is `attenuate`
+`feedback_smoothing` is `direct` or `ewma`; `quirk_policy` is `verified_only` or `source_backed`. `async_fallback_policy` is `full_speed_uac1` or `forbid`; `clock_readback_policy` is `require_verified` or `allow_unusable_after_successful_set`. Unknown values are rejected. `verified_only` (the default) still applies an exact ALSA row's delay flags and `GET_SAMPLE_RATE`; the source-backed tier adds the row's other implemented, scoped facts. Neither establishes physical verification. `hand_back` is `restore_original` or `keep`. `startup_volume` is `attenuate`
 (default; `startup_volume_max_db` is its ceiling, -40.0 when absent) or `keep`
 (which ignores the ceiling); a `startup_volume_max_db` alone means `attenuate`. Flag quirks:
 `skip_clock_validation`, `ignore_invalid_sample_rate`, `require_verified_rate`,
 `prefer_padded_24bit_transport`, `dsd_big_endian`, `dsd_bit_reverse`,
-`explicit_feedback_per_service_interval`, `set_interface_first`, `playback_urb_fixup`, `skip_sample_rate_readback`, `skip_implicit_feedback`, `mixer_playback_min_mute`, `mixer_playback_linear_volume`, `raw_dsd32_be`, `fixed_rate`, `implicit_silence_on_empty`, `skip_clock_selector_writes`, and `ignore_optional_control_errors`. Valued quirks are one-entry objects: `{"settle_delay_ms": n}`, `{"control_message_delay_us": n}`, `{"interface_delay_ms": n}`, and `{"dsd_subslot_size": n}`. Generic host overrides `tx_length_prefix` and `playback_first` are rejected; their scoped source-backed profiles have separate admission. Unknown quirks are rejected.
+`explicit_feedback_per_service_interval`, `set_interface_first`, `playback_urb_fixup`, `skip_sample_rate_readback`, `skip_implicit_feedback`, `mixer_playback_min_mute`, `mixer_playback_linear_volume`, `raw_dsd32_be`, `fixed_rate`, `implicit_silence_on_empty`, `skip_clock_selector_writes`, and `ignore_optional_control_errors`. Valued quirks are one-entry objects: `{"settle_delay_ms": n}`, `{"control_message_delay_us": n}`, `{"interface_delay_ms": n}`, and `{"dsd_subslot_size": n}`. Generic host overrides `tx_length_prefix`, `playback_first`, `swap_base_rate` and `force_interface_reset` are rejected; their scoped source-backed profiles have separate admission. Unknown quirks are rejected.
 
 **Stream request** (`dacNegotiate`):
 
@@ -1378,7 +1608,8 @@ code string or `null`. `software_gain`, `latency_ms`, `effective_rate_hz` and
   rules are written and tested on the host and switched off (since 0.1.5,
   still in 0.1.11); the device profiles that are active by default are the two
   built-in quirks and the AP80 Pro-X and MOONDROP Dawn Pro native DSD layouts.
-  `QuirkPolicy::SourceBacked` adds the implemented source-backed facts on request.
+  The default policy applies an exact ALSA row's delay flags and `GET_SAMPLE_RATE` only;
+  `QuirkPolicy::SourceBacked` adds the row's other implemented facts on request.
 - Direct PCM and legacy native DSD have limited physical coverage on the
   OnePlus 15 / AP80 Pro-X, with additional PCM evidence from the DC04U and
   from Flick. New parity paths remain subject to the documented physical
@@ -1866,7 +2097,7 @@ converter.clipped_samples() / delay_byte_frames() / min_output_bytes()
 
 ## 15. Passage Profiles
 
-> **Status:** available from **0.1.26** in the base `usbdac` AAR. The full
+> **Status:** available from **0.2.0** in the base `usbdac` AAR. The full
 > design is [Passage Profiles low-level design](design/passage-profiles-lld.md);
 > the app integration guide is [Passage Profiles](sdk/passage-profiles.md).
 

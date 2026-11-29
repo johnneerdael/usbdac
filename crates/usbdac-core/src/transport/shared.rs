@@ -13,6 +13,8 @@ pub(crate) struct StreamShared {
     pcm_encoding: PcmEncoding,
     pub(crate) subslot_bytes: usize,
     pub(crate) channels: usize,
+    /// VOL-10: re-reads of the volume after a Feature Unit change notice.
+    pub(super) volume_notifications: super::volume_hw::VolumeNotifications,
 }
 
 impl StreamShared {
@@ -35,6 +37,7 @@ impl StreamShared {
             dsd_transport: playback_format.dsd_transport,
             pcm_encoding: playback_format.pcm_encoding,
             subslot_bytes: usize::from(subslot_size).max(1),
+            volume_notifications: Default::default(),
         }
     }
 

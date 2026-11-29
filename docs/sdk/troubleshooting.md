@@ -96,7 +96,13 @@ USB permission is per device and asked at run time.
 3. Check that no other app (or an earlier session of yours) holds the DAC.
 4. Read the `usbdac` log for the interface number that failed.
 
-On release the library returns the streaming interfaces to alternate setting 0 and calls `releaseInterface`, which also asks Android to take its driver back. If the DAC does not come back as an Android audio output after `close()`, replug it.
+On release the library returns the streaming interfaces to alternate setting 0 and calls `releaseInterface`, which also asks Android to take its driver back. It also takes and releases the device's other audio streaming, MIDI and AudioControl interfaces that are still bound to Android's audio driver, before the AudioControl interface it claimed, so that the driver binds them again. If the DAC does not come back as an Android audio output after `close()`, replug it.
+
+**The microphone or MIDI port disappears while a session is open.** This is expected. A session claims AudioControl, and Android's USB audio driver then drops the whole device, the microphone and MIDI included, even though the session does not use them. They come back when the session closes. If they are still missing after `close()`, check the `usbdac` log, then replug:
+
+- `left USB interface N alone: held by usbfs`: another app or connection holds it, and the library does not take it from them. `held by <driver>` is the same for another kernel driver.
+- `left USB interface N alone: driver unknown: ...`: the phone refused to say which driver holds it (a platform policy, for example), so the library did not take it. On such a phone the microphone and MIDI come back only after a replug.
+- `could not take USB interface N from snd-usb-audio` or `could not give USB interface N back to Android`: the hand-back of that interface failed.
 
 ## Nothing plays
 

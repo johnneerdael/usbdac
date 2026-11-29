@@ -48,8 +48,8 @@ The core talks to the DAC through usbfs on Android and Linux. On macOS, `Dac::op
 | Routing | `routing.rs`, `transport/routing_hw.rs` | Discover and edit standard UAC selectors and mixer crosspoints on an idle session, with read-back and rollback |
 | Packet arithmetic | `iso_packet_scheduler.rs`, `iso_packet_validation.rs` | How many frames go in each packet (exact over a long time, following feedback); which completed packet sizes are legal |
 | Accounting | `iso_transport_loss.rs`, `output_position.rs`, `payload_audit_latch.rs`, `flush_cancel.rs` | Lost audio, played music frames and latency, the grace on the payload audit, which transfers a flush cancels |
-| Volume | `volume_control.rs`, `transport/volume_hw.rs`, `transport/usbfs.rs` | Find the Feature Unit, quantise levels, attenuate at open, write and read back, hand back; control transfers on the descriptor |
-| Per device | `quirk.rs`, `settings.rs`, `transport/native_dsd.rs` | The built-in quirks, opt-in source-backed quirk table, transport settings, and native DSD layout rules. The vendor PCM, vendor routing (`pioneer.rs`, `scarlett.rs`) and device-specific feedback code is in the tree and switched off (since 0.1.5; still off in 0.1.11) |
+| Volume | `volume_control.rs`, `transport/volume_route.rs`, `transport/volume_hw.rs`, `transport/usbfs.rs` | Find the Feature Units on the stream's playback paths through mixer, selector, processing, extension and effect units (`volume_route.rs`; skipping the units an exact-ID Linux mixer rule names and applying its per-device range and dB corrections, `quirk/mixer_units.rs`), quantise levels, attenuate at open, write and read back, hand back; control transfers on the descriptor |
+| Per device | `quirk.rs`, `settings.rs`, `transport/native_dsd.rs` | The built-in quirks, the ALSA flag table (delay flags and `GET_SAMPLE_RATE` by default, the rest opt-in through `SourceBacked`), transport settings, and native DSD layout rules. The vendor PCM, vendor routing (`pioneer.rs`, `scarlett.rs`) and device-specific feedback code is in the tree and switched off (since 0.1.5; still off in 0.1.11) |
 | Conversion | `convert/` | The opt-in resampler, bit-depth and channel conversion, planning and classification. The stream never calls it |
 | Support | `priority.rs`, `transport/fake_dac.rs` | Real-time scheduling for the output thread; a fake DAC that answers control requests so the transport can be tested on a host |
 
@@ -101,7 +101,7 @@ Two other pieces of state matter to an app. `BitPerfectState` is `Verified` or `
 | The queue shape, or 255 packets in flight | `iso_packet_scheduler.rs` (`IsoQueueGeometry`), `DacConfig::bus_queue_ms` |
 | The ring depths | `config.rs`, `ring_target.rs` |
 | What counts as lost audio, and the bounds | `iso_transport_loss.rs`, `transport/output.rs` |
-| Pause, flush and position | `transport/ring.rs`, `flush_cancel.rs`, `output_position.rs` |
+| Pause, flush and position | `transport/ring.rs`, `flush_cancel.rs`, `output_position.rs`, `transport/dop_phase.rs`, `transport/iface_reset.rs` (the `FORCE_IFACE_RESET` interface reset at a flush) |
 | Which clock is programmed | `clock_resolution.rs`, `transport/clock.rs` |
 | Explicit report validation, lock and scheduling | `transport/iso.rs`, `iso_packet_scheduler.rs` |
 | Implicit source pairing and IN frame patterns | `transport/scan.rs`, `transport/implicit.rs` |

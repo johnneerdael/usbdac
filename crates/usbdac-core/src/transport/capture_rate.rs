@@ -168,14 +168,12 @@ impl CaptureRateProof {
         capacity: usize,
         completed: Instant,
     ) -> Result<bool, Error> {
-        // Empty service intervals are real elapsed USB time at low rates.
-        // Reject the entire completion before counting or publishing any part.
-        if packets.iter().any(|packet| {
-            !packet.succeeded
-                || packet.requested_bytes != capacity
-                || packet.actual_bytes > packet.requested_bytes
-                || packet.actual_bytes % stride != 0
-        }) {
+        // A submitted length other than the endpoint's is a geometry change,
+        // not a bus error: reject the completion and start the proof over.
+        if packets
+            .iter()
+            .any(|packet| packet.requested_bytes != capacity)
+        {
             self.suppress();
             return Ok(false);
         }
@@ -184,11 +182,29 @@ impl CaptureRateProof {
                 .map_or(completed, |latest| latest.max(completed)),
         );
         let publish = self.qualified;
+        // A packet with an error status, or one that is not whole frames, says
+        // nothing about the device clock. ALSA logs the status and keeps
+        // streaming (references/linux/sound/usb/pcm.c:1335-1339,
+        // retire_capture_urb), so it never mutes capture for a window. The
+        // proof leaves such a packet out (no frames and no service time, so
+        // the measured rate is unbiased) instead of resetting, and the URB is
+        // still published: the capture buffer keeps the whole frames of an
+        // error packet (`failed_packets`) and of a ragged one
+        // (`malformed_packets`), as Linux copies both (CAP-4, pcm.c:1335-1373,
+        // `CapturePacket::whole_frame_bytes`).
+        // Empty service intervals are real elapsed USB time at low rates.
+        let usable = |packet: &&CapturePacket| {
+            packet.succeeded
+                && packet.actual_bytes <= packet.requested_bytes
+                && packet.actual_bytes % stride == 0
+        };
         self.frames += packets
             .iter()
+            .filter(usable)
             .map(|packet| (packet.actual_bytes / stride) as u64)
             .sum::<u64>();
-        self.elapsed_us += u64::from(self.service_us) * packets.len() as u64;
+        self.elapsed_us +=
+            u64::from(self.service_us) * packets.iter().filter(usable).count() as u64;
         if self.elapsed_us >= WINDOW_US {
             let measured = u128::from(self.frames) * 1_000_000;
             let expected = u128::from(self.rate) * u128::from(self.elapsed_us);
@@ -275,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn low_rates_count_empty_intervals_and_malformed_completion_requires_new_proof() {
+    fn low_rates_count_empty_intervals_and_a_malformed_packet_keeps_the_proof() {
         let mut proof = CaptureRateProof::new(500, IsoQueueGeometry::default_for(1_000), None);
         let now = proof.started;
         for _ in 0..50 {
@@ -288,14 +304,82 @@ mod tests {
             actual_bytes: 3,
             ..packet(1)
         };
-        assert!(!proof.observe_packets(&[invalid], 4, 400, now).unwrap());
-        assert!(!proof.qualified());
+        // CAP-3: the ragged packet is left out of the measurement only.
+        assert!(proof.observe_packets(&[invalid], 4, 400, now).unwrap());
+        assert!(proof.qualified());
         for _ in 0..50 {
-            proof
+            assert!(proof
                 .observe_packets(&[packet(0), packet(1)], 4, 400, now)
-                .unwrap();
+                .unwrap());
         }
         assert!(proof.qualified());
+    }
+
+    // CAP-3: ALSA logs a packet's error status and keeps going
+    // (references/linux/sound/usb/pcm.c:1335-1339, retire_capture_urb); it
+    // never mutes capture for a window. One failed or ragged packet costs only
+    // its own frames, and the proof neither resets nor counts that packet.
+    #[test]
+    fn a_bad_packet_drops_only_its_own_frames_and_keeps_the_proof() {
+        let mut proof = CaptureRateProof::new(48_000, IsoQueueGeometry::default_for(1_000), None);
+        let now = proof.started;
+        window(&mut proof, 48, now).unwrap();
+        assert!(proof.qualified());
+        let failed = CapturePacket {
+            succeeded: false,
+            ..packet(48)
+        };
+        let ragged = CapturePacket {
+            actual_bytes: 47 * 4 + 3,
+            ..packet(48)
+        };
+        let oversized = CapturePacket {
+            actual_bytes: 401,
+            ..packet(48)
+        };
+        let urb = [packet(48), failed, packet(48)];
+        assert!(proof.observe_packets(&urb, 4, 400, now).unwrap());
+        assert!(proof.qualified());
+        assert!(proof.observe_packets(&[ragged], 4, 400, now).unwrap());
+        assert!(proof.observe_packets(&[oversized], 4, 400, now).unwrap());
+        assert!(proof.qualified());
+        // The bad packets add neither frames nor service time: 98 more good
+        // packets close an exact 48 kHz window, which stays qualified.
+        for _ in 0..98 {
+            assert!(proof.observe_packets(&[packet(48)], 4, 400, now).unwrap());
+        }
+        assert!(proof.qualified());
+        assert_eq!((proof.frames, proof.elapsed_us), (0, 0));
+
+        // The admitted URB reaches the buffer, which keeps every packet's
+        // whole frames, the error packet's too (CAP-4, pcm.c:1335-1373), and
+        // counts that one as failed.
+        let map = crate::capture::ChannelMap::uac1(2, 3).unwrap();
+        let format = crate::capture::CaptureFormat::pcm(48_000, 16, 2, map).unwrap();
+        let mut buffer = crate::capture::CaptureBuffer::new(format, 4_800).unwrap();
+        let data = vec![0u8; 3 * 400];
+        buffer
+            .ingest_completion(&data, &[400; 3], &urb, true, 0)
+            .unwrap();
+        let stats = buffer.stats();
+        assert_eq!(stats.captured_frames, 144);
+        assert_eq!(stats.failed_packets, 1);
+        assert_eq!(buffer.available_frames(), 144);
+    }
+
+    // A packet whose submitted length differs from the endpoint geometry is
+    // not a bus error: the proof still starts over.
+    #[test]
+    fn a_geometry_change_still_requires_a_new_proof() {
+        let mut proof = CaptureRateProof::new(48_000, IsoQueueGeometry::default_for(1_000), None);
+        let now = proof.started;
+        window(&mut proof, 48, now).unwrap();
+        let resized = CapturePacket {
+            requested_bytes: 200,
+            ..packet(48)
+        };
+        assert!(!proof.observe_packets(&[resized], 4, 400, now).unwrap());
+        assert!(!proof.qualified());
     }
 
     #[test]

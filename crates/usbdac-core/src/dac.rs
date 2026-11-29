@@ -260,6 +260,10 @@ impl std::fmt::Debug for Dac {
     }
 }
 
+/// `(configuration, control_interfaces, input_interfaces, function_interfaces)`
+/// from [`Dac::capture_function_preflight`].
+pub type CaptureFunctionPreflight = (u8, Vec<u8>, Vec<u8>, Vec<u8>);
+
 impl Dac {
     /// Read-only proof of a fixed-rate vendor PCM profile. Returns the actual
     /// active configuration and the sole interface the host may claim.
@@ -307,6 +311,24 @@ impl Dac {
     /// host claims its AudioControl and input streaming interfaces. Returns
     /// `(configuration, control_interfaces, input_interfaces)` without audio.
     pub fn capture_preflight(fd: RawFd, info: &DeviceInfo) -> Result<(u8, Vec<u8>, Vec<u8>)> {
+        Self::capture_function_preflight(fd, info)
+            .map(|(configuration, controls, inputs, _)| (configuration, controls, inputs))
+    }
+
+    /// [`Dac::capture_preflight`] plus `function_interfaces`: the other
+    /// AudioStreaming and MIDIStreaming interfaces of each UAC2 or UAC3 audio
+    /// function (IAD) that owns a capture input. Returns `(configuration,
+    /// control_interfaces, input_interfaces, function_interfaces)`. A host
+    /// that also claims them lets a standalone capture session change a clock
+    /// the function shares with its output side (for UAC3, through a clock
+    /// selector); the session makes such a change only when it owns every
+    /// interface of the function, and refuses with that reason otherwise. They are optional: capture at the clock's
+    /// current rate opens without them. Claiming the AudioControl interface
+    /// already detaches the whole function from a kernel audio driver.
+    pub fn capture_function_preflight(
+        fd: RawFd,
+        info: &DeviceInfo,
+    ) -> Result<CaptureFunctionPreflight> {
         let _guard = OPEN_GUARD.lock();
         let context = transport::context::SessionContext::reserve(fd)?;
         let _scope = context.enter();

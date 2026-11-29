@@ -4,8 +4,13 @@
 //! project this library was extracted from. A host can add its own entries
 //! through [`DacConfig::quirks`](crate::DacConfig::quirks).
 
+mod mixer_units;
 mod source;
+pub(crate) use mixer_units::{
+    feature_unit_channel_rule, feature_unit_rule, volume_correction, CorrectionTier,
+};
 pub(crate) use source::resolve as source_quirks;
+pub(crate) use source::row_carries as source_row_carries;
 pub use source::{AlsaQuirkFlag, QuirkPolicy, SourceQuirkEntry, SOURCE_QUIRKS};
 
 /// One behaviour switch for a device. Only switches the transport actually
@@ -62,11 +67,27 @@ pub enum Quirk {
     /// Read current clock selector pins but never rewrite them.
     SkipClockSelectorWrites,
     /// Skip unusable optional mixer controls; never waive rate, attenuation or SET proof.
+    /// Volume discovery now passes over an unusable Feature Unit on every device
+    /// (and refuses a path left with no lowered unit), so this changes nothing there.
     IgnoreOptionalControlErrors,
     /// Exact Zoom standard PCM OUT profile: four-byte LE audio-length prefix.
     TxLengthPrefix,
     /// Start bounded nominal OUT silence before a proven implicit IN source.
     PlaybackFirst,
+    /// The device runs a requested UAC2 rate in the other base-rate family:
+    /// send the partner rate (44.1 <-> 48, 88.2 <-> 96, 176.4 <-> 192 kHz)
+    /// in SAM_FREQ SET_CUR. As in Linux the read-back is not rate proof, so
+    /// the stream is admitted rate-unverified. Applies only from the exact
+    /// source-backed identity read through the opened fd; a host override
+    /// cannot enable it.
+    SwapBaseRate,
+    /// Reset the playback interface to alternate 0 and back to the stream's
+    /// alternate whenever the output thread stops and restarts the OUT
+    /// endpoint inside a stream (a flush that cancels the transfers on the
+    /// bus), as Linux `QUIRK_FLAG_FORCE_IFACE_RESET` does. Applies only from
+    /// the exact source-backed identity read through the opened fd; a host
+    /// override cannot enable it.
+    ForceInterfaceReset,
 }
 
 struct BuiltinEntry {

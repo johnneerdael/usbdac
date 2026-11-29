@@ -66,6 +66,8 @@ pub use transport::api::pcm_admission_probe;
 /// Shared rate ordering used by the automatic selector and USB negotiation.
 #[doc(hidden)]
 pub use transport::negotiate::rank_sample_rates;
+/// The kernel driver bound to a USB interface (`USBDEVFS_GETDRIVER`), for Android hand-back.
+pub use transport::usbfs_interface_driver;
 /// Read-only, same-fd BADD fixed-rate proof used by Android preclaim fallback.
 #[doc(hidden)]
 pub use transport::{badd_descriptor_witness, try_badd_descriptor_witness};
@@ -101,7 +103,7 @@ pub use config::{
     AsyncFallbackPolicy, ClockReadbackPolicy, CloseVolume, DacConfig, FeedbackSmoothing, HandBack,
     QuirkOverride, StartupVolume, UsbQueueProfile,
 };
-pub use dac::{Dac, StreamReconfiguration, UsbRetirement};
+pub use dac::{CaptureFunctionPreflight, Dac, StreamReconfiguration, UsbRetirement};
 pub use error::{Error, HostUsbFailureKind, Result};
 pub use events::{CompatibilityFallbackTier, DacEvent, DacListener, StreamState};
 pub use fake::{PlaybackDevice, PlaybackStream};

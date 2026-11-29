@@ -6,6 +6,7 @@ import dev.usbdac.internal.ClaimedInterfaces
 import dev.usbdac.internal.Native
 import dev.usbdac.internal.NativeListener
 import dev.usbdac.internal.parseCaptureFormat
+import dev.usbdac.internal.parseCaptureRateVerified
 import dev.usbdac.internal.toCaptureJson
 import dev.usbdac.internal.logWarning
 import kotlinx.coroutines.channels.BufferOverflow
@@ -18,7 +19,8 @@ import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * An explicitly opened USB capture connection with only IN and owning AudioControl claims.
+ * An explicitly opened USB capture connection that claims its IN and owning AudioControl
+ * interfaces and the rest of a UAC 2.0 input's audio function where it can, never a playback stream.
  * USB permission remains Android's decision. No output-volume setup or playback stream is opened.
  * Keep this session open until recording ends; close off the main thread.
  */
@@ -42,7 +44,8 @@ public class DacCaptureSession internal constructor(
 
     private val listener = object : NativeListener {
         override fun onEvent(type: Int, a: Long, b: Double, message: String?) {
-            val event = decodeEvent(type, a, b, message)
+            // No volume handle here: a VOL-10 level-unknown signal has nothing to update.
+            val event = sessionDeviceEvent(type, a, b, message, null) ?: return
             if (event == DacEvent.DeviceLost) mutableState.update { if (it == DacState.CLOSED) it else DacState.LOST }
             mutableEvents.tryEmit(event)
         }
@@ -57,13 +60,14 @@ public class DacCaptureSession internal constructor(
         if (mutableState.value == DacState.LOST) throw DacException(DacErrorCode.DEVICE_LOST, "capture device is gone")
         if (stream != null) throw DacException(DacErrorCode.INVALID_STATE, "a capture stream is already open")
         val handle = nativeCall { Native.captureOpen(dac, request.toCaptureJson(), capacityFrames) }
-        val format = try {
-            nativeCall { parseCaptureFormat(Native.captureFormat(handle)) }
+        val (format, rateVerified) = try {
+            val json = nativeCall { Native.captureFormat(handle) }
+            nativeCall { parseCaptureFormat(json) } to parseCaptureRateVerified(json)
         } catch (error: Throwable) {
             runCatching { Native.captureClose(handle) }
             throw error
         }
-        val opened = DacCaptureStream(handle, format) { streamClosed() }
+        val opened = DacCaptureStream(handle, format, rateVerified) { streamClosed() }
         stream = opened
         mutableState.update { if (it == DacState.READY) DacState.STREAMING else it }
         return opened

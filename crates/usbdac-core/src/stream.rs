@@ -26,7 +26,8 @@ pub enum BitPerfectBlocker {
     /// life of the stream).
     LostFrames,
     /// The DAC runs another rate or format than the one requested
-    /// (`RatePolicy::NearestSupported`).
+    /// (`RatePolicy::NearestSupported`), or a PCM alternate with fewer
+    /// significant bits than the request, which drops the low bits.
     FormatChanged,
     /// The DAC did not confirm its sampling frequency.
     ClockUnverified,
@@ -256,7 +257,11 @@ impl StreamInner {
 /// [`write`](Self::write) takes **wire-layout bytes**: the bytes exactly as
 /// they go into the USB packets, in whole *wire frames*
 /// (`format.bytes_per_frame()` = `subslot_bytes * channels` bytes, channels
-/// interleaved in the DAC's channel order). Samples are little-endian.
+/// interleaved in the DAC's channel order). Samples are little-endian. The
+/// few alternates that ALSA knows to carry big-endian PCM (M-Audio Audiophile
+/// USB, Fast Track Pro and Quattro) are still written little-endian: the
+/// library swaps the bytes of each 2- or 3-byte subslot on the wire, so the
+/// sample values the DAC receives are the ones written.
 ///
 /// * **PCM** — each sample is `subslot_bytes` bytes, a signed two's-complement
 ///   integer, *left-justified*: the sign bit is the top bit of the subslot and
@@ -264,7 +269,8 @@ impl StreamInner {
 ///   `i16`; 24-bit audio in a 3-byte subslot is a packed `i24`; 24-bit audio
 ///   in a 4-byte subslot is the `i24` shifted left by 8 (low byte zero);
 ///   32-bit audio is an `i32`. With the layout the DAC advertises, the bytes
-///   written are the bytes on the wire.
+///   written are the bytes on the wire (byte-swapped per subslot on the
+///   big-endian M-Audio alternates above).
 /// * **Unsigned 8-bit PCM** — one unsigned byte per sample, silence 0x80. Bytes are retained exactly.
 /// * **IEEE float32 PCM** — one little-endian binary32 bit pattern per sample. NaN payloads,
 ///   signed zero, infinity and subnormals are retained without a numeric conversion. Silence is +0.

@@ -161,7 +161,7 @@ fn uac1_type_i_excludes(extra: &[u8], request: PlaybackFormat) -> Option<bool> {
     Some(
         tag != request.pcm_encoding.format_tag()
             || u16::from(type_i[4]) != request.channels
-            || type_i[6] != request.bit_depth
+            || !alternate_carries_depth(request, type_i[5], type_i[6])
             || !rate_supported,
     )
 }
@@ -395,7 +395,11 @@ fn complete_uac2_type_i(extra: &[u8]) -> bool {
                     if general || len != 16 || d[3] == 0 || d[5] != 1 || d[10] == 0 {
                         return false;
                     }
-                    let bits = u32::from_le_bytes([d[6], d[7], d[8], d[9]]);
+                    // A bitmap with no bit set is PCM, as the scan reads it
+                    // (DESC-1, references/linux/sound/usb/format.c:91-97).
+                    let bits = super::scan::uac2_type_i_formats(u32::from_le_bytes([
+                        d[6], d[7], d[8], d[9],
+                    ]));
                     // PCM, PCM8 or IEEE_FLOAT mixed with any other bit is
                     // ambiguous. An alternate with none of those three bits,
                     // such as RAW_DATA alone (Topping/Thesycon native DSD),
@@ -404,7 +408,7 @@ fn complete_uac2_type_i(extra: &[u8]) -> bool {
                     // exposes such an alternate as FMTBIT_SPECIAL or, under
                     // QUIRK_FLAG_DSD_RAW, as DSD_U32_BE
                     // (references/linux/sound/usb/format.c:60-65, quirks.c:2341).
-                    if bits == 0 || (bits & 0x7 != 0 && bits & !0x7 != 0) {
+                    if bits & 0x7 != 0 && bits & !0x7 != 0 {
                         return false;
                     }
                     general = true;
@@ -496,7 +500,7 @@ pub(super) fn alt_shape_evidence(
                 return AltShapeEvidence::Uncertified;
             };
             if parsed.channels == format.channels
-                && parsed.bit_resolution == format.bit_depth
+                && alternate_carries_depth(format, parsed.subslot_size, parsed.bit_resolution)
                 && parsed.uac2_formats.is_some_and(|bits| bits & 1 != 0)
             {
                 AltShapeEvidence::Uac2Rate {
@@ -542,6 +546,21 @@ pub(super) fn shape_absent<'a, A: 'a>(
 // generic SelectError::NoMatch can also represent failed I/O or power changes.
 fn descriptor_shape_absent(claimed: &ClaimedHandle, format: PlaybackFormat, speed: Speed) -> bool {
     if certificate_format(format).is_none() {
+        return false;
+    }
+    // DESC2-5: the certificate reads the raw UAC1 tables, so it proves nothing
+    // on a device whose tables Linux corrects (`Uac1RateCorrection`).
+    if claimed
+        .handle
+        .device()
+        .device_descriptor()
+        .map_or(true, |descriptor| {
+            super::rate_filters::uac1_rate_corrections_possible(
+                settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked,
+                (descriptor.vendor_id(), descriptor.product_id()),
+            )
+        })
+    {
         return false;
     }
     let Ok(config) = claimed.handle.device().active_config_descriptor() else {
@@ -769,7 +788,7 @@ pub(super) fn negotiate_playback_format(
                 .ok()
                 .flatten()
                 .and_then(|(clock, choice)| {
-                    if uac2_choice_has_multiplier(Some(&choice))
+                    if has_multiplier(Some(&choice))
                         || choice.path.iter().any(|hop| {
                             matches!(
                                 hop.kind,
@@ -819,10 +838,22 @@ pub(super) fn negotiate_playback_format(
             set_clock_status(route.choice.as_ref().map(|_| ClockStatus {
                 reported_sample_rate: None,
             }));
+            // The route was admitted through the shared gate; report it
+            // verified only on an exact read now (honest reporting).
+            let verified = super::adc3::adc3_rate_verified(
+                &claimed_handle.handle,
+                &route,
+                requested_format.sample_rate,
+            );
             remember_adc3_route(route);
             set_effective_playback_format(requested_format);
             set_dac_mode(DacMode::FixedClock);
-            set_clock_verification(true, true, true, Some(requested_format.sample_rate));
+            set_clock_verification(
+                true,
+                true,
+                verified,
+                verified.then_some(requested_format.sample_rate),
+            );
             return Ok(requested_format);
         }
         // UAC1 owns endpoint rate controls, even in a configuration that also
@@ -918,6 +949,54 @@ pub(super) fn negotiate_playback_format(
                     clock.clock_id,
                     clock.interface_number,
                 );
+                if has_pass_through_multiplier(clock_choice.as_ref()) {
+                    // CLK-7: the source took the rate 1:1 through a multiplier
+                    // with no ratio controls, as Linux passes it
+                    // (references/linux/sound/usb/clock.c:434-439). No
+                    // read-back proves the wire rate: the open's gate admits
+                    // it rate-unverified only under require_verified_rate =
+                    // false, and never takes a fixed-clock fallback.
+                    if let Some(refusal) =
+                        programmed_clock_refusal(&clock_outcome, requested_format.sample_rate)
+                    {
+                        return Err(refusal);
+                    }
+                    let gate = super::stream_open::rate_gate(
+                        &super::stream_open::ClockEvidence {
+                            is_uac1: false,
+                            clock_present: true,
+                            attempted: clock_outcome.write_attempted
+                                || clock_outcome.set_cur_succeeded,
+                            succeeded: clock_outcome.set_cur_succeeded,
+                            verified: false,
+                            reported: clock_outcome.reported_sample_rate,
+                            requested: requested_format.sample_rate,
+                            post_alt_mismatch: false,
+                            multiplied: true,
+                            pass_through: true,
+                            dsd: requested_format.dsd_transport != DsdTransportMode::None,
+                        },
+                        false,
+                    );
+                    if gate != super::stream_open::ClockGate::Unverified {
+                        return Err(Error::ClockUnverified {
+                            requested_hz: requested_format.sample_rate,
+                            reported_hz: clock_outcome
+                                .reported_sample_rate
+                                .filter(|rate| *rate > 0),
+                        });
+                    }
+                    dac_mode = DacMode::FullControl;
+                    set_effective_playback_format(requested_format);
+                    set_dac_mode(dac_mode);
+                    set_clock_verification(
+                        true,
+                        clock_outcome.set_cur_succeeded,
+                        false,
+                        clock_outcome.reported_sample_rate.filter(|rate| *rate > 0),
+                    );
+                    return Ok(requested_format);
+                }
                 let unusable_after_set = clock_outcome.set_cur_succeeded
                     && clock_outcome
                         .reported_sample_rate
@@ -928,7 +1007,7 @@ pub(super) fn negotiate_playback_format(
                     true,
                     clock_outcome.set_cur_succeeded,
                     clock_outcome.reported_sample_rate,
-                    uac2_choice_has_multiplier(clock_choice.as_ref()),
+                    has_multiplier(clock_choice.as_ref()),
                     requested_format.dsd_transport != DsdTransportMode::None,
                 );
                 if unusable_after_set && !allow_unverified {
@@ -937,11 +1016,10 @@ pub(super) fn negotiate_playback_format(
                         reported_hz: None,
                     });
                 }
-                if !clock_outcome.set_cur_succeeded && !clock_outcome.clock_ok {
-                    return Err(Error::ClockUnverified {
-                        requested_hz: requested_format.sample_rate,
-                        reported_hz: clock_outcome.reported_sample_rate.filter(|rate| *rate > 0),
-                    });
+                if let Some(refusal) =
+                    programmed_clock_refusal(&clock_outcome, requested_format.sample_rate)
+                {
+                    return Err(refusal);
                 }
                 if allow_unverified {
                     dac_mode = DacMode::FullControl;
@@ -973,7 +1051,7 @@ pub(super) fn negotiate_playback_format(
                                     // Multiplied routes already own a complete source
                                     // snapshot in the clock planner's outer rollback.
                                     let restore = if clock_outcome.set_cur_succeeded
-                                        && !uac2_choice_has_multiplier(Some(choice))
+                                        && !has_multiplier(Some(choice))
                                     {
                                         restore_uac2_rate_after_alternate_failure(
                                             &claimed_handle,
@@ -1041,7 +1119,11 @@ pub(super) fn negotiate_playback_format(
                 });
             }
 
-            if uac2_choice_has_multiplier(clock_choice.as_ref()) && current_rate.is_none() {
+            // CLK-7: with an unknown ratio no current rate proves the wire
+            // cadence, so a pass-through route has no fixed-clock fallback.
+            if has_pass_through_multiplier(clock_choice.as_ref())
+                || has_multiplier(clock_choice.as_ref()) && current_rate.is_none()
+            {
                 return Err(Error::ClockUnverified {
                     requested_hz: requested_format.sample_rate,
                     reported_hz: reported_rate,
@@ -1053,7 +1135,7 @@ pub(super) fn negotiate_playback_format(
                     offered: offered_alt_settings(),
                 });
             }
-            let adaptive_rate = if uac2_choice_has_multiplier(clock_choice.as_ref()) {
+            let adaptive_rate = if has_multiplier(clock_choice.as_ref()) {
                 // A multiplied route can fall back only to its proven current
                 // wire cadence; RANGE alone does not establish a running rate.
                 current_rate.filter(|rate| {
@@ -1099,7 +1181,7 @@ pub(super) fn negotiate_playback_format(
                 reported_rate =
                     negotiation_reported_rate(clock_attempted, current_rate, reported_rate);
             } else {
-                if uac2_choice_has_multiplier(clock_choice.as_ref()) {
+                if has_multiplier(clock_choice.as_ref()) {
                     return Err(Error::ClockUnverified {
                         requested_hz: requested_format.sample_rate,
                         reported_hz: reported_rate,
@@ -1462,7 +1544,7 @@ pub(super) fn rates_for_format(model: &CapabilityModel, format: PlaybackFormat) 
     for alt in &model.alt_settings {
         if alt.format != expected
             || alt.channels != format.channels
-            || alt.valid_bits != format.bit_depth
+            || !model_alternate_carries_depth(alt, format)
         {
             continue;
         }
@@ -1482,6 +1564,20 @@ pub(super) fn rates_for_format(model: &CapabilityModel, format: PlaybackFormat) 
         ));
     }
     rates
+}
+
+/// Whether a cached model alternate carries the request's depth, by the rule
+/// the transport's selector applies ([`alternate_carries_depth`]): signed PCM
+/// on the container (`capabilities::pcm_request_depth`; ALSA picks the format
+/// from bSubslotSize alone, `references/linux/sound/usb/format.c:104-130`
+/// `parse_audio_format_i_type`; Frmts20 §2.3.1.3), DoP, PCM8 and float on the
+/// exact resolution. Without it a 3/20 alternate the selector admits for a
+/// 24-bit request is refused here first (DESC2-1).
+fn model_alternate_carries_depth(
+    alt: &crate::capabilities::AltSetting,
+    format: PlaybackFormat,
+) -> bool {
+    alternate_carries_depth(format, alt.subslot_bytes, alt.valid_bits)
 }
 
 /// The cached capability model already rules out this PCM candidate.
@@ -1524,7 +1620,7 @@ pub(super) fn model_excludes(model: &CapabilityModel, format: PlaybackFormat) ->
         .filter(|alt| {
             alt.format == expected
                 && alt.channels == format.channels
-                && alt.valid_bits == format.bit_depth
+                && model_alternate_carries_depth(alt, format)
         })
         .peekable();
     if matching.peek().is_none() {
@@ -1685,6 +1781,33 @@ pub(super) fn sanitize_playback_format(playback_format: PlaybackFormat) -> Playb
     }
 }
 
+/// Ranks an alternate that drops low bits of the request behind every
+/// alternate that keeps them all.
+const TRUNCATING_ALTERNATE_PENALTY: u32 = 8;
+
+/// Whether a PCM alternate of this subslot and bit resolution carries the
+/// request's depth. Signed PCM matches on the container
+/// ([`crate::capabilities::pcm_request_depth`], Frmts20 §2.3.1.3 and
+/// `references/linux/sound/usb/format.c:104-130`): a 20-bit alternate in a 3-
+/// or 4-byte subslot carries a 24-bit request. A DoP carrier, PCM8 and float
+/// still need the exact resolution: DoP loses DSD bits in a narrower
+/// alternate, and the other two have one defined resolution each.
+pub(super) fn alternate_carries_depth(
+    playback_format: PlaybackFormat,
+    subslot_size: u8,
+    bit_resolution: u8,
+) -> bool {
+    if playback_format.pcm_encoding == PcmEncoding::Signed
+        && !playback_format.is_dop
+        && playback_format.dsd_transport == DsdTransportMode::None
+    {
+        crate::capabilities::pcm_request_depth(subslot_size, bit_resolution)
+            == Some(playback_format.bit_depth)
+    } else {
+        bit_resolution == playback_format.bit_depth
+    }
+}
+
 pub(super) fn transport_compatibility_penalty(
     stream_format: &StreamingInterfaceFormat,
     playback_format: PlaybackFormat,
@@ -1725,7 +1848,11 @@ pub(super) fn transport_compatibility_penalty(
         let Some(min_subslot_size) = bytes_per_sample(playback_format.bit_depth) else {
             return u32::MAX;
         };
-        if stream_format.bit_resolution != playback_format.bit_depth {
+        if !alternate_carries_depth(
+            playback_format,
+            stream_format.subslot_size,
+            stream_format.bit_resolution,
+        ) {
             return u32::MAX;
         }
         if stream_format.subslot_size < min_subslot_size as u8 {
@@ -1737,7 +1864,15 @@ pub(super) fn transport_compatibility_penalty(
             return u32::MAX;
         }
 
-        u32::from(stream_format.subslot_size) - min_subslot_size as u32
+        // An alternate that keeps every requested bit always ranks ahead of
+        // one that drops low bits (`pcm_request_depth`); the subslot
+        // difference is at most 2.
+        let truncation = if stream_format.bit_resolution < playback_format.bit_depth {
+            TRUNCATING_ALTERNATE_PENALTY
+        } else {
+            0
+        };
+        u32::from(stream_format.subslot_size) - min_subslot_size as u32 + truncation
     } else {
         let container_bits = u32::from(stream_format.subslot_size) * 8;
         if u32::from(stream_format.bit_resolution) > container_bits {
@@ -1901,6 +2036,41 @@ mod evidence_tests {
         let mut bad_format = descriptor;
         bad_format[21] = 24;
         assert!(!super::complete_uac2_type_i(&bad_format));
+    }
+
+    // DESC-1: a bmFormats with no bit set is PCM, as Linux reads it
+    // (references/linux/sound/usb/format.c:91-97, scan::uac2_type_i_formats),
+    // so the alternate is complete standard Type I shape evidence too.
+    // RAW_DATA (D31) stays non-PCM (format.c:60-66): alone it is complete
+    // evidence that rules PCM out (the Topping D10 rule from main), never PCM.
+    #[test]
+    fn uac2_type_i_with_no_format_bit_is_complete_pcm_evidence() {
+        let mut no_bit = [
+            16, 0x24, 1, 1, 0, 1, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 6, 0x24, 2, 1, 2, 16,
+        ];
+        no_bit[6] = 0;
+        assert!(super::complete_uac2_type_i(&no_bit));
+        use crate::transport::types::{DsdTransportMode, PcmEncoding, PlaybackFormat};
+        let request = PlaybackFormat {
+            pcm_encoding: PcmEncoding::Signed,
+            sample_rate: 48_000,
+            bit_depth: 16,
+            channels: 2,
+            is_dop: false,
+            dsd_transport: DsdTransportMode::None,
+            dsd_bit_rate: 0,
+        };
+        assert!(matches!(
+            super::alt_shape_evidence(1, 2, 0x20, &no_bit, request),
+            super::AltShapeEvidence::Uac2Rate { .. }
+        ));
+        let mut raw_data = no_bit;
+        raw_data[9] = 0x80;
+        assert!(super::complete_uac2_type_i(&raw_data));
+        assert_eq!(
+            super::alt_shape_evidence(1, 2, 0x20, &raw_data, request),
+            super::AltShapeEvidence::Absent
+        );
     }
 
     #[test]
@@ -2169,6 +2339,74 @@ mod evidence_tests {
             ..pcm(176_400)
         };
         assert!(!model_excludes(&complete, dop));
+    }
+
+    // DESC2-1: a signed-PCM alternate matches the depth it carries
+    // (capabilities::pcm_request_depth; format.c:104-130 sizes the format from
+    // bSubslotSize alone; Frmts20 §2.3.1.3), as alternate_carries_depth does.
+    // PCM8 and float keep the exact resolution.
+    #[test]
+    fn cached_model_matches_a_signed_alternate_by_the_depth_it_carries() {
+        use crate::capabilities::AltFormat;
+        use crate::transport::types::{
+            CapabilityModel, DsdTransportMode, PcmEncoding, PlaybackFormat,
+        };
+        use crate::UacVersion;
+        let format = |pcm_encoding, bit_depth, sample_rate| PlaybackFormat {
+            pcm_encoding,
+            sample_rate,
+            bit_depth,
+            channels: 2,
+            is_dop: false,
+            dsd_transport: DsdTransportMode::None,
+            dsd_bit_rate: 0,
+        };
+        let alt = |format, subslot_bytes, valid_bits| {
+            let mut alt = test_model_alt(UacVersion::V2, &[(48_000, 48_000, 0)]);
+            alt.format = format;
+            alt.subslot_bytes = subslot_bytes;
+            alt.valid_bits = valid_bits;
+            alt
+        };
+        let model = |alts| CapabilityModel {
+            alt_settings: alts,
+            exclusion_snapshot_complete: true,
+            ..Default::default()
+        };
+        for (subslot, bits, carried) in [(3, 20, 24), (4, 20, 24), (4, 28, 32), (2, 12, 16)] {
+            let only = model(vec![alt(AltFormat::Pcm, subslot, bits)]);
+            let request = format(PcmEncoding::Signed, carried, 48_000);
+            assert!(!model_excludes(&only, request), "{subslot}/{bits}");
+            let other_rate = PlaybackFormat {
+                sample_rate: 44_100,
+                ..request
+            };
+            assert!(model_excludes(&only, other_rate));
+            for other in [16, 24, 32].into_iter().filter(|depth| *depth != carried) {
+                let other = format(PcmEncoding::Signed, other, 48_000);
+                assert!(model_excludes(&only, other), "{subslot}/{bits} {other:?}");
+            }
+            // NearestSupported lists the alternate's rates for the carried depth.
+            let mut rates = rates_for_format(&only, other_rate);
+            rank_sample_rates(&mut rates, other_rate.sample_rate);
+            assert_eq!(rates, vec![48_000]);
+        }
+        // PCM8 and float match their one resolution exactly.
+        let float = model(vec![alt(AltFormat::PcmFloat32, 4, 32)]);
+        assert!(!model_excludes(
+            &float,
+            format(PcmEncoding::Float32, 32, 48_000)
+        ));
+        assert!(model_excludes(
+            &float,
+            format(PcmEncoding::Float32, 24, 48_000)
+        ));
+        assert!(rates_for_format(&float, format(PcmEncoding::Float32, 24, 48_000)).is_empty());
+        let mut u8_alt = alt(AltFormat::PcmU8, 1, 8);
+        let u8_request = format(PcmEncoding::Unsigned8, 8, 48_000);
+        assert!(!model_excludes(&model(vec![u8_alt.clone()]), u8_request));
+        u8_alt.valid_bits = 7;
+        assert!(model_excludes(&model(vec![u8_alt]), u8_request));
     }
 
     #[test]
