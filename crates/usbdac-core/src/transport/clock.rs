@@ -925,9 +925,32 @@ fn check_uac1_write(transferred: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// The (bmRequestType, wIndex, label) forms a UAC1 endpoint Sampling
+/// Frequency Control request is sent in, in order. `direction` is
+/// `USB_DIR_OUT` for SET_CUR or `USB_DIR_IN` for GET_CUR.
+fn uac1_rate_requests(direction: u8, endpoint_address: u8) -> Vec<(u8, u16, &'static str)> {
+    // UAC1 5.2.3.2.3.1 (uac1_audio10.txt:5041-5056): SAM_FREQ_CONTROL is an
+    // endpoint request (bmRequestType 0x22/0xa2, wValue 0x0100, 3-byte LE
+    // rate, wIndex the endpoint). Linux sends exactly this form and no other
+    // (references/linux/sound/usb/clock.c:477-481 SET, 503-506 GET). CLK-9:
+    // the former fallbacks are gone. One put the interface number in wIndex
+    // bits 15..8, which USB 2.0 9.3.4 reserves for an endpoint request; the
+    // other sent the request to the interface numbered like the endpoint,
+    // an unrelated interface or entity 0. No device on record needs either.
+    // Some devices (FiiO BR13) STALL the request while the streaming alt
+    // setting is inactive; the stream-open path retries after the alt
+    // setting is live.
+    vec![(
+        direction | USB_TYPE_CLASS | USB_RECIP_ENDPOINT,
+        endpoint_address as u16,
+        "endpoint-only (Linux)",
+    )]
+}
+
 pub(super) fn set_uac1_sampling_frequency(
     handle: &DeviceHandle<Context>,
-    interface_number: u8,
+    // The request addresses the endpoint alone (CLK-9).
+    _interface_number: u8,
     endpoint_address: u8,
     sample_rate: u32,
 ) -> Result<(), String> {
@@ -940,32 +963,7 @@ pub(super) fn set_uac1_sampling_frequency(
         ((sample_rate >> 16) & 0xFF) as u8,
     ];
 
-    // UAC1 5.2.3.2.3.1: SAM_FREQ_CONTROL SET_CUR is an endpoint request
-    // (bmRequestType 0x22, wValue 0x0100, 3-byte LE rate). Real hardware
-    // disagrees on wIndex: Linux snd-usb-audio sends the endpoint address
-    // alone, while some devices require the interface in the high byte;
-    // some legacy firmware only accepts the interface-recipient hybrid. A control STALL
-    // is auto-cleared before the next SETUP, so failing forms can be tried
-    // in sequence. Some devices (FiiO BR13) STALL every form while the
-    // streaming alt setting is inactive — the stream-open path retries after
-    // the alt setting is live.
-    let encodings: [(u8, u16, &str); 3] = [
-        (
-            USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_ENDPOINT,
-            endpoint_address as u16,
-            "endpoint-only (Linux)",
-        ),
-        (
-            USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_ENDPOINT,
-            ((interface_number as u16) << 8) | endpoint_address as u16,
-            "endpoint+interface (compatibility)",
-        ),
-        (
-            USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE,
-            endpoint_address as u16,
-            "interface-recipient (legacy)",
-        ),
-    ];
+    let encodings = uac1_rate_requests(USB_DIR_OUT, endpoint_address);
 
     let mut last_error = String::new();
     for (request_type, index, label) in encodings {
@@ -1008,7 +1006,8 @@ pub(super) fn set_uac1_sampling_frequency(
 
 pub(super) fn get_uac1_sampling_frequency(
     handle: &DeviceHandle<Context>,
-    interface_number: u8,
+    // The request addresses the endpoint alone (CLK-9).
+    _interface_number: u8,
     endpoint_address: u8,
 ) -> Result<u32, String> {
     // GET_SAMPLE_RATE, applied under every quirk policy: Linux never reads
@@ -1017,18 +1016,7 @@ pub(super) fn get_uac1_sampling_frequency(
         return Err("frequency GET_CUR omitted (GET_SAMPLE_RATE row or SkipSampleRateReadback quirk); clock remains unverified".into());
     }
     let mut data = [0u8; 3];
-    let encodings: [(u8, u16, &str); 2] = [
-        (
-            USB_DIR_IN | USB_TYPE_CLASS | USB_RECIP_ENDPOINT,
-            endpoint_address as u16,
-            "endpoint-only (Linux)",
-        ),
-        (
-            USB_DIR_IN | USB_TYPE_CLASS | USB_RECIP_ENDPOINT,
-            ((interface_number as u16) << 8) | endpoint_address as u16,
-            "endpoint+interface (compatibility)",
-        ),
-    ];
+    let encodings = uac1_rate_requests(USB_DIR_IN, endpoint_address);
 
     let mut last_error = String::new();
     for (request_type, index, label) in encodings {
@@ -4019,6 +4007,24 @@ mod uac1_playback_rate_tests {
                 None
             );
         }
+    }
+
+    // CLK-9: Linux sends the UAC1 rate control only to the endpoint, wIndex
+    // = the endpoint address (references/linux/sound/usb/clock.c:477-481 SET,
+    // 503-506 GET; UAC1 5.2.3.2.3.1, uac1_audio10.txt:5041-5056). USB 2.0
+    // 9.3.4 reserves wIndex bits 15..8 of an endpoint request, and an
+    // interface-recipient request to the endpoint's number addresses an
+    // unrelated interface.
+    #[test]
+    fn uac1_rate_requests_are_endpoint_requests_only() {
+        assert_eq!(
+            uac1_rate_requests(USB_DIR_OUT, 0x01),
+            vec![(0x22, 0x0001, "endpoint-only (Linux)")]
+        );
+        assert_eq!(
+            uac1_rate_requests(USB_DIR_IN, 0x81),
+            vec![(0xa2, 0x0081, "endpoint-only (Linux)")]
+        );
     }
 
     #[test]
