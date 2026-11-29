@@ -118,8 +118,10 @@ fn from_raw(raw: &[u8], number: u8, alternate: u8, channels: u16) -> Result<Chan
         ),
         _ => return unnamed(channels),
     };
+    // FMT-5: masks are read as Linux's convert_chmap reads them, truncated to
+    // the channel count with reserved bits ignored (stream.c:303-317).
     if as_mask != 0 {
-        return Ok(ChannelMap::uac2(channels, as_mask).unwrap_or(unnamed(channels)?));
+        return Ok(ChannelMap::uac2_descriptor(channels, as_mask).unwrap_or(unnamed(channels)?));
     }
     // UAC2 needs one unambiguous owning IAD. UAC1 uses the AC header's
     // baInterfaceNr list; never search another audio function for a terminal ID.
@@ -150,9 +152,9 @@ fn from_raw(raw: &[u8], number: u8, alternate: u8, channels: u16) -> Result<Chan
         return unnamed(channels);
     }
     let map = if stream.protocol == 0 && input.len() >= 12 && u16::from(input[7]) == channels {
-        ChannelMap::uac1(channels, u16::from_le_bytes([input[8], input[9]])).ok()
+        ChannelMap::uac1_descriptor(channels, u16::from_le_bytes([input[8], input[9]])).ok()
     } else if stream.protocol == 0x20 && input.len() >= 17 && u16::from(input[8]) == channels {
-        ChannelMap::uac2(
+        ChannelMap::uac2_descriptor(
             channels,
             u32::from_le_bytes(input[9..13].try_into().unwrap()),
         )
@@ -219,6 +221,43 @@ mod tests {
             &[BackLeft, BackRight]
         );
         assert_eq!(from_raw(&raw, 1, 1, 1).unwrap(), unnamed(1).unwrap());
+    }
+    // FMT-5: Linux's convert_chmap labels set bits until it has `channels`
+    // positions and ignores bits past its table (stream.c:303-317), so a
+    // 2-channel alternate that copies a 5.1 mask is FL/FR, and a reserved bit
+    // does not erase the named ones.
+    #[test]
+    fn over_populated_and_reserved_masks_truncate_as_linux_does() {
+        assert_eq!(
+            from_raw(&uac2(0x3f, 2, 3), 1, 1, 2).unwrap().positions(),
+            &[FrontLeft, FrontRight]
+        );
+        assert_eq!(
+            from_raw(&uac2(0x4000_0030, 2, 3), 1, 1, 2)
+                .unwrap()
+                .positions(),
+            &[BackLeft, BackRight]
+        );
+        assert_eq!(
+            from_raw(&uac2(0x8000_0004, 2, 3), 1, 1, 2)
+                .unwrap()
+                .positions(),
+            &[FrontCenter, Unspecified { index: 1 }]
+        );
+        // The terminal fallback (AS mask 0) truncates the same way.
+        assert_eq!(
+            from_raw(&uac2(0, 2, 0x3f), 1, 1, 2).unwrap().positions(),
+            &[FrontLeft, FrontRight]
+        );
+        let mut raw = interface(0, 0, 1, 0);
+        raw.extend([9, 0x24, 1, 0, 1, 0, 0, 1, 1]);
+        raw.extend([12, 0x24, 2, 7, 1, 1, 0, 2, 0x3f, 0x10, 0, 0]);
+        raw.extend(interface(1, 1, 2, 0));
+        raw.extend([7, 0x24, 1, 7, 0, 1, 0]);
+        assert_eq!(
+            from_raw(&raw, 1, 1, 2).unwrap().positions(),
+            &[FrontLeft, FrontRight]
+        );
     }
     #[test]
     fn malformed_and_unknown_masks_do_not_invent_speakers() {

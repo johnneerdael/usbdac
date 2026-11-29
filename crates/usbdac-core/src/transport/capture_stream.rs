@@ -228,9 +228,12 @@ impl<'a> Uac1ClusterResolver<'a> {
             if d.len() < offset + 4 || u16::from(d[offset]) != channels {
                 return Err(ClusterFailure::Intrinsic);
             }
-            ChannelMap::uac1(channels, u16::from_le_bytes([d[offset + 1], d[offset + 2]]))
-                .map(|map| (map, 1))
-                .map_err(|_| ClusterFailure::Intrinsic)
+            ChannelMap::uac1_descriptor(
+                channels,
+                u16::from_le_bytes([d[offset + 1], d[offset + 2]]),
+            )
+            .map(|map| (map, 1))
+            .map_err(|_| ClusterFailure::Intrinsic)
         };
         let result = match d[2] {
             2 if d.len() >= 12 => cluster(7),
@@ -361,7 +364,10 @@ fn capture_format(
         if formats & 1 == 0 {
             return None;
         }
-        let map = ChannelMap::uac2(
+        // FMT-5 / DESC-9: a mask with more bits than channels or a reserved
+        // bit is truncated as Linux's convert_chmap does (stream.c:303-317),
+        // never a reason to drop the alternate.
+        let map = ChannelMap::uac2_descriptor(
             u16::from(general[10]),
             u32::from_le_bytes(general[11..15].try_into().ok()?),
         )
@@ -4850,6 +4856,26 @@ pub(super) mod tests {
         pool.first_valid_send = Some(at);
         assert!(!pool.accepts_capture_transfer(at, Some(at - Duration::from_millis(1))));
         assert!(pool.accepts_capture_transfer(at, Some(at)));
+    }
+
+    // FMT-5 / DESC-9: a UAC2 capture alternate whose bmChannelConfig has more
+    // bits than channels, or a reserved bit, is still offered, labelled as
+    // Linux's convert_chmap labels it (stream.c:303-317).
+    #[test]
+    fn an_over_populated_capture_mask_is_truncated_not_dropped() {
+        use crate::capture::ChannelPosition::*;
+        let mut raw = configuration(0x20);
+        let general = raw
+            .windows(11)
+            .position(|w| w == [16, 0x24, 1, 3, 0, 1, 1, 0, 0, 0, 2])
+            .unwrap();
+        raw[general + 11..general + 15].copy_from_slice(&0x4000_003fu32.to_le_bytes());
+        let endpoints = capture_candidates(&raw, 1, Speed::Full, 48_000, None).unwrap();
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(
+            endpoints[0].format.channel_map().positions(),
+            &[FrontLeft, FrontRight]
+        );
     }
 
     // DESC-12: an AudioStreaming interface with an unknown protocol byte is

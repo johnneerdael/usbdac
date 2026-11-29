@@ -764,7 +764,10 @@ capture.rate_verified() -> bool              // false in the rate-unverified tie
 - `ChannelMap` is the ordered channel identity (`ChannelPosition`) from the
   descriptors: the terminal's channel configuration for UAC 1.0, the AS channel
   cluster for UAC 2.0, the high-capability cluster for UAC 3.0. Unnamed channels keep
-  their zero-based wire index. Nothing is reordered.
+  their zero-based wire index. Nothing is reordered. A descriptor mask with more bits
+  set than channels labels the first set bits, and reserved bits name nothing, as
+  Linux's `convert_chmap` reads it; the public `ChannelMap::uac1`/`uac2`
+  constructors stay strict.
 - `CaptureStats` keeps the causes of missing input apart: `missing_frames` and the
   failed, short, empty and malformed packet counters describe the bus,
   `overrun_frames` is audio dropped because the reader was too slow,

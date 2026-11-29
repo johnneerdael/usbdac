@@ -87,6 +87,33 @@ impl ChannelMap {
         Self::from_mask(channels, mask, 27)
     }
 
+    /// FMT-5: a UAC1 wChannelConfig read from a device descriptor as Linux's
+    /// `convert_chmap` reads it (`references/linux/sound/usb/stream.c:303-317`):
+    /// set bits are labelled in order until `channels` positions exist, bits
+    /// past the defined table (reserved D12..15) are ignored, and the
+    /// remaining channels are unnamed. [`Self::uac1`] stays strict.
+    pub(crate) fn uac1_descriptor(channels: u16, mask: u16) -> Result<Self, CaptureError> {
+        Self::from_truncated_mask(channels, u32::from(mask), 12)
+    }
+
+    /// FMT-5: the UAC2 counterpart of [`Self::uac1_descriptor`]. Reserved bits
+    /// D27..30 and D31 (non-predefined positions) are not in Linux's table, so
+    /// they name no position and refuse nothing.
+    pub(crate) fn uac2_descriptor(channels: u16, mask: u32) -> Result<Self, CaptureError> {
+        Self::from_truncated_mask(channels, mask, 27)
+    }
+
+    fn from_truncated_mask(channels: u16, mask: u32, bits: u32) -> Result<Self, CaptureError> {
+        let mut kept = 0u32;
+        for bit in (0..bits).filter(|bit| mask & (1 << bit) != 0) {
+            if kept.count_ones() == u32::from(channels) {
+                break;
+            }
+            kept |= 1 << bit;
+        }
+        Self::from_mask(channels, kept, bits)
+    }
+
     fn from_mask(channels: u16, mask: u32, bits: u32) -> Result<Self, CaptureError> {
         use ChannelPosition::*;
         // USB bit order is the wire channel order. Keep labels explicit instead

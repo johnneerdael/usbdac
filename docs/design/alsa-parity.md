@@ -1004,6 +1004,9 @@ fall back to the matching input terminal of that same function with equal
 channel count, following the upstream comparison. Full ADC3 uses the parsed
 HC cluster and fixed BADD layouts derive from the verified endpoint profile.
 Retain stable unnamed indices when descriptions are unavailable or ambiguous.
+A mask with more bits than channels labels the first set bits, and reserved
+bits are ignored, as upstream `convert_chmap` truncates
+(`references/linux/sound/usb/stream.c:303-317`).
 Apply no speaker inference to native RAW_DATA and expose its transport
 channels as unnamed when no source-backed identity exists. Compare maps on
 stream open to catch changed descriptors, and serialize through the same
