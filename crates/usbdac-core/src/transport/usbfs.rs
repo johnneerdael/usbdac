@@ -18,6 +18,33 @@ impl DeviceKey {
     }
 }
 
+// LIFE-7: bcdDevice exactly as the device descriptor carries it. rusb's
+// `Version::from_bcd` folds the high byte into a decimal major
+// (`major = (raw >> 8 & 0xf) + 10 * (raw >> 12)`), so re-encoding it loses
+// revisions whose high byte has a nibble of 0xA-0xF (0x0A00 became 0x1000).
+// Linux compares the raw `le16_to_cpu(dev->descriptor.bcdDevice)`
+// (references/linux/sound/usb/quirks.c, the Amanero bcdDevice switch).
+pub(super) fn descriptor_revision(raw: &libusb1_sys::libusb_device_descriptor) -> u16 {
+    raw.bcdDevice
+}
+
+/// The raw bcdDevice of `device` (LIFE-7), read through libusb's cached
+/// device descriptor rather than rusb's decimal `Version`.
+pub(super) fn device_revision<T: rusb::UsbContext>(device: &rusb::Device<T>) -> u16 {
+    let mut raw = std::mem::MaybeUninit::<libusb1_sys::libusb_device_descriptor>::uninit();
+    // SAFETY: `device` keeps its libusb_device referenced for this borrow, and
+    // libusb_get_device_descriptor only copies the cached descriptor into
+    // `raw` (it always succeeds since libusb 1.0.16).
+    let status =
+        unsafe { libusb1_sys::libusb_get_device_descriptor(device.as_raw(), raw.as_mut_ptr()) };
+    if status != 0 {
+        dev_eprintln!("[USB] device descriptor unavailable for bcdDevice ({status})");
+        return 0;
+    }
+    // SAFETY: a zero status means libusb filled the whole descriptor.
+    descriptor_revision(unsafe { &raw.assume_init() })
+}
+
 // Connect the log at the context that owns the asynchronous transfers. Never
 // use a process-wide callback: another USB client may own another context.
 fn forward_libusb_warnings(context: &Context) {
@@ -1001,11 +1028,7 @@ pub(super) fn wrap_android_usb_handle(device: &UsbDevice) -> Result<ClaimedHandl
             .device()
             .device_descriptor()
             .map_err(|e| e.to_string())?;
-        let version = descriptor.device_version();
-        let revision = (u16::from(version.major() / 10) << 12)
-            | (u16::from(version.major() % 10) << 8)
-            | (u16::from(version.minor()) << 4)
-            | u16::from(version.sub_minor());
+        let revision = device_revision(&handle.device());
         crate::settings::install_descriptor_identity(
             descriptor.vendor_id(),
             descriptor.product_id(),
@@ -1040,11 +1063,7 @@ pub(super) fn wrap_android_usb_handle(device: &UsbDevice) -> Result<ClaimedHandl
         .device()
         .device_descriptor()
         .map_err(|error| format!("Failed to read actual USB identity: {error}"))?;
-    let version = descriptor.device_version();
-    let revision = (u16::from(version.major() / 10) << 12)
-        | (u16::from(version.major() % 10) << 8)
-        | (u16::from(version.minor()) << 4)
-        | u16::from(version.sub_minor());
+    let revision = device_revision(&handle.device());
     crate::settings::install_descriptor_identity(
         descriptor.vendor_id(),
         descriptor.product_id(),
@@ -1323,11 +1342,7 @@ pub(crate) fn open_darwin_device(
         config.clone(),
         &preliminary,
     ));
-    let version = descriptor.device_version();
-    let revision = (u16::from(version.major() / 10) << 12)
-        | (u16::from(version.major() % 10) << 8)
-        | (u16::from(version.minor()) << 4)
-        | u16::from(version.sub_minor());
+    let revision = device_revision(&handle.device());
     crate::settings::install_descriptor_identity(
         descriptor.vendor_id(),
         descriptor.product_id(),
@@ -1480,6 +1495,39 @@ pub(crate) fn open_darwin_device(
         device_name: None,
     };
     Ok((device, info))
+}
+
+#[cfg(test)]
+mod descriptor_revision_tests {
+    use super::*;
+
+    fn descriptor(bcd_device: u16) -> libusb1_sys::libusb_device_descriptor {
+        libusb1_sys::libusb_device_descriptor {
+            bLength: 18,
+            bDescriptorType: 1,
+            bcdUSB: 0x0200,
+            bDeviceClass: 0,
+            bDeviceSubClass: 0,
+            bDeviceProtocol: 0,
+            bMaxPacketSize0: 64,
+            idVendor: 0x16d0,
+            idProduct: 0x071a,
+            bcdDevice: bcd_device,
+            iManufacturer: 0,
+            iProduct: 0,
+            iSerialNumber: 0,
+            bNumConfigurations: 1,
+        }
+    }
+
+    // LIFE-7: the revision is the raw bcdDevice, including high-byte nibbles
+    // of 0xA-0xF that rusb's decimal Version cannot carry.
+    #[test]
+    fn bcd_device_is_read_raw() {
+        for bcd in [0x0A00, 0x1A2B, 0xFFFF, 0x0199, 0x019b, 0x0203, 0x1000, 0] {
+            assert_eq!(descriptor_revision(&descriptor(bcd)), bcd, "{bcd:#06x}");
+        }
+    }
 }
 
 #[cfg(test)]

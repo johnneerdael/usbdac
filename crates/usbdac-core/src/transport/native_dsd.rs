@@ -489,14 +489,11 @@ pub(super) fn itf_interface_delay(_device: &Device<Context>, _interface: u8) {
 
 fn identity(device: &Device<Context>) -> Option<UsbIdentity> {
     let d = device.device_descriptor().ok()?;
-    let v = d.device_version();
     Some(UsbIdentity {
         vendor: d.vendor_id(),
         product: d.product_id(),
-        revision: (u16::from(v.major() / 10) << 12)
-            | (u16::from(v.major() % 10) << 8)
-            | (u16::from(v.minor()) << 4)
-            | u16::from(v.sub_minor()),
+        // LIFE-7: the raw bcdDevice, not rusb's decimal Version.
+        revision: super::usbfs::device_revision(device),
     })
 }
 
