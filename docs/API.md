@@ -681,7 +681,10 @@ Without that readback, a high-speed report that reads eight times nominal
 power-of-two shift Linux's `snd_usb_handle_sync_urb` finds, but only after
 three consecutive completions agree and the rescaled value passes the rate
 window and packet capacity. At a 1 ms data interval this also covers 16.16
-per OUT service interval.
+per OUT service interval. The same rule adopts a four-byte report that reads
+twice nominal, the full-speed 10.14 per-frame value in a 16.16 slot, except
+at a 250 us data interval, where the same value is also 16.16 per OUT service
+interval and only the readback-proven inference may decide.
 
 `Quirk::ExplicitFeedbackPerServiceInterval` can force the alternate units
 when a trace establishes them and clock readback is unavailable. Scope the

@@ -1420,6 +1420,15 @@ const PADDED_Q10_14_SHIFT: i32 = 2;
 /// A per-1 ms-frame value read as per 125 us microframe reads 8x high.
 const HIGH_SPEED_PER_FRAME_SHIFT: i32 = -3;
 
+/// Full-speed 10.14 per 1 ms frame sent in a high-speed four-byte slot:
+/// 2^14 per frame read as 2^16 per microframe is 4/8, so it reads 2x high.
+const HIGH_SPEED_PADDED_PER_FRAME_Q10_14_SHIFT: i32 = -1;
+
+/// The one OUT service interval at which shift -1 is also 16.16 per OUT
+/// service interval (two microframes), so the readback-proven OUT-service
+/// inference must decide (ruling 2; AP80 Pro-X).
+const AMBIGUOUS_PER_SERVICE_US: u32 = 250;
+
 /// ALSA endpoint.c snd_usb_handle_sync_urb:1889-1905: shift the first report
 /// left or right until it lies within -25%..+50% of nominal, and return that
 /// shift. The caller still applies the admission window afterwards.
@@ -1448,6 +1457,8 @@ struct ShiftContext {
     eligible: bool,
     report_len: usize,
     speed: Speed,
+    /// OUT data endpoint service interval.
+    service_us: u32,
 }
 
 impl ShiftContext {
@@ -1464,14 +1475,21 @@ impl ShiftContext {
     /// needing no clock readback), or the full-speed 10.14 per-frame format
     /// sent in 3 bytes (USB 2.0 section 5.12.4.2).
     ///
-    /// The 250/500 us per-OUT-service units (shift -1/-2) stay with the
-    /// readback-proven OUT-service inference. Other shifts name no encoding,
-    /// so no corrupt report can select them.
+    /// ISO2-4: shift -1 on a four-byte high-speed report is the full-speed
+    /// 10.14 per-frame value in a 16.16 slot, the same "wrong
+    /// interpretation" ALSA detects automatically (endpoint.c:1854-1866,
+    /// adopted by its search at endpoint.c:1894-1908). Per-OUT-service
+    /// units give shift -(log2(service_us / 125)), so -1 is ambiguous only
+    /// at 250 us; there it stays with the readback-proven OUT-service
+    /// inference, as do the 500 us per-service units (shift -2). Other shifts
+    /// name no encoding, so no corrupt report can select them.
     fn confirmed(self, shift: i32) -> bool {
         self.eligible
             && self.speed == Speed::High
-            && matches!(self.report_len, 3 | 4)
-            && shift == HIGH_SPEED_PER_FRAME_SHIFT
+            && (matches!(self.report_len, 3 | 4) && shift == HIGH_SPEED_PER_FRAME_SHIFT
+                || self.report_len == 4
+                    && shift == HIGH_SPEED_PADDED_PER_FRAME_Q10_14_SHIFT
+                    && self.service_us != AMBIGUOUS_PER_SERVICE_US)
     }
 
     fn accepted(self, shift: i32) -> bool {
@@ -1730,6 +1748,7 @@ fn inspect_feedback_packets_with_compatibility(
                 eligible: shift_eligible,
                 report_len: bytes.len(),
                 speed,
+                service_us,
             };
             let locked_shift = counters.feedback_shift.filter(|_| shift_eligible);
             if !inferred_service_interval || matches!(bytes.len(), 4 | 8) {
@@ -2763,14 +2782,21 @@ mod explicit_feedback_tests {
     /// OUT-service inference, and then stays locked.
     #[test]
     fn high_speed_per_frame_and_three_byte_reports_lock_after_three_completions() {
-        for (case, bytes, service, max_frames, expected) in [
+        for (case, bytes, service, max_frames, expected, shift) in [
             // (a) 125 us data endpoint, 16.16 per 1 ms frame: 8x high.
-            ("a", q16(48.0).to_vec(), 125, 8, 6.0),
+            ("a", q16(48.0).to_vec(), 125, 8, 6.0, -3),
             // (b) 3-byte 10.14 per 1 ms frame on high speed: 8x high.
-            ("b", vec![0x00, 0x00, 0x0c], 125, 8, 6.0),
+            ("b", vec![0x00, 0x00, 0x0c], 125, 8, 6.0, -3),
             // (c) bInterval 4 (1 ms) with no clock readback: 16.16 per OUT
             // service interval, 8x high as frames per microframe.
-            ("c", q16(48.0).to_vec(), 1_000, 64, 48.0),
+            ("c", q16(48.0).to_vec(), 1_000, 64, 48.0, -3),
+            // ISO2-4: full-speed 10.14 per 1 ms frame in 4 bytes reads 2x
+            // high (48 << 14 is 12.0 as 16.16 per microframe). Away from
+            // 250 us, where -1 is also 16.16 per OUT service interval, it
+            // names only this encoding.
+            ("d", q16(12.0).to_vec(), 125, 16, 6.0, -1),
+            ("e", q16(12.0).to_vec(), 500, 64, 24.0, -1),
+            ("f", q16(12.0).to_vec(), 1_000, 128, 48.0, -1),
         ] {
             let scheduler = scheduler(service);
             let mut counters = FeedbackCounters::default();
@@ -2790,10 +2816,10 @@ mod explicit_feedback_tests {
                 assert!((frames - expected).abs() < 1e-9, "case {case}: {frames}");
                 assert!((rate - 48_000.0).abs() < 1e-6, "case {case}: {rate}");
             }
-            assert_eq!(counters.feedback_shift, Some(-3), "case {case}");
+            assert_eq!(counters.feedback_shift, Some(shift), "case {case}");
         }
-        // At 250 us, per-OUT-service units (shift -1) still need the
-        // readback-proven inference (see the AP80 Pro-X test).
+        // At 250 us, -1 is also per-OUT-service units, so it still needs the
+        // readback-proven inference (see the AP80 Pro-X test); ruling 2.
         let scheduler = scheduler(250);
         let mut counters = FeedbackCounters::default();
         let selected = completions(
@@ -2833,18 +2859,29 @@ mod explicit_feedback_tests {
                 completions(&bytes, 1, &scheduler, 125, Speed::High, 8, &mut counters)[0].is_none()
             );
         }
-        // -1 at a 125 us service interval names no encoding: never adopted.
+        // A single -1 report among valid ones never rescales the clock either.
         let mut counters = FeedbackCounters::default();
-        let selected = completions(
-            &q16(12.0),
-            6,
-            &scheduler,
-            125,
-            Speed::High,
-            16,
-            &mut counters,
-        );
-        assert!(selected.iter().all(Option::is_none));
+        for _ in 0..4 {
+            completions(
+                &q16(12.0),
+                1,
+                &scheduler,
+                125,
+                Speed::High,
+                16,
+                &mut counters,
+            );
+            completions(
+                &q16(6.0),
+                1,
+                &scheduler,
+                125,
+                Speed::High,
+                16,
+                &mut counters,
+            );
+        }
+        assert_eq!(counters.feedback_shift, Some(0));
         // Full speed has no per-microframe ambiguity: -3 is never adopted.
         let full = IsoPacketScheduler::new(48_000, 8, 1_000);
         let mut counters = FeedbackCounters::default();
@@ -3259,7 +3296,9 @@ mod explicit_feedback_tests {
             // Within 1/128 (0.78 %) of nominal: kept as reported.
             (q16(6.03), 7, (6.03, 48_240.0)),
             // Out of the window: snapped to nominal and applied, as in ALSA.
-            (q16(12.0), 16, (6.0, 48_000.0)),
+            // (4x high: shift -2 names no encoding. A 2x or 8x report is a
+            // shift candidate, ISO-4/ISO2-4, and needs three completions.)
+            (q16(24.0), 32, (6.0, 48_000.0)),
             // Over capacity: the nominal rate it is snapped to fits.
             (q16(6.1), 6, (6.0, 48_000.0)),
         ] {
