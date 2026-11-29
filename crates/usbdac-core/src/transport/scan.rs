@@ -747,12 +747,28 @@ fn standard_implicit_routes(
 
 /// Implicit feedback shares a wire cadence, not just a source entity ID.
 pub(super) fn implicit_clocks_compatible(output: &ClockChoice, input: &ClockChoice) -> bool {
-    use crate::clock_resolution::ClockResolution;
+    use crate::clock_resolution::{ClockHopKind, ClockResolution};
     if output.resolution != ClockResolution::Resolved
         || input.resolution != ClockResolution::Resolved
         || output.control_interface != input.control_interface
         || output.source_id != input.source_id
     {
+        return false;
+    }
+    // CLK-7: a pass-through multiplier's ratio is unknown (taken as 1:1 only
+    // to program the source), so both paths must pass through the same ones
+    // for their wire rates to be the same.
+    let pass_through = |choice: &ClockChoice| {
+        let mut ids: Vec<u8> = choice
+            .path
+            .iter()
+            .filter(|hop| matches!(hop.kind, ClockHopKind::PassThroughMultiplier))
+            .map(|hop| hop.id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    if pass_through(output) != pass_through(input) {
         return false;
     }
     let (Ok(output_ratio), Ok(input_ratio)) = (
@@ -3904,6 +3920,44 @@ mod implicit_discovery_tests {
         let mut other_source = equivalent;
         other_source.source_id = 11;
         assert!(!implicit_clocks_compatible(&output, &other_source));
+    }
+
+    // CLK-7 x CAP2-3 / implicit feedback: a pass-through multiplier's ratio is
+    // unknown (taken as 1:1 only to program the source), so it proves the
+    // same wire rate only when both paths pass through that same multiplier.
+    // One path through it and the other direct, or through another
+    // pass-through, are not proved to share a rate.
+    #[test]
+    fn a_pass_through_multiplier_proves_a_shared_rate_only_on_both_paths() {
+        use crate::clock_resolution::{ClockHop, ClockHopKind, ClockResolution};
+        let choice = |hops: &[(u8, ClockHopKind)]| ClockChoice {
+            control_interface: 0,
+            source_id: 10,
+            resolution: ClockResolution::Resolved,
+            path: hops
+                .iter()
+                .map(|&(id, kind)| ClockHop { id, kind })
+                .collect(),
+        };
+        let pass = ClockHopKind::PassThroughMultiplier;
+        let unity = ClockHopKind::RateMultiplier {
+            numerator: 1,
+            denominator: 1,
+        };
+        let through = choice(&[(4, pass)]);
+        assert!(implicit_clocks_compatible(&through, &through));
+        assert!(!implicit_clocks_compatible(&through, &choice(&[])));
+        assert!(!implicit_clocks_compatible(&choice(&[]), &through));
+        assert!(!implicit_clocks_compatible(&through, &choice(&[(5, pass)])));
+        assert!(!implicit_clocks_compatible(
+            &through,
+            &choice(&[(5, unity)])
+        ));
+        // The same pass-through plus exact factors elsewhere still compare.
+        assert!(implicit_clocks_compatible(
+            &choice(&[(4, pass), (6, unity)]),
+            &choice(&[(4, pass)])
+        ));
     }
 
     fn source(interface: u8, alt: u8, address: u8, capacity: usize) -> ImplicitFeedbackSource {
