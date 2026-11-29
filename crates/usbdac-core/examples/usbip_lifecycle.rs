@@ -13,8 +13,8 @@ mod linux {
         time::{Duration, Instant},
     };
     use usbdac_core::{
-        Dac, DacConfig, DacEvent, DeviceInfo, Error, LinkSpeed, RatePolicy, StreamRequest,
-        SyncKind, UacVersion,
+        ClockReadbackPolicy, CompatibilityFallbackTier, Dac, DacConfig, DacEvent, DeviceInfo,
+        Error, LinkSpeed, Quirk, QuirkOverride, RatePolicy, StreamRequest, SyncKind, UacVersion,
     };
 
     const VID: u16 = 0x1209;
@@ -1442,6 +1442,102 @@ mod linux {
         Ok(())
     }
 
+    /// The host opt-out each full-UAC3 clock fault variant runs under; the
+    /// modes without a suffix keep the strict default configuration.
+    fn uac3_clock_opt_out(mode: &str, config: DacConfig) -> DacConfig {
+        if mode.ends_with("-optout") {
+            DacConfig {
+                require_verified_rate: false,
+                ..config
+            }
+        } else if mode.ends_with("-allowset") {
+            DacConfig {
+                clock_readback_policy: ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet,
+                ..config
+            }
+        } else if mode.ends_with("-skipval") {
+            DacConfig {
+                quirks: vec![QuirkOverride {
+                    vendor_id: VID,
+                    product_id: PID,
+                    name_contains: None,
+                    quirks: vec![Quirk::SkipClockValidation],
+                }],
+                ..config
+            }
+        } else {
+            config
+        }
+    }
+
+    /// A full UAC3 clock whose GET_CUR stalls (`bad`) or reads 0 (`zero`)
+    /// once the playback alternate is active, under a host opt-out. Linux
+    /// takes UAC3 through UAC2's `set_sample_rate_v2v3`
+    /// (references/linux/sound/usb/clock.c:698-720), which only logs an
+    /// unusable read-back: the stream must open, play, and stay
+    /// rate-unverified (never bit-perfect, `unverified_clock` raised), with
+    /// the acknowledged 96 kHz SET as the only rate evidence.
+    fn uac3_clock_unverified_playback(dac: &Dac, fd: i32, mode: &str) -> Probe {
+        let format = dac.negotiate(&StreamRequest::pcm(96_000, 2, 16))?;
+        assert_eq!(format.sample_rate, 96_000);
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let stream = dac.open_stream(
+            &format,
+            Arc::new(move |event: DacEvent| {
+                eprintln!("EVENT {event:?}");
+                seen.lock().unwrap().push(event);
+            }),
+        )?;
+        assert_eq!(alt(fd)?, 1);
+        play_until(&stream, &STEREO_S16, 3, |s| {
+            s.played_frames() > 0 && s.stats().completed_transfers > 0
+        })?;
+        let stats = stream.stats();
+        println!("PCM_STATS {stats:?}");
+        assert!(
+            stats.played_frames > 0 && stats.completed_transfers > 0,
+            "no PCM completions on the rate-unverified stream"
+        );
+        let blocker = stream.bit_perfect_blocker();
+        assert!(!stream.is_bit_perfect() && !stats.bit_perfect);
+        assert_eq!(
+            blocker,
+            Some(usbdac_core::BitPerfectBlocker::ClockUnverified),
+            "an unusable read-back must never be reported verified"
+        );
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2)
+            && !events.lock().unwrap().iter().any(|event| {
+                matches!(
+                    event,
+                    DacEvent::CompatibilityFallback {
+                        tier: CompatibilityFallbackTier::UnverifiedClock,
+                        ..
+                    }
+                )
+            })
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            events.lock().unwrap().iter().any(|event| matches!(
+                event,
+                DacEvent::CompatibilityFallback {
+                    tier: CompatibilityFallbackTier::UnverifiedClock,
+                    ..
+                }
+            )),
+            "unverified_clock fallback not raised"
+        );
+        println!(
+            "UAC3_CLOCK_UNVERIFIED mode={mode} rate=96000 bit_perfect=false blocker={blocker:?} played={}",
+            stats.played_frames
+        );
+        stream.close()?;
+        Ok(())
+    }
+
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let args: Vec<_> = std::env::args().collect();
         if args.len() != 3
@@ -1456,6 +1552,12 @@ mod linux {
                     | "full-uac3-clock"
                     | "full-uac3-clock-bad"
                     | "full-uac3-clock-stale"
+                    | "full-uac3-clock-zero"
+                    | "full-uac3-clock-bad-optout"
+                    | "full-uac3-clock-bad-allowset"
+                    | "full-uac3-clock-bad-skipval"
+                    | "full-uac3-clock-stale-optout"
+                    | "full-uac3-clock-zero-optout"
                     | "duplex"
                     | "retire"
                     | "reconfigure"
@@ -1501,12 +1603,8 @@ mod linux {
         // Select the explicitly advertised fixture configuration before interface claims.
         let configuration = match args[2].as_str() {
             "badd" => 2u32,
-            "full-uac3"
-            | "full-uac3-volatile"
-            | "full-uac3-clock"
-            | "full-uac3-clock-bad"
-            | "full-uac3-clock-stale"
-            | "full-uac3-nearest" => 3,
+            "full-uac3" | "full-uac3-volatile" | "full-uac3-nearest" => 3,
+            mode if mode.starts_with("full-uac3-clock") => 3,
             _ => 1,
         };
         if configuration != 1 {
@@ -1568,11 +1666,14 @@ mod linux {
         ) {
             DacConfig::default()
         } else {
-            DacConfig {
-                require_hardware_volume: false,
-                require_verified_rate: true,
-                ..DacConfig::default()
-            }
+            uac3_clock_opt_out(
+                mode,
+                DacConfig {
+                    require_hardware_volume: false,
+                    require_verified_rate: true,
+                    ..DacConfig::default()
+                },
+            )
         };
         let (reopen_info, reopen_config) = (info.clone(), config.clone());
         let dac = if mode == "duplex" {
@@ -1821,9 +1922,18 @@ mod linux {
                 );
                 stream.close()?;
             }
+            "full-uac3-clock-bad-optout"
+            | "full-uac3-clock-bad-allowset"
+            | "full-uac3-clock-bad-skipval"
+            | "full-uac3-clock-zero-optout" => {
+                uac3_clock_unverified_playback(&dac, fd, &args[2])?;
+            }
             mode => match dac.open_stream(&format, listener) {
                 Err(error @ Error::ClockUnverified { .. }) => {
-                    let expected_reported = if mode == "bad-cur" || mode == "full-uac3-clock-bad" {
+                    let expected_reported = if matches!(
+                        mode,
+                        "bad-cur" | "full-uac3-clock-bad" | "full-uac3-clock-zero"
+                    ) {
                         None
                     } else {
                         Some(48_000)
