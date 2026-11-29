@@ -63,7 +63,7 @@ The modes are the 42 listed above. The six standalone full-UAC3 capture modes no
 
 ### Verification at `c033ccf`
 
-After F (`c033ccf`, the code head; the record and `docs/sdk/status.md` follow it), in the clean integration worktree. Kotlin and JNI are unchanged since `ab924a6`'s Gradle run, so Gradle was not re-run.
+After F (`c033ccf`, the code head; the record and `docs/sdk/status.md` follow it), in the clean integration worktree. F touches no Kotlin or JNI code, so the Gradle set was not run for it (the `origin/main` 0.1.26 merge at `8363ecd` did change Kotlin and JNI; its Gradle results are not recorded here).
 
 | Check | Result |
 |---|---|
