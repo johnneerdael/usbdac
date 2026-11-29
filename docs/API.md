@@ -724,10 +724,25 @@ For an in-app capture flow and Kotlin and Rust export examples, see
 
 ### Descriptor parsing
 
-`usbdac_core::descriptors` exposes the UAC 1.0, 2.0 and 3.0 descriptor parsers the
-transport uses (`AudioControlParser`, `AudioStreamingParser`, `DescriptorIter`,
-`parse_*` functions and the descriptor types). They work on byte slices and need
-no device. They are lower level than the rest and may change before 1.0.
+`usbdac_core::descriptors` exposes UAC 1.0, 2.0 and 3.0 descriptor parsers
+(`AudioControlParser`, `AudioStreamingParser`, `DescriptorIter`, `parse_*`
+functions and the descriptor types). They work on byte slices and need no device.
+They are lower level than the rest and may change before 1.0; the transport
+parses AudioStreaming descriptors with its own code.
+
+A descriptor does not say whether it is UAC 1.0 or 2.0, so the AudioStreaming
+decoders tell the layouts apart by `bLength`: a Format Type I or III under 11
+bytes, a Format Type II of 8 bytes and a class-specific endpoint descriptor of 8
+bytes or more are UAC 2.0, longer ones UAC 1.0. `FormatTypeI.sample_rates` is the
+UAC 1.0 table (`[lower, upper]` when continuous) and empty for UAC 2.0, whose rates
+come from the clock. `AsInterfaceGeneralV2` cannot hold a UAC 2.0 AS_GENERAL, so
+`parse_as_general`, `parse_as_general_v2`, `parse_as_interface_general` and
+`parse_as_general_descriptor` are deprecated: use `parse_uac1_as_general`
+(`AsInterfaceGeneralV1`) or `parse_uac2_as_general` (`Uac2AsGeneral`) when the
+interface protocol is known. `EndpointSpecific.b_endpoint_address` holds the
+descriptor subtype (the descriptor has no address), and `pitch_control`,
+`data_overrun_control` and `data_underrun_control` read reserved bits; all four
+are deprecated.
 
 ### Capture, duplex and routing
 

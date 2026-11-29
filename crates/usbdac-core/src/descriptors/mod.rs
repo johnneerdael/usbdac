@@ -18,9 +18,12 @@ pub use audio_control_parser::AudioControlParser;
 pub use error::DescriptorError;
 #[cfg(test)]
 mod audio_control_parser_tests;
-pub use audio_streaming_parser::AudioStreamingParser;
+pub use audio_streaming_parser::{
+    parse_uac1_as_general, parse_uac2_as_general, AudioStreamingParser,
+};
 pub use builders::{FeatureUnitBuilder, FormatTypeIBuilder, FormatTypeIIBuilder};
 pub use factory::DescriptorFactory;
+#[allow(deprecated)]
 pub use parse::{
     parse_ac_descriptor, parse_ac_interface_header, parse_ac_interface_header_v1,
     parse_as_descriptor, parse_as_general_descriptor, parse_as_interface_general,
