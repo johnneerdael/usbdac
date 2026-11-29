@@ -4238,11 +4238,13 @@ mod volume_unit_set_tests {
         assert_eq!(levels(&dac), (0, -20 * DB));
     }
 
-    /// Review round 2, fix 4: alignment only ever lowers. A primary below
-    /// another unit's minimum could only be made honest by raising it, so the
-    /// route is refused, under Attenuate and Keep alike.
+    /// VOL2-3 (second grounding pass): a primary below another unit's minimum
+    /// is a quiet, safe state. The route is kept: the primary is not touched
+    /// (alignment only ever lowers), the other unit comes down to its own
+    /// minimum, and the reported level is the loudest unit's, an upper bound on
+    /// every branch. Under Attenuate and Keep alike.
     #[test]
-    fn a_primary_below_another_units_minimum_refuses_the_route() {
+    fn a_primary_below_another_units_minimum_keeps_the_route_at_the_loudest_level() {
         let coarse = RawRange {
             min: -60 * DB,
             max: 0,
@@ -4253,13 +4255,33 @@ mod volume_unit_set_tests {
             dac.dac.lock().unwrap().range = Some(coarse);
             set_unit(&dac, SECOND, -70 * DB);
             open_with(&dac, startup);
-            assert!(!has_hardware_volume(), "{startup:?}");
-            let fake = dac.dac.lock().unwrap();
-            assert!(
-                fake.units[&SECOND].volume_writes.is_empty(),
-                "the primary is never raised: {:?}",
-                fake.units[&SECOND].volume_writes
-            );
+            assert!(has_hardware_volume(), "{startup:?}");
+            {
+                let fake = dac.dac.lock().unwrap();
+                assert!(
+                    fake.units[&SECOND].volume_writes.is_empty(),
+                    "the primary is never raised: {:?}",
+                    fake.units[&SECOND].volume_writes
+                );
+            }
+            // FU 5 at its minimum, the primary where it was.
+            assert_eq!(levels(&dac), (-60 * DB, -70 * DB), "{startup:?}");
+            // The reported level is the loudest branch's.
+            assert_eq!(cached_volume_state().unwrap().db, -60.0, "{startup:?}");
+            let report = startup_report().unwrap();
+            assert_eq!(report.applied_db, vec![-60.0], "{startup:?}");
+            assert!(report.attenuated, "{startup:?}");
+            assert_eq!(read_volume_state().unwrap().db, -60.0);
+            // A step down raises nothing; the bottom of the control neither.
+            assert_eq!(step_volume(-1, 16).unwrap().db, -60.0);
+            assert_eq!(write_volume_fraction(0.0).unwrap().db, -60.0);
+            assert_eq!(levels(&dac), (-60 * DB, -70 * DB), "{startup:?}");
+            assert!(dac.dac.lock().unwrap().units[&SECOND]
+                .volume_writes
+                .is_empty());
+            // A raise the host asks for moves both.
+            assert_eq!(write_volume_db(-50.0).unwrap().db, -50.0);
+            assert_eq!(levels(&dac), (-50 * DB, -50 * DB), "{startup:?}");
         }
     }
 

@@ -1742,10 +1742,13 @@ pub(super) fn run_startup_volume(
 /// lattice, so that the primary is not quieter than any branch. Runs under
 /// `StartupVolume::Keep` too. Review round 2, fix 4: it only ever lowers. A
 /// silent primary stays silent and the others go to their minimum; an
-/// off-lattice primary is not rounded up; a primary below another unit's
-/// minimum, which only a raise could make honest, refuses the route. Every write
-/// is read back. Updates the report's `applied_db` and `attenuated` for the
-/// primary; returns whether it wrote. Caller holds HARDWARE_VOLUME_MUTEX.
+/// off-lattice primary is not rounded up. VOL2-3 (second grounding pass): a
+/// primary below another unit's minimum stays where it is and the others come
+/// down to their own minimum, as under a silent primary; the level reported is
+/// the loudest unit's (`refresh_route_snapshot`, `honest_route_state`), an
+/// upper bound on every branch, so nothing has to be raised to be honest. Every
+/// write is read back. Updates the report's `applied_db` and `attenuated` for
+/// the primary; returns whether it wrote. Caller holds HARDWARE_VOLUME_MUTEX.
 fn align_route_units(
     device: &UsbDevice,
     route: &HardwareVolumeRoute,
@@ -1764,6 +1767,28 @@ fn align_route_units(
         .flat_map(|(unit, raws)| raws.iter().map(|&raw| unit.curve().db(raw, &unit.ranges)))
         .fold(f64::INFINITY, f64::min);
     let floor = route.floor_db();
+    // A primary that cannot even reach the floor (its maximum is below another
+    // unit's minimum) has no level every unit can follow: the control would
+    // have no span and its range would sit below the level reported. That is
+    // the descriptors, not the state at connect, so it still refuses.
+    if primary
+        .curve()
+        .range_db(primary.max_volume_raw, &primary.ranges)
+        < floor
+    {
+        return Err(format!(
+            "feature unit {} cannot come down to the level of feature unit {}: its minimum is above the primary's maximum",
+            route
+                .units()
+                .iter()
+                .skip(1)
+                .find(|unit| {
+                    unit.curve().range_db(volume_bounds(&unit.ranges).0, &unit.ranges) >= floor
+                })
+                .map_or(primary.feature_unit_id, |unit| unit.feature_unit_id),
+            primary.feature_unit_id
+        ));
+    }
     // Review round 2, fix 4: alignment only ever lowers. The primary's target
     // is never above its own quietest channel: a silent primary stays silent
     // (every other unit then goes to its minimum), an off-lattice level is not
@@ -1773,15 +1798,14 @@ fn align_route_units(
         .copied()
         .min()
         .unwrap_or(primary.min_volume_raw);
-    let primary_target = if primary_now == crate::volume::RAW_SILENCE {
+    // VOL2-3: a primary below the route's floor (another unit's minimum) is
+    // kept, as a silent one is: the units that cannot follow it go to their
+    // own minimum and the loudest of them is the level reported.
+    let below_floor = primary_now == crate::volume::RAW_SILENCE
+        || primary.curve().db(primary_now, &primary.ranges) < floor;
+    let primary_target = if below_floor {
         primary_now
     } else {
-        if primary.curve().db(primary_now, &primary.ranges) < floor {
-            return Err(format!(
-                "feature unit {} is below the minimum of another unit of the route; one level would need raising it",
-                primary.feature_unit_id
-            ));
-        }
         route.primary_at_least(quietest.max(floor)).min(primary_now)
     };
     let primary_db = primary.curve().db(primary_target, &primary.ranges);
@@ -1804,13 +1828,14 @@ fn align_route_units(
     let mut targets = Vec::new();
     for (index, (unit, raws)) in route.units().iter().zip(&current).enumerate() {
         let unit_targets: Vec<i16> = raws.iter().map(|&raw| raw.min(follow[index])).collect();
-        // The invariant: no branch above the reported (primary) level, except
-        // a unit at its minimum under a silent primary.
-        if primary_target != crate::volume::RAW_SILENCE
-            && unit_targets
-                .iter()
-                .any(|&target| unit.curve().db(target, &unit.ranges) > primary_db)
-        {
+        // The invariant: no branch above the primary's level, except a unit
+        // at (or below) its own minimum under a primary below the floor
+        // (silent or not, VOL2-3); the level reported is then that unit's.
+        let unit_min = volume_bounds(&unit.ranges).0;
+        if unit_targets.iter().any(|&target| {
+            unit.curve().db(target, &unit.ranges) > primary_db
+                && !(below_floor && target <= unit_min)
+        }) {
             return Err(format!(
                 "feature unit {} cannot come down to the level of feature unit {}",
                 unit.feature_unit_id, primary.feature_unit_id

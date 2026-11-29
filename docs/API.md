@@ -1017,7 +1017,9 @@ above the primary. After the start-up step every unit is brought down to the
 quietest unit's level (with `StartupVolume::Keep` too), on each unit's own
 steps; alignment only ever lowers. A silent primary (CUR 0x8000) stays silent
 and the other units go to their minimum or stay silent. A primary below another unit's minimum
-could only be made honest by raising it, so such a route is not offered. A step
+stays where it is too: the other units go to their own minimum and `get()` reports the loudest
+of them, so nothing is raised (VOL2-3). Only a primary whose maximum is below another unit's
+minimum, which no level can bring in step, is not offered. A step
 down never raises the level (from the silence code, a one-unit route writes
 nothing); a step up is a raise the host asked for, so from silence it goes to
 the floor. When a write fails part-way on one unit, a raise (volume up, unmute)
