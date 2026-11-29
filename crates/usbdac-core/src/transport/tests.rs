@@ -5427,6 +5427,28 @@ mod volume_pass_through_tests {
     }
 
     #[test]
+    fn an_audio_control_interface_with_an_unknown_protocol_is_read_as_uac1() {
+        // Linux's mixer reads an unknown bInterfaceProtocol as UAC1
+        // (mixer.c:3916-3926, "case UAC_VERSION_1: default:"), as card.c
+        // does for the streams it creates (card.c:341-350, "assuming v1").
+        for protocol in [0x01, 0x10, 0x21, 0xff] {
+            let topology = parse_audio_control_topology(
+                fake_dac::INTERFACE,
+                protocol,
+                &uac1(pins_at_6(0x07, &[USB_IT])),
+            )
+            .expect("parse")
+            .expect("a topology");
+            assert_eq!(
+                topology.protocol,
+                AudioControlProtocol::Uac1,
+                "{protocol:#x}"
+            );
+            assert_found_through(protocol, &uac1(pins_at_6(0x07, &[USB_IT])), "unknown AC");
+        }
+    }
+
+    #[test]
     fn uac1_processing_and_extension_units_are_walked_through() {
         assert_found_through(0x00, &uac1(pins_at_6(0x07, &[USB_IT])), "UAC1 processing");
         assert_found_through(0x00, &uac1(pins_at_6(0x08, &[USB_IT])), "UAC1 extension");

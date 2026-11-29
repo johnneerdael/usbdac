@@ -71,11 +71,26 @@ pub(super) fn parse_audio_control_topologies(
             {
                 continue;
             }
-            topologies.extend(parse_audio_control_topology(
+            match parse_audio_control_topology(
                 descriptor.interface_number(),
                 descriptor.protocol_code(),
                 descriptor.extra(),
-            )?);
+            ) {
+                Ok(topology) => topologies.extend(topology),
+                // An unknown protocol byte is read as UAC1 (mixer.c:3916-
+                // 3926). If its descriptors do not parse as UAC1, Linux loses
+                // only that interface's mixer; the other functions of the
+                // device keep their volume, as they did before the byte was
+                // read at all.
+                Err(error) if !matches!(descriptor.protocol_code(), 0x00 | 0x20 | 0x30) => {
+                    log_warn!(
+                        "[USB] AudioControl interface {} (protocol 0x{:02x}, read as UAC1) is skipped for volume: {error}",
+                        descriptor.interface_number(),
+                        descriptor.protocol_code()
+                    );
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -89,11 +104,12 @@ pub(super) fn parse_audio_control_topology(
     protocol_code: u8,
     extra: &[u8],
 ) -> Result<Option<AudioControlTopology>, String> {
-    let protocol = match protocol_code {
-        0x00 => AudioControlProtocol::Uac1,
+    // An unknown protocol byte is UAC1, as Linux's mixer reads it
+    // (mixer.c:3916-3926; `scan::alsa_ac_protocol`).
+    let protocol = match super::scan::alsa_ac_protocol(protocol_code) {
         0x20 => AudioControlProtocol::Uac2,
         0x30 => AudioControlProtocol::Uac3,
-        _ => return Ok(None),
+        _ => AudioControlProtocol::Uac1,
     };
     let mut topology = AudioControlTopology {
         interface_number,

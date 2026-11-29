@@ -78,15 +78,24 @@ fn collection(extra: &[u8]) -> Option<Collection> {
     })
 }
 
+/// Whether an interface alternate is a UAC1 AudioControl alternate zero, with
+/// its protocol byte read as Linux's mixer reads it: an unknown byte is UAC1
+/// (mixer.c:3916-3926, card.c:341-350; `scan::alsa_ac_protocol`).
+fn is_uac1_control_alt(setting: u8, class: u8, subclass: u8, raw_protocol: u8) -> bool {
+    setting == 0 && class == 1 && subclass == 1 && super::scan::alsa_ac_protocol(raw_protocol) == 0
+}
+
 /// A streaming interface belongs to exactly one UAC1 AC alternate-zero header.
 pub(super) fn collection_owner(config: &rusb::ConfigDescriptor, stream: u8) -> Option<u8> {
     let mut owner = None;
     for interface in config.interfaces() {
         for ac in interface.descriptors().filter(|ac| {
-            ac.setting_number() == 0
-                && ac.class_code() == 1
-                && ac.sub_class_code() == 1
-                && ac.protocol_code() == 0
+            is_uac1_control_alt(
+                ac.setting_number(),
+                ac.class_code(),
+                ac.sub_class_code(),
+                ac.protocol_code(),
+            )
         }) {
             if collection(ac.extra()).is_some_and(|collection| collection.streams.contains(&stream))
             {
@@ -305,6 +314,19 @@ impl Uac1Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_audio_control_alternate_with_an_unknown_protocol_is_a_uac1_owner() {
+        // mixer.c:3916-3926: an unknown AudioControl protocol is UAC1.
+        for raw in [0x00, 0x01, 0x10, 0xff] {
+            assert!(is_uac1_control_alt(0, 1, 1, raw), "{raw:#x}");
+        }
+        assert!(!is_uac1_control_alt(0, 1, 1, 0x20));
+        assert!(!is_uac1_control_alt(0, 1, 1, 0x30));
+        assert!(!is_uac1_control_alt(1, 1, 1, 0));
+        assert!(!is_uac1_control_alt(0, 1, 2, 0));
+        assert!(!is_uac1_control_alt(0, 0xff, 1, 0));
+    }
 
     fn extra() -> Vec<u8> {
         // One AS interface, two terminals and an unrelated Feature Unit.
