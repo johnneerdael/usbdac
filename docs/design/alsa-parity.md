@@ -778,6 +778,21 @@ tests, and the four-ABI AAR and sample builds passed. Both Android
 packages contain identical native libraries for each ABI. The AAR
 SHA-256 is `e3a11ce4b524cb82a9c3cc3d81b0cc86162665bbcf24d961621c7ca6fbc3bcf3`.
 
+### AudioStreaming alternates with an unknown protocol byte
+
+An AudioStreaming alternate whose `bInterfaceProtocol` is neither 0
+(UAC1), 0x20 (UAC2) nor 0x30 (UAC3) used to be dropped. Linux logs
+"unknown interface protocol %#02x, assuming v1" and parses it as UAC1
+(`snd_usb_parse_audio_interface`, `references/linux/sound/usb/stream.c`
+1178-1184), so `scan::alsa_as_protocol` maps such a byte to UAC1
+(DESC-12). Every reader of the protocol takes the mapped value: the
+playback descriptor parser and channel map, the UAC1 sampling-frequency
+control and its EP_GENERAL (CLK2-3), the endpoint Pitch Control, the
+UAC1 AudioControl status target, and capture discovery. Roland's
+vendor-class override (`stream.c` 1170-1176) is not involved: the class
+parser reads only Audio-class (`bInterfaceClass` 1) streaming
+interfaces.
+
 ### Endpoint attributes on playback: Pitch Control and MaxPacketsOnly
 
 When the playback data endpoint's EP_GENERAL descriptor advertises a
