@@ -88,6 +88,13 @@ impl AlternateRateRule {
         })
     }
 
+    /// Whether the rule gives the alternate no rate at all: a PreSonus Studio
+    /// alternate other than 1 to 3 (`s1810c_valid_sample_rate`, format.c:
+    /// 278-305). Every Focusrite rule admits some rate.
+    pub(super) fn admits_no_rate(self) -> bool {
+        matches!(self, Self::PresonusStudio { alternate } if !(1..=3).contains(&alternate))
+    }
+
     pub(super) fn allows(self, rate: u32) -> bool {
         match self {
             Self::PresonusStudio { alternate } => match alternate {

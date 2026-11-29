@@ -977,9 +977,6 @@ fn alternate_rate_ranges(
             },
         );
     }
-    if ranges.is_empty() {
-        return Some(ranges);
-    }
     let Some(rule) = super::rate_filters::AlternateRateRule::for_alternate(
         source_backed,
         usb_id,
@@ -989,6 +986,13 @@ fn alternate_rate_ranges(
     ) else {
         return Some(ranges);
     };
+    // DESC2-4: an empty list is "no rate information" and stays so, except on
+    // an alternate the rule gives no rate at all, which Linux never offers
+    // (format.c:448-466); the requested rate is checked at selection
+    // (`alternate_rule_refuses_rate`).
+    if ranges.is_empty() {
+        return (!rule.admits_no_rate()).then_some(ranges);
+    }
     let filtered = super::rate_filters::filter_alternate_rates(&ranges, |rate| rule.allows(rate));
     log_info!(
         "[USB] Alternate {} rate rule {:?}: {} -> {}",
@@ -998,6 +1002,55 @@ fn alternate_rate_ranges(
         format_sampling_frequency_ranges(&filtered),
     );
     (!filtered.is_empty()).then_some(filtered)
+}
+
+/// DESC2-4: whether a per-alternate rate rule refuses `rate` on an alternate
+/// whose clock RANGE gave no ranges (an empty or unreadable reply). Linux runs
+/// the rules for every audioformat it builds (format.c:448-466) and offers no
+/// alternate whose RANGE read failed (format.c:653), and the PreSonus Studio
+/// "will hang refusing to do any further audio I/O" on another rate
+/// (format.c:280-284), so selection checks the requested rate itself, as
+/// capture does (`capture_stream::retain_capture_alternate_rates`).
+fn alternate_rule_refuses_rate(
+    usb_id: Option<(u16, u16)>,
+    is_uac1: bool,
+    alternate: u8,
+    alt_count: usize,
+    extra: &[u8],
+    rate: u32,
+) -> bool {
+    !is_uac1
+        && super::rate_filters::AlternateRateRule::for_alternate(
+            settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked,
+            usb_id,
+            alternate,
+            alt_count,
+            extra,
+        )
+        .is_some_and(|rule| !rule.allows(rate))
+}
+
+/// DESC2-4: the standard implicit-feedback grid (one clock RANGE shared by
+/// every alternate on the terminal) with this alternate's rate rule applied,
+/// as Linux applies it per audioformat (format.c:448-466). Empty when the
+/// rule leaves no rate, so the alternate gets no implicit route.
+fn standard_grid_alternate_ranges(
+    usb_id: Option<(u16, u16)>,
+    alternate: u8,
+    alt_count: usize,
+    extra: &[u8],
+    grid: &[SamplingFrequencySubrange],
+) -> Vec<SamplingFrequencySubrange> {
+    alternate_rate_ranges(
+        usb_id,
+        false,
+        alternate,
+        alt_count,
+        extra,
+        None,
+        grid.to_vec(),
+    )
+    .unwrap_or_default()
 }
 
 /// Clock-derived rate ranges, queried once per (interface, terminal) in a
@@ -1429,6 +1482,14 @@ pub(super) fn build_usb_capability_model(
                             (!ranges.is_empty()).then_some((clock, ranges))
                         });
                     let plan = grid.as_ref().map(|(clock, ranges)| {
+                        // DESC2-4: the shared grid takes this alternate's rule.
+                        let ranges = standard_grid_alternate_ranges(
+                            usb_id,
+                            descriptor.setting_number(),
+                            interface.descriptors().count(),
+                            descriptor.extra(),
+                            ranges,
+                        );
                         standard_implicit_routes(
                             &implicit_sources,
                             &config_descriptor,
@@ -1437,7 +1498,7 @@ pub(super) fn build_usb_capability_model(
                             &endpoint,
                             &stream_format,
                             clock,
-                            ranges,
+                            &ranges,
                             max_packet_bytes,
                             service_interval_us,
                         )
@@ -2134,6 +2195,28 @@ pub(super) fn select_stream_candidates(
                     effective_sample_rate,
                 )
             {
+                continue;
+            }
+
+            // DESC2-4: with no RANGE to filter, the rule is applied to the
+            // requested rate, so an unreadable RANGE never lets a rate the
+            // rule forbids reach the clock.
+            if sample_rate_ranges.is_empty()
+                && alternate_rule_refuses_rate(
+                    usb_id,
+                    stream_format.is_uac1,
+                    descriptor.setting_number(),
+                    interface.descriptors().count(),
+                    descriptor.extra(),
+                    effective_sample_rate,
+                )
+            {
+                dev_eprintln!(
+                    "USB direct skipping interface {} alt {}: its rate rule excludes {} Hz",
+                    descriptor.interface_number(),
+                    descriptor.setting_number(),
+                    effective_sample_rate
+                );
                 continue;
             }
 
@@ -4557,6 +4640,85 @@ mod rate_cache_tests {
             alternate_rate_ranges(presonus, false, 3, 4, &[], None, Vec::new()),
             Some(Vec::new())
         );
+    }
+
+    // DESC2-4: the per-alternate rule also runs when the clock's RANGE is
+    // empty or unreadable, on the requested rate, as capture does; and on the
+    // standard implicit-feedback grid, per alternate. Linux runs the rules for
+    // every audioformat (format.c:448-466) and offers no alternate whose
+    // RANGE read failed (format.c:653); PreSonus notes that another rate
+    // "will hang refusing to do any further audio I/O" (format.c:280-284).
+    #[test]
+    fn rate_rules_apply_on_an_empty_range_and_the_implicit_grid() {
+        use crate::{DacConfig, DeviceInfo, QuirkPolicy};
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        let presonus = Some((0x194f, 0x010c));
+        let grid = rates(&[44_100, 48_000, 88_200, 96_000, 176_400, 192_000]);
+        // Default policy: nothing is filtered or refused.
+        assert!(!alternate_rule_refuses_rate(
+            presonus,
+            false,
+            2,
+            4,
+            &[],
+            48_000
+        ));
+        assert_eq!(
+            standard_grid_alternate_ranges(presonus, 2, 4, &[], &grid),
+            grid
+        );
+        crate::settings::install(crate::settings::Settings::for_device(
+            DacConfig {
+                quirk_policy: QuirkPolicy::SourceBacked,
+                ..DacConfig::default()
+            },
+            &DeviceInfo::new(0x194f, 0x010c, "Studio 1810c"),
+        ));
+        // Empty RANGE: the requested rate is checked against the rule.
+        assert!(alternate_rule_refuses_rate(
+            presonus,
+            false,
+            2,
+            4,
+            &[],
+            48_000
+        ));
+        assert!(!alternate_rule_refuses_rate(
+            presonus,
+            false,
+            2,
+            4,
+            &[],
+            96_000
+        ));
+        assert!(!alternate_rule_refuses_rate(
+            presonus,
+            true,
+            2,
+            4,
+            &[],
+            48_000
+        ));
+        assert!(!alternate_rule_refuses_rate(
+            Some((0x194f, 0x0100)),
+            false,
+            2,
+            4,
+            &[],
+            48_000
+        ));
+        // An alternate the rule leaves with no rate at all is not offered.
+        assert_eq!(
+            alternate_rate_ranges(presonus, false, 4, 5, &[], None, Vec::new()),
+            None
+        );
+        // The implicit grid is filtered per alternate.
+        assert_eq!(
+            standard_grid_alternate_ranges(presonus, 2, 4, &[], &grid),
+            rates(&[88_200, 96_000])
+        );
+        assert!(standard_grid_alternate_ranges(presonus, 4, 5, &[], &grid).is_empty());
     }
 
     // DESC2-5: Linux corrects these UAC1 rate tables where it builds them
