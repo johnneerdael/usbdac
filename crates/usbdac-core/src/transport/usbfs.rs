@@ -708,7 +708,10 @@ struct UsbfsGetDriver {
 /// `_IOW('U', 8, struct usbdevfs_getdriver)` in linux/usbdevice_fs.h.
 const USBDEVFS_GETDRIVER: IoctlRequest = ioctl_nr::<UsbfsGetDriver>(false, true, 8);
 // The kernel's value: (1 << 30) | (260 << 16) | ('U' << 8) | 8.
+// `IoctlRequest` is `u64` on Linux glibc and `c_int` on Android, so the cast
+// is redundant on one target only.
 #[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(clippy::unnecessary_cast)]
 const _: () = assert!(USBDEVFS_GETDRIVER as u64 == 0x4104_5508);
 
 /// The NUL-terminated name the kernel copied (`strscpy` in `proc_getdriver`),
@@ -1647,6 +1650,7 @@ mod interface_driver_tests {
     // USBDEVFS_GETDRIVER is _IOW('U', 8, struct usbdevfs_getdriver).
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
+    #[allow(clippy::unnecessary_cast)] // u64 on Linux glibc, c_int on Android
     fn the_request_number_is_usbdevfs_getdriver() {
         assert_eq!(USBDEVFS_GETDRIVER as u64, 0x4104_5508);
     }
