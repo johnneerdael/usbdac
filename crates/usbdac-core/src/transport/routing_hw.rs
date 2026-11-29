@@ -270,7 +270,7 @@ pub(crate) fn djm_apply(
             "unsupported DJM control or option ID".into(),
         ))
     })?;
-    // Every admitted DJM has exactly interface 0; derive the interface set from
+    // Admitted DJMs claim interface 0, or 1 and 2 (DJM-S11); derive the set from
     // fresh streaming proof rather than adding a vendor/Android claim.
     for interface in idle.claimed_interfaces.iter().copied() {
         let mut alternate = [0u8];

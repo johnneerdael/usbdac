@@ -7,7 +7,7 @@ import java.util.Collections
 /** Exact source-backed Pioneer DJM routing identities. Native USB admission remains authoritative. */
 public enum class PioneerDjmModel(internal val wireName: String) {
     DJM_250MK2("djm-250mk2"), DJM_450("djm-450"), DJM_750("djm-750"), DJM_850("djm-850"),
-    DJM_900NXS2("djm-900nxs2"), DJM_750MK2("djm-750mk2"), DJM_V10("djm-v10");
+    DJM_900NXS2("djm-900nxs2"), DJM_750MK2("djm-750mk2"), DJM_V10("djm-v10"), DJM_S11("djm-s11");
 }
 
 /** Sparse controls with one-based stereo-pair numbers. */

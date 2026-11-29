@@ -63,7 +63,7 @@ The modes are the 42 listed above. The six standalone full-UAC3 capture modes no
 
 ### Verification at `c033ccf`
 
-After F (`c033ccf`, the code head; the record and `docs/sdk/status.md` follow it), in the clean integration worktree. F touches no Kotlin or JNI code, so the Gradle set was not run for it (the `origin/main` 0.1.26 merge at `8363ecd` did change Kotlin and JNI; its Gradle results are not recorded here).
+After F (`c033ccf`, the code head; the record and `docs/sdk/status.md` follow it), in the clean integration worktree. F touches no Kotlin or JNI code, so the Gradle set was not run for it (the `origin/main` 0.1.26 merge at `8363ecd` did change Kotlin and JNI; on that merged tree the full CI Gradle set passed: `usbdac` 416 tests with 3 skipped, `usbdac-media3` 33, `media3-example` 1, and `:validator:compileDebugKotlin`; CI was green on `6d74f23`).
 
 | Check | Result |
 |---|---|
@@ -241,7 +241,7 @@ The Low and Info findings of both passes, fixed on `pass2-integration` after the
 | CAP-U2 | fixed | BADD FU 2 and per-channel units are sized from the unit, not the stream. | `f7bc1dd` `5dcf137` |
 | CAP-U3 | fixed | Optional or off-path ADC3 descriptors no longer refuse a stream. | `5f62dab` |
 | CAP-V1 | fixed (latent) | A Scarlett/FCP request is retried after `EPROTO`; short notifications are skipped. | `0f10559` |
-| CAP-V2 | DDJ-SZ fixed; DJM-S11 documented limit | The DDJ-SZ is modelled behind the vendor PCM fence. The DJM-S11 needs its `lsusb -v` dump, and adding it to the public `DjmModel` enum would not be additive. | `df29eee` `b49373c` |
+| CAP-V2 | fixed (latent) | The DDJ-SZ and the DJM-S11 are modelled behind the vendor PCM fence. The DJM-S11 follows the pinned `quirks-table.h` entry (3616-3682): 14 out on interface 1, 10 in on interface 2, S24_3LE, 48 kHz, no rate request, OUT paced by IN `0x82`, capture runs the OUT; its routing is `DjmModel::DjmS11` (`mixer_quirks.c` 4273-4286), and `DjmModel` is now `#[non_exhaustive]` (ruling 55). Its `lsusb -v` dump is still needed before release ([candidates](device-compatibility-candidates.md)). | `df29eee` `b49373c` `44caef2` |
 
 ### Pass 2 Lows and Infos
 
@@ -480,3 +480,4 @@ Decisions the implementation needed and the plan did not settle, in the order th
 52. **Companion OUT rate (A5).** The alternate's rate rule and any table in its format descriptor veto it; its clock RANGE is the capture's, which the capture selection already matched. Cost: none known.
 53. **NuForce fallback (A8).** The IAD is the first in descriptor order holding ctrlif+1, and the interface must exist (`find_iad`, `usb_ifnum_to_if`). Cost: none known; overlapping IADs are a USB core error.
 54. **Shared full-UAC3 capture clock (F).** A standalone full UAC3 capture's rate change on its current route takes UAC2's whole-function rule (CAP2-1). With the whole function claimed, its streaming interfaces are set to alternate 0 and confirmed idle before the SET. Without it, a source that another streaming interface of the function resolves to on the current selector pins, or whose clock cannot be resolved, is not changed and the route is refused with the clock and the interfaces named. An equal rate, a read-only source and a source no other interface uses are unaffected. This resolves the open decision D left. It is narrower than UAC2's check, which refuses any change without the whole function whether or not a sibling uses the clock; ADC3 resolves each peer's clock from the AudioControl descriptors the session holds. Cost: a session that lacks one interface of the function cannot change a clock that interface could use, even while it is idle (Linux, which sees every endpoint, would); a different rate there needs the whole function.
+55. **DJM-S11 (CAP-V2).** Modelled from the pinned `quirks-table.h` entry (3616-3682), which wins over the upstream patch where they differ (they do not); `DjmModel` gains `DjmS11` and becomes `#[non_exhaustive]` in the same 0.2.0 break, so later DJM tables are additive. Cost: a Rust `match` on `DjmModel` outside the crate needs a wildcard arm; Kotlin `PioneerDjmModel` gains `DJM_S11`. The OUT pacing from `0x82` follows the format's implicit-feedback usage, where Linux on a vendor-class layout runs the OUT free.

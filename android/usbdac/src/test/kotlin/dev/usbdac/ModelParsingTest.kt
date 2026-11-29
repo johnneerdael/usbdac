@@ -34,6 +34,8 @@ class ModelParsingTest {
             assertEquals(PioneerDjmControlKey.PlaybackDestination(5), profile.controls[2].key)
             assertEquals(listOf(PioneerDjmOption(7, "CH1 Post Fader")), profile.controls[1].options)
         }
+        // mixer_quirks.c:4606-4607 selects snd_djm_ctls_s11 for 2b73:0037.
+        assertEquals("djm-s11", PioneerDjmModel.DJM_S11.wireName)
         assertEquals(PioneerDjmRouting::class.java, DacRouting::class.java.getMethod("getPioneer").returnType)
         assertEquals(PioneerDjmProfile::class.java, PioneerDjmRouting::class.java.getMethod("discover").returnType)
         assertEquals(Void.TYPE, PioneerDjmRouting::class.java.getMethod("apply", PioneerDjmProfile::class.java,

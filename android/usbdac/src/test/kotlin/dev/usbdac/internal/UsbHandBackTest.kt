@@ -223,6 +223,27 @@ class UsbHandBackTest {
     }
 
     @Test
+    fun aDjmS11SessionGivesBackTheMixerCardBeforeItsStreamingInterfaces() {
+        // quirks-table.h:3616-3682 is a USB_DEVICE composite: snd-usb-audio probes the standard
+        // mixer on interface 0 as the card and claims 1-5 into it (quirks.c:37-72).
+        val s11 = listOf(
+            InterfaceInfo(0, 0, vendor, 0, false),
+            InterfaceInfo(1, 0, vendor, 0, false), InterfaceInfo(1, 1, vendor, 0, true),
+            InterfaceInfo(2, 0, vendor, 0, false), InterfaceInfo(2, 1, vendor, 0, false, true),
+            control(3), midi(4, vendor), hid(5),
+        )
+        val plan = planVendorPcmClaims(s11, 0x2b73, 0x0037)!!
+        val claimed = s11.filter { it.id in plan.allIds && it.alternateSetting == 0 }
+        // The mixer primary, the ignored AudioControl and the MIDI secondary are freed; HID is
+        // never asked about; the session's own streaming interfaces go last, input first.
+        assertEquals(
+            listOf(detach(0), detach(3), detach(4), releaseDetached(4), releaseDetached(0), releaseDetached(3),
+                reset(2), release(2), reset(1), release(1)),
+            planHandBack(claimed, s11, plan.vendorPrimaryIds, alsa),
+        )
+    }
+
+    @Test
     fun aVendorPcmSessionTakesOnlyWhatSndUsbAudioHolds() {
         val drivers = mapOf(
             1 to InterfaceDriver.Bound("snd-usb-audio"),

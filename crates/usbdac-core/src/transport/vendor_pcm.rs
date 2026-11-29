@@ -185,6 +185,19 @@ fn pioneer_model(vendor: u16, product: u16) -> Option<PioneerModel> {
         .find_map(|(id, model)| (*id == product).then_some(*model))
 }
 
+/// Pioneer DJ / AlphaTheta DJM-S11 (`2b73:0037`, `quirks-table.h:3616-3682`):
+/// a whole-device `USB_DEVICE` composite, unlike the `USB_DEVICE_VENDOR_SPEC`
+/// rows above, whose two fixed formats sit on separate single-endpoint
+/// interfaces. S24_3LE, 48 kHz only, clock 1, Format Type I for both.
+/// `(interface, endpoint, channels)` for OUT then IN.
+const DJM_S11_OUTPUT: (u8, u8, u16) = (1, 0x01, 14);
+const DJM_S11_INPUT: (u8, u8, u16) = (2, 0x82, 10);
+const DJM_S11_RATES: &[u32] = &[48_000];
+
+fn is_djm_s11(vendor: u16, product: u16) -> bool {
+    (vendor, product) == (0x2b73, 0x0037)
+}
+
 fn roland_channels(vendor: u16, product: u16) -> Option<(u16, u16)> {
     match (vendor, product) {
         (0x0582, 0x0120) => Some((10, 12)),
@@ -225,6 +238,9 @@ fn prove(
                 ..p
             })
         });
+    }
+    if is_djm_s11(vendor, product) {
+        return prove_djm_s11(speed, alts);
     }
     let Some(model) = pioneer_model(vendor, product) else {
         return Ok(None);
@@ -430,6 +446,129 @@ fn prove_roland(
     }))
 }
 
+/// The DJM-S11 split pair. What the pinned source fixes, and what follows:
+///
+/// - Both formats have no `.attributes`, so no `UAC_EP_CS_ATTR_SAMPLE_RATE`.
+///   Linux takes `fp->protocol` from the live alternate (`quirks.c:195`) and
+///   calls `snd_usb_init_sample_rate` at probe (`quirks.c:210`) and at every
+///   endpoint setup (`endpoint.c:1452`); for any protocol but UAC 2.0 or 3.0
+///   that is `set_sample_rate_v1`, which returns before any request without
+///   the attribute (`clock.c:479-480`, `698-707`). So no rate request is sent,
+///   and an active alternate whose protocol is 0x20 or 0x30, which Linux would
+///   program through clock 1 (`clock.c:709-718`), is refused, not guessed.
+/// - The IN format carries `USB_ENDPOINT_USAGE_IMPLICIT_FB`
+///   (`quirks-table.h:3653-3655`): playback is paced by IN `0x82`, and the
+///   capture clock is slaved to playback, so capture runs the OUT pipe
+///   (`requires_output_for_capture`), as for the Roland pair.
+/// - It is not in the DJM rate-request or arm lists (`quirks.c:2114-2125`).
+fn prove_djm_s11(speed: Speed, alts: &[AlternateShape]) -> Result<Option<VendorPcm>, String> {
+    let invalid =
+        || "DJM-S11 vendor PCM descriptor geometry does not match the proven profile".to_string();
+    // The USB_DEVICE row matches the device whatever its interface classes.
+    // Defer only when both streaming interfaces positively identify standard
+    // audio; never turn a partial or malformed vendor layout into a fallback.
+    let standard_audio = [DJM_S11_OUTPUT.0, DJM_S11_INPUT.0].iter().all(|interface| {
+        let relevant = alts
+            .iter()
+            .filter(|a| a.interface == *interface)
+            .collect::<Vec<_>>();
+        !relevant.is_empty() && relevant.iter().all(|a| a.class == USB_CLASS_AUDIO)
+    }) && alts.iter().any(|a| {
+        a.class == USB_CLASS_AUDIO
+            && a.subclass == USB_SUBCLASS_AUDIOSTREAMING
+            && a.endpoints
+                .iter()
+                .any(|e| e.iso && matches!(e.usage, UsageType::Data | UsageType::FeedbackData))
+    });
+    if standard_audio {
+        return Ok(None);
+    }
+    // 14 channels of S24_3LE at 48 kHz exceed a full-speed packet.
+    if speed != Speed::High {
+        return Err(invalid());
+    }
+    let endpoint =
+        |(interface, address, channels): (u8, u8, u16)| -> Result<VendorEndpoint, String> {
+            let mut zero_alts = alts
+                .iter()
+                .filter(|a| a.interface == interface && a.number == 0);
+            let zero = zero_alts.next().ok_or_else(invalid)?;
+            let mut active_alts = alts
+                .iter()
+                .filter(|a| a.interface == interface && a.number == 1);
+            let active = active_alts.next().ok_or_else(invalid)?;
+            if zero_alts.next().is_some()
+                || active_alts.next().is_some()
+                || zero.class != 0xff
+                || !zero.endpoints.is_empty()
+                || active.class != 0xff
+                || matches!(active.protocol, 0x20 | 0x30)
+                || active.endpoints.len() != 1
+            {
+                return Err(invalid());
+            }
+            let e = active.endpoints[0];
+            // The fixed format supplies the IN pipe's implicit-feedback usage, so
+            // both raw data usages are valid there; the OUT pipe is plain data.
+            let data_usage = if address & 0x80 != 0 {
+                matches!(e.usage, UsageType::Data | UsageType::FeedbackData)
+            } else {
+                e.usage == UsageType::Data
+            };
+            if e.address != address
+                || !e.iso
+                || !e.asynchronous
+                || !data_usage
+                || !(1..=16).contains(&e.interval)
+                || !valid_implicit_packet_capacity(e.packet, speed)
+                || e.packet & 0x07ff > 1024
+            {
+                return Err(invalid());
+            }
+            let service_us = service_interval_micros(speed, e.interval);
+            let max_packet_bytes = effective_iso_packet_bytes(e.packet, speed);
+            let stride = usize::from(channels) * 3;
+            if !DJM_S11_RATES.iter().any(|rate| {
+                max_packet_bytes >= required_max_packet_bytes(*rate, service_us, stride)
+            }) {
+                return Err(invalid());
+            }
+            Ok(VendorEndpoint {
+                address,
+                interval: e.interval,
+                service_us,
+                max_packet_bytes,
+                channels,
+                subslot_bytes: 3,
+            })
+        };
+    let output = endpoint(DJM_S11_OUTPUT)?;
+    let input = endpoint(DJM_S11_INPUT)?;
+    if output.service_us != input.service_us {
+        return Err(invalid());
+    }
+    let profile = VendorPcm {
+        vendor_id: 0x2b73,
+        product_id: 0x0037,
+        configuration_number: 0,
+        interface_number: DJM_S11_OUTPUT.0,
+        alt_setting: 1,
+        input_interface_number: DJM_S11_INPUT.0,
+        input_alt_setting: 1,
+        requires_output_for_capture: true,
+        input_carries_pcm: true,
+        rates: DJM_S11_RATES,
+        rate_control: false,
+        speed,
+        output,
+        input,
+    };
+    if profile.sample_rates().is_empty() {
+        return Err(invalid());
+    }
+    Ok(Some(profile))
+}
+
 pub(super) fn discover(
     handle: &DeviceHandle<Context>,
     config: &ConfigDescriptor,
@@ -444,6 +583,7 @@ pub(super) fn discover(
         .map_err(|e| e.to_string())?;
     if pioneer_model(identity.vendor_id(), identity.product_id()).is_none()
         && roland_channels(identity.vendor_id(), identity.product_id()).is_none()
+        && !is_djm_s11(identity.vendor_id(), identity.product_id())
     {
         return Ok(None);
     }
@@ -1461,5 +1601,206 @@ mod tests {
             }
             assert!(validate_candidate(p, &c).is_err());
         }
+    }
+
+    // CAP-V2: DJM-S11 (quirks-table.h:3616-3682). Interface 0 is the standard
+    // mixer, 3 an ignored AudioControl, 4 MIDI and 5 HID; only the two fixed
+    // formats on interfaces 1 and 2 carry PCM.
+    fn djm_s11_geometry() -> Vec<AlternateShape> {
+        let mut alts = Vec::new();
+        for (interface, address, channels, usage) in [
+            (1, 0x01, 14, UsageType::Data),
+            (2, 0x82, 10, UsageType::FeedbackData),
+        ] {
+            alts.push(AlternateShape {
+                interface,
+                number: 0,
+                class: 0xff,
+                subclass: 0,
+                protocol: 0,
+                endpoints: vec![],
+            });
+            alts.push(AlternateShape {
+                interface,
+                number: 1,
+                class: 0xff,
+                subclass: 0,
+                protocol: 0,
+                endpoints: vec![EndpointShape {
+                    address,
+                    iso: true,
+                    asynchronous: true,
+                    usage,
+                    interval: 1,
+                    // Seven complete 24-bit frames per microframe.
+                    packet: channels * 3 * 7,
+                }],
+            });
+        }
+        for (interface, class, subclass) in [(0, 0xff, 0), (3, 1, 1), (4, 0xff, 3), (5, 3, 0)] {
+            alts.push(AlternateShape {
+                interface,
+                number: 0,
+                class,
+                subclass,
+                protocol: 0,
+                endpoints: vec![],
+            });
+        }
+        alts
+    }
+
+    #[test]
+    fn djm_s11_is_a_fixed_48k_split_pair_paced_by_its_capture_pipe() {
+        let p = prove(0x2b73, 0x0037, Speed::High, &djm_s11_geometry())
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.sample_rates(), vec![48_000]);
+        assert!(!p.supports_rate(44_100) && !p.supports_rate(96_000));
+        assert_eq!(
+            (p.output.channels, p.input.channels),
+            (14, 10),
+            "14 out / 10 in"
+        );
+        assert_eq!((p.output.subslot_bytes, p.input.subslot_bytes), (3, 3));
+        assert_eq!((p.output.address, p.input.address), (0x01, 0x82));
+        assert_eq!(
+            (
+                p.interface_number,
+                p.alt_setting,
+                p.input_interface_number,
+                p.input_alt_setting
+            ),
+            (1, 1, 2, 1)
+        );
+        // The capture clock is slaved to playback: capture runs the OUT pipe.
+        assert!(p.requires_output_for_capture);
+        assert!(p.input_carries_pcm);
+        // Fixed format without UAC_EP_CS_ATTR_SAMPLE_RATE: no rate request.
+        assert!(!p.rate_control);
+        assert!(rate_request(&p, 48_000).is_err());
+        assert!(arm_requests(&p).is_empty());
+        assert_eq!(p.claimed_interfaces(), vec![1, 2]);
+        assert!(p.claims_match(&[1, 2]) && p.claims_match(&[2, 1]));
+        for mismatch in [&[0][..], &[1][..], &[2][..], &[0, 1, 2][..], &[1, 1][..]] {
+            assert!(!p.claims_match(mismatch));
+        }
+        let c = p.candidate(1);
+        assert_eq!(
+            (c.interface_number, c.alt_setting, c.endpoint_address),
+            (1, 1, 0x01)
+        );
+        assert_eq!((c.channels, c.subslot_size, c.bit_resolution), (14, 3, 24));
+        assert_eq!(c.sample_rates, vec![48_000]);
+        let feedback = c.implicit_feedback.as_ref().unwrap();
+        assert_eq!(
+            (
+                feedback.interface_number,
+                feedback.alt_setting,
+                feedback.address,
+                feedback.bytes_per_frame
+            ),
+            (2, 1, 0x82, 30)
+        );
+        assert!(validate_candidate(p, &c).is_ok());
+        for mutation in 0..5 {
+            let mut c = p.candidate(1);
+            match mutation {
+                0 => c.sample_rates = vec![44_100],
+                1 => c.subslot_size = 4,
+                2 => c.channels = 12,
+                3 => c.implicit_feedback.as_mut().unwrap().interface_number = 1,
+                _ => c.implicit_feedback = None,
+            }
+            assert!(validate_candidate(p, &c).is_err(), "mutation {mutation}");
+        }
+        // The exact identity only.
+        for (vendor, product) in [(0x08e4, 0x0037), (0x2b73, 0x0036), (0x2b73, 0x0038)] {
+            assert!(prove(vendor, product, Speed::High, &djm_s11_geometry())
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn djm_s11_rejects_partial_malformed_and_rate_programmed_layouts() {
+        for speed in [Speed::Unknown, Speed::Full, Speed::Super] {
+            assert!(prove(0x2b73, 0x0037, speed, &djm_s11_geometry()).is_err());
+        }
+        for mutation in 0..22 {
+            let mut alts = djm_s11_geometry();
+            match mutation {
+                0 => alts[0].class = 1,
+                1 => alts[1].class = 1,
+                2 => alts[3].class = 1,
+                3 => alts[1].number = 2,
+                4 => alts[3].interface = 3,
+                5 => alts.push(AlternateShape {
+                    interface: 2,
+                    number: 0,
+                    class: 0xff,
+                    subclass: 0,
+                    protocol: 0,
+                    endpoints: vec![],
+                }),
+                6 => {
+                    let e = alts[1].endpoints[0];
+                    alts[0].endpoints.push(e);
+                }
+                7 => alts[1].endpoints[0].address = 0x02,
+                8 => alts[3].endpoints[0].address = 0x81,
+                9 => alts[1].endpoints[0].iso = false,
+                10 => alts[3].endpoints[0].asynchronous = false,
+                11 => alts[3].endpoints[0].usage = UsageType::Feedback,
+                12 => alts[1].endpoints[0].usage = UsageType::FeedbackData,
+                13 => alts[1].endpoints[0].interval = 0,
+                14 => alts[3].endpoints[0].interval = 2,
+                15 => alts[1].endpoints[0].packet = 14 * 3 * 6 - 1,
+                16 => alts[3].endpoints[0].packet = 10 * 3 * 6 - 1,
+                17 => alts[1].endpoints[0].packet |= 0x1800,
+                18 => {
+                    let e = alts[3].endpoints[0];
+                    alts[3].endpoints.push(e);
+                }
+                // A live UAC 2.0 or 3.0 protocol byte sends Linux down
+                // set_sample_rate_v2v3 (clock.c:698-720), a request this
+                // profile does not model.
+                19 => alts[1].protocol = 0x20,
+                20 => alts[3].protocol = 0x30,
+                _ => alts.retain(|a| a.interface != 2),
+            }
+            assert!(
+                prove(0x2b73, 0x0037, Speed::High, &alts).is_err(),
+                "mutation {mutation}"
+            );
+        }
+        // Unrelated alternates, other protocol bytes and both IN data usages pass.
+        let mut alts = djm_s11_geometry();
+        alts[3].endpoints[0].usage = UsageType::Data;
+        alts[1].protocol = 0xff;
+        alts.push(AlternateShape {
+            interface: 1,
+            number: 2,
+            class: 0xff,
+            subclass: 0,
+            protocol: 0,
+            endpoints: vec![],
+        });
+        assert!(prove(0x2b73, 0x0037, Speed::High, &alts).unwrap().is_some());
+    }
+
+    #[test]
+    fn standard_djm_s11_configuration_defers_without_hiding_vendor_mismatch() {
+        let mut alts = djm_s11_geometry();
+        for a in alts
+            .iter_mut()
+            .filter(|a| a.interface == 1 || a.interface == 2)
+        {
+            a.class = USB_CLASS_AUDIO;
+            a.subclass = USB_SUBCLASS_AUDIOSTREAMING;
+        }
+        assert!(prove(0x2b73, 0x0037, Speed::High, &alts).unwrap().is_none());
+        alts[1].class = 0xff;
+        assert!(prove(0x2b73, 0x0037, Speed::High, &alts).is_err());
     }
 }

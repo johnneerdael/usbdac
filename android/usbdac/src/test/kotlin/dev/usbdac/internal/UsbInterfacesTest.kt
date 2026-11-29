@@ -104,6 +104,46 @@ class UsbInterfacesTest {
     }
 
     @Test
+    fun djmS11ClaimsOnlyItsSplitOutputAndInputInterfaces() {
+        // quirks-table.h:3616-3682: the standard mixer on 0, OUT 0x01 on 1, IN 0x82 on 2, an
+        // ignored AudioControl on 3, MIDI on 4 and HID on 5.
+        val mixer = InterfaceInfo(0, 0, 0xff, 0, false)
+        val outputIdle = InterfaceInfo(1, 0, 0xff, 0, false)
+        val output = InterfaceInfo(1, 1, 0xff, 0, true)
+        val inputIdle = InterfaceInfo(2, 0, 0xff, 0, false)
+        val input = InterfaceInfo(2, 1, 0xff, 0, false, true)
+        val interfaces = listOf(mixer, outputIdle, output, inputIdle, input, control(3),
+            InterfaceInfo(4, 0, 0xff, 0x03, false), hid(5))
+        assertTrue(isVendorPcmCandidate(0x2b73, 0x0037))
+        assertTrue(isVendorPcmCaptureCandidate(0x2b73, 0x0037))
+        assertFalse(isVendorPcmCandidate(0x08e4, 0x0037))
+        assertFalse(isVendorPcmCandidate(0x2b73, 0x0038))
+        val plan = planVendorPcmClaims(interfaces, 0x2b73, 0x0037)!!
+        assertEquals(emptyList<Int>(), plan.controlIds)
+        assertEquals(listOf(1, 2), plan.allIds)
+        assertEquals(setOf(1, 2), plan.vendorPrimaryIds)
+        assertTrue(hasConfigurationCapture(interfaces, 0x2b73, 0x0037))
+        fun plan(values: List<InterfaceInfo> = interfaces, ids: List<Int> = listOf(1, 2)) =
+            planVendorPcmClaims(values, 0x2b73, 0x0037, ids)
+        for (ids in listOf(emptyList(), listOf(0), listOf(1), listOf(2), listOf(0, 1), listOf(0, 1, 2), listOf(1, 1, 2))) {
+            assertNull(plan(ids = ids))
+        }
+        assertEquals(listOf(1, 2), plan(ids = listOf(2, 1))!!.allIds)
+        assertEquals(listOf(1, 2), plan(interfaces + input.copy(alternateSetting = 2))!!.allIds)
+        assertNull(plan(interfaces.filterNot { it.id == 2 }))
+        assertNull(plan(interfaces + input))
+        assertNull(plan(interfaces + inputIdle))
+        assertNull(plan(interfaces - output + output.copy(hasIsochronousIn = true)))
+        assertNull(plan(interfaces - input + input.copy(hasIsochronousOut = true)))
+        assertNull(plan(interfaces - input + input.copy(interfaceClass = 1)))
+        assertNull(plan(interfaces - outputIdle + outputIdle.copy(interfaceClass = 1)))
+        assertNull(plan(interfaces - inputIdle + inputIdle.copy(hasIsochronousIn = true)))
+        // The directions swapped between the two interfaces is not this layout.
+        assertNull(plan(listOf(mixer, outputIdle, output.copy(hasIsochronousOut = false, hasIsochronousIn = true),
+            inputIdle, input.copy(hasIsochronousOut = true, hasIsochronousIn = false))))
+    }
+
+    @Test
     fun rolandDiscoveryAndClaimsRequireBothExactDirectionalInterfaces() {
         val outputIdle = InterfaceInfo(0, 0, 0xff, 0, false)
         val output = InterfaceInfo(0, 1, 0xff, 2, true)
