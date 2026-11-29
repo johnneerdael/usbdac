@@ -187,25 +187,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<PlaybackSnapshot> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn state_is_millisecond_precision_and_validated() {
-        let mut event = vec![wire::STATE];
-        for value in [1_i64, 3, 123, 1] {
-            event.extend_from_slice(&value.to_be_bytes());
-        }
-        let state = decode(&event).unwrap();
-        assert_eq!(state.sequence, 1);
-        assert_eq!(state.position_ms, 123);
-        assert_eq!(state.state, PlaybackState::Ready);
-        assert!(state.playing);
-        event[32] = 2;
-        assert_eq!(decode(&event), Err(PlaybackError::BridgeFailed));
-    }
-}
-
 /// Decode bounded 1.1 diagnostics. These fields never grant stream-open authority.
 pub(crate) fn decode_selected(bytes: &[u8]) -> Result<usbdac_player::SelectedUsbSnapshot> {
     use usbdac_player::{SelectedPcmTuple, SelectedProvenance, SelectedUsbSnapshot};
@@ -831,4 +812,23 @@ pub(crate) fn decode_platform_drm_visit_detail(
         unplayed_direct_frames: optional("unplayedDirectFrames", true)?,
         position_continuity: None,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn state_is_millisecond_precision_and_validated() {
+        let mut event = vec![wire::STATE];
+        for value in [1_i64, 3, 123, 1] {
+            event.extend_from_slice(&value.to_be_bytes());
+        }
+        let state = decode(&event).unwrap();
+        assert_eq!(state.sequence, 1);
+        assert_eq!(state.position_ms, 123);
+        assert_eq!(state.state, PlaybackState::Ready);
+        assert!(state.playing);
+        event[32] = 2;
+        assert_eq!(decode(&event), Err(PlaybackError::BridgeFailed));
+    }
 }

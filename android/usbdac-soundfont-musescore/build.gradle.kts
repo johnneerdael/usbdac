@@ -64,7 +64,7 @@ abstract class PrepareSoundFont : DefaultTask() {
         dest.resolve("manifest.json").writeText("{\"sha256\":\"ee51d2c4b1525e70f19a45909c4fd7a2e26d91d115fa89dbf5a6bc413d8b9bf3\",\"bytes\":215614036}\n")
     }
 }
-val stage = providers.gradleProperty("usbdac.specialistInputs")
+val stage = providers.gradleProperty("usbdac.specialistInputs").orElse(providers.environmentVariable("USBDAC_SPECIALIST_INPUTS"))
 val prepareSoundFont = tasks.register<PrepareSoundFont>("prepareSoundFont") {
     stagePath.set(stage.orElse(""))
     inputs.files(stage.map { fileTree(it) })

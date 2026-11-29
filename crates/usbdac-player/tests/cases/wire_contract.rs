@@ -1,8 +1,6 @@
-use usbdac_player::{CommandId, PlaybackError, Result, SourceSpec};
-#[path = "../src/android/commands.rs"]
-mod commands;
-#[path = "../src/android/wire.rs"]
-mod wire;
+use super::commands;
+use super::wire;
+use usbdac_player::{CommandId, PlaybackError, SourceSpec};
 
 #[test]
 fn source_and_command_use_bounded_explicit_big_endian_lengths() {
@@ -42,7 +40,7 @@ fn rejects_unrecognized_policy_and_non_local_source() {
 #[test]
 fn callback_descriptors_are_frozen() {
     let schema: serde_json::Value =
-        serde_json::from_str(include_str!("../../../api/playback-wire-v1.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../api/playback-wire-v1.json")).unwrap();
     for (name, descriptor) in [
         ("onEvent", wire::ON_EVENT),
         ("onRetired", wire::ON_RETIRED),

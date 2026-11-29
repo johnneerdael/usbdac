@@ -61,6 +61,24 @@ pub const CLEANUP_RECEIPT: &str = "(JJ)[B";
 pub const RECORDING_READ: &str = "(JJI)[B";
 pub const RECORDING_RETIRE: &str = "(JJ)I";
 
+// Reserved independently of the legacy construction minors.
+pub const CONFIGURED_MINOR: i32 = 6;
+pub const CREATE_CONFIGURED: u8 = 13;
+pub const SET_PLAYER_GAIN: u8 = 14;
+pub const SET_PLAYER_MUTE: u8 = 15;
+pub const SET_DEVICE_LEVEL: u8 = 16;
+pub const SET_DEVICE_MUTE: u8 = 17;
+pub const REVOKE_CUSTOM_IEC: u8 = 18;
+pub const CONFIGURED_CAPABILITIES: u8 = 11;
+pub const DIGITAL_REPORT: u8 = 12;
+pub const CONTROL_RESULT: u8 = 13;
+pub const PLATFORM_DRM_VISIT_DETAIL: u8 = 14;
+pub const CONFIGURED_SIGNAL_SNAPSHOT: u8 = 15;
+pub const RESERVE_PLAYBACK_CONFIGURED: &str = "(JJ)J";
+pub const BIND_CONFIGURED_PLAYBACK: &str =
+    "(JJLdev/usbdac/player/runtime/RustConfiguredPlaybackBinding;)J";
+pub const CONFIGURED_CAPABILITIES_DESCRIPTOR: &str = "(J)[B";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,21 +114,3 @@ mod tests {
         }
     }
 }
-
-// Reserved independently of the legacy construction minors.
-pub const CONFIGURED_MINOR: i32 = 6;
-pub const CREATE_CONFIGURED: u8 = 13;
-pub const SET_PLAYER_GAIN: u8 = 14;
-pub const SET_PLAYER_MUTE: u8 = 15;
-pub const SET_DEVICE_LEVEL: u8 = 16;
-pub const SET_DEVICE_MUTE: u8 = 17;
-pub const REVOKE_CUSTOM_IEC: u8 = 18;
-pub const CONFIGURED_CAPABILITIES: u8 = 11;
-pub const DIGITAL_REPORT: u8 = 12;
-pub const CONTROL_RESULT: u8 = 13;
-pub const PLATFORM_DRM_VISIT_DETAIL: u8 = 14;
-pub const CONFIGURED_SIGNAL_SNAPSHOT: u8 = 15;
-pub const RESERVE_PLAYBACK_CONFIGURED: &str = "(JJ)J";
-pub const BIND_CONFIGURED_PLAYBACK: &str =
-    "(JJLdev/usbdac/player/runtime/RustConfiguredPlaybackBinding;)J";
-pub const CONFIGURED_CAPABILITIES_DESCRIPTOR: &str = "(J)[B";

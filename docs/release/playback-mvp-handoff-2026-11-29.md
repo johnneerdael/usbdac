@@ -46,6 +46,16 @@ The Player-core suite remains red on 15 source-admission/IEC/layout cases. Sever
 
 Portable hosted Android builds still require durable provision of the verified specialist input stages currently supplied by local properties. Local ARM64 build success does not close that release/CI input task. Normal PR CI remains a merge gate; the PR stays draft while known Player checks and full closure are incomplete. No new device, emulator, DAC or receiver acceptance is included in this rebase.
 
+## Scoped CI repair after the rebase
+
+The user requested repair of failing PR37 CI. This authorizes the CI fixes below while the full feature goal remains paused. Rust target scoping and shared compilation of the existing Android contract test sources remove host lint failures without broad lint suppression; original assertions are retained. The CI-pinned Rust1.91.1 formatter, strict workspace Clippy, workspace tests, Android workspace cross-check and descriptor checks passed locally. The existing evidence generator refreshed only the source-annotation inventory in `/Users/jneerdael/Scripts/android-usbdac/docs/sdk/status.md`; capability claims and the results ledger are unchanged.
+
+The Android job failed because the Standard sample required external specialist inputs that only the earlier local command supplied. Build-only provisioning now downloads the exact pinned FluidSynth/GCEM/GME/vgmstream source archives and publisher SF2, checks size/SHA-256, copies the unchanged committed product inventory/patch/notices and uses the existing vgmstream preparation/verifier. Gradle receives explicit build environment paths, with no application runtime downloads. All four format groups, four ABI defaults, canaries and existing CI gates remain. Driver-only historical selected sources do not require the Standard stage. The prerequisite checker also verifies WavPack/OpenMPT archives for Standard builds.
+
+A fresh empty-cache acquisition downloaded all five pinned inputs over verified HTTPS and passed stage preparation plus the updated prerequisite checker; local logs are `/tmp/usbdac-ci-fresh-stage-20261129.log` and `/tmp/usbdac-ci-fresh-verifier-20261129.log`. Release-script tests passed from both required working directories, and the real upstream0.2.2 commit still matches its historical reviewed adapter. Hosted CI must verify the pushed head.
+
+The new provisioner joins the release implementation hash pin. Historical pin layouts remain usable only for source commits proven to lack the helper, with the oldest layout still driver-only. This build stage does not satisfy or bypass the separate formal Standard release input/closure gates. No native source archive, font bytes, validation fixture or runner was replaced. The earlier Player-core source-admission/IEC failures remain retained backlog; their separate suite was not removed or changed to green the hosted build.
+
 ## Immediate restart order on 6 December
 
 1. Read this handoff and root's final appended results, inspect current git status/source snapshot and confirm the full goal has been resumed before implementation. Preserve newer user changes and the exact preview artifacts.

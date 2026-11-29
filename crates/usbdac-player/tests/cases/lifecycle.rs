@@ -1,9 +1,8 @@
-use usbdac_player::{CloseOutcome, CloseReceipt, PlaybackError, Result};
-#[path = "../src/android/lifetime.rs"]
-mod lifetime;
+use super::lifetime;
 use lifetime::{Mailbox, Submission, Terminal};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
+use usbdac_player::{CloseOutcome, CloseReceipt, PlaybackError};
 
 #[test]
 fn full_event_queue_cannot_lose_the_terminal_record() {

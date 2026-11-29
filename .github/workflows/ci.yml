@@ -216,9 +216,35 @@ jobs:
       - name: Build host JNI for real-core selector ranking
         run: cargo build --locked -p usbdac-jni
 
+      - name: Select Standard playback inputs
+        id: playback-inputs
+        run: |
+          if test -f android/usbdac-player/build.gradle.kts && test -f android/media3-example/build.gradle.kts && grep -Fq 'project(":usbdac-player")' android/media3-example/build.gradle.kts; then
+            test -f .github/scripts/provision_playback_inputs.py
+            test -f .github/scripts/playback_build_inputs.py
+            echo 'standard=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'standard=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.playback-inputs.outputs.standard == 'true'
+        with:
+          path: ${{ runner.temp }}/usbdac-ci-input-cache
+          key: usbdac-playback-inputs-v1-ee51d2c4-104b73e6
+
+      - name: Prepare pinned Standard playback inputs
+        if: steps.playback-inputs.outputs.standard == 'true'
+        run: python3 -I .github/scripts/provision_playback_inputs.py --cache "$RUNNER_TEMP/usbdac-ci-input-cache" --stage "$RUNNER_TEMP/usbdac-ci-input-stage"
+
       # The :usbdac build runs `cargo ndk` for arm64-v8a, armeabi-v7a, x86_64 and x86.
       - name: Check selected-source sample build prerequisites
-        run: python3 -I .github/scripts/playback_build_inputs.py
+        run: |
+          if test -f .github/scripts/playback_build_inputs.py; then
+            python3 -I .github/scripts/playback_build_inputs.py
+          elif test '${{ steps.playback-inputs.outputs.standard }}' = 'true'; then
+            echo 'Standard playback prerequisite checker missing' >&2; exit 1
+          fi
 
       - name: Build the AAR, run the unit tests, build the sample
         working-directory: android

@@ -1,7 +1,7 @@
 //! Source contract only; pending-exception behavior requires Android/JVM execution.
 #[test]
 fn throwable_is_captured_before_clear_and_unknown_is_rethrown() {
-    let source = include_str!("../src/android/jni.rs");
+    let source = include_str!("../../src/android/jni.rs");
     let start = source.find("fn clear_expected_exception(").unwrap();
     let end = source[start..].find("fn bridge_error(").unwrap() + start;
     let body = &source[start..end];
@@ -25,8 +25,8 @@ fn throwable_is_captured_before_clear_and_unknown_is_rethrown() {
 
 #[test]
 fn kotlin_fatal_errors_bypass_bridge_failure_conversion() {
-    let source = include_str!("../../../android/usbdac-player-android-runtime/src/main/kotlin/dev/usbdac/player/runtime/RuntimeThrowable.kt");
-    let handle = include_str!("../../../android/usbdac-player-android-runtime/src/main/kotlin/dev/usbdac/player/runtime/RustPlaybackHandle.kt");
+    let source = include_str!("../../../../android/usbdac-player-android-runtime/src/main/kotlin/dev/usbdac/player/runtime/RuntimeThrowable.kt");
+    let handle = include_str!("../../../../android/usbdac-player-android-runtime/src/main/kotlin/dev/usbdac/player/runtime/RustPlaybackHandle.kt");
     assert!(source.contains("error is VirtualMachineError || error is ThreadDeath"));
     let mut throwable_catches = 0;
     for (tail, _) in handle.match_indices("catch") {

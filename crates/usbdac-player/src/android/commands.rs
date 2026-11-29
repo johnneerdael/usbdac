@@ -61,50 +61,6 @@ pub(crate) fn encode(
     Ok(bytes)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn create_encodes_distinct_output_modes() {
-        let id = CommandId::new(1).unwrap();
-        let a = encode(wire::CREATE, id, None, Some(0)).unwrap();
-        let b = encode(wire::CREATE, id, None, Some(1)).unwrap();
-        assert_eq!(a.len(), 10);
-        assert_eq!(a[9], 0);
-        assert_eq!(b[9], 1);
-        assert_eq!(
-            encode(wire::CREATE, id, None, Some(2)),
-            Err(PlaybackError::InvalidInput)
-        );
-    }
-    #[test]
-    fn selected_policy_is_distinct_and_rejects_unknown_flags() {
-        let id = CommandId::new(1).unwrap();
-        for flags in 0..=7 {
-            assert_eq!(
-                encode(wire::CREATE_SELECTED, id, None, Some(flags)).unwrap()[9],
-                flags as u8
-            );
-        }
-        assert_eq!(
-            encode(wire::CREATE_SELECTED, id, None, Some(8)),
-            Err(PlaybackError::InvalidInput)
-        );
-    }
-    #[test]
-    fn seek_rejects_values_outside_signed_wire_domain() {
-        assert_eq!(
-            encode(
-                wire::SEEK_MS,
-                CommandId::new(2).unwrap(),
-                None,
-                Some(u64::MAX)
-            ),
-            Err(PlaybackError::InvalidInput)
-        );
-    }
-}
-
 /// Encode the canonical configured create request. The opaque token is scoped by Kotlin.
 pub(crate) fn encode_configured(
     id: CommandId,
@@ -310,4 +266,48 @@ pub(crate) fn encode_device_db(id: CommandId, revision: i64, db: f64) -> Result<
     bytes.push(1);
     bytes.extend_from_slice(&db.to_bits().to_be_bytes());
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn create_encodes_distinct_output_modes() {
+        let id = CommandId::new(1).unwrap();
+        let a = encode(wire::CREATE, id, None, Some(0)).unwrap();
+        let b = encode(wire::CREATE, id, None, Some(1)).unwrap();
+        assert_eq!(a.len(), 10);
+        assert_eq!(a[9], 0);
+        assert_eq!(b[9], 1);
+        assert_eq!(
+            encode(wire::CREATE, id, None, Some(2)),
+            Err(PlaybackError::InvalidInput)
+        );
+    }
+    #[test]
+    fn selected_policy_is_distinct_and_rejects_unknown_flags() {
+        let id = CommandId::new(1).unwrap();
+        for flags in 0..=7 {
+            assert_eq!(
+                encode(wire::CREATE_SELECTED, id, None, Some(flags)).unwrap()[9],
+                flags as u8
+            );
+        }
+        assert_eq!(
+            encode(wire::CREATE_SELECTED, id, None, Some(8)),
+            Err(PlaybackError::InvalidInput)
+        );
+    }
+    #[test]
+    fn seek_rejects_values_outside_signed_wire_domain() {
+        assert_eq!(
+            encode(
+                wire::SEEK_MS,
+                CommandId::new(2).unwrap(),
+                None,
+                Some(u64::MAX)
+            ),
+            Err(PlaybackError::InvalidInput)
+        );
+    }
 }

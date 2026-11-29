@@ -1,11 +1,6 @@
-use usbdac_player::{
-    PlaybackError, PlaybackSnapshot, PlaybackState, Result, SelectedPcmTuple, SelectedProvenance,
-    SelectedUsbSnapshot,
-};
-#[path = "../src/android/events.rs"]
-mod events;
-#[path = "../src/android/wire.rs"]
-mod wire;
+use super::events;
+use super::wire;
+use usbdac_player::{PlaybackError, SelectedProvenance};
 fn text(target: &mut Vec<u8>, value: Option<&str>) {
     match value {
         None => target.extend_from_slice(&u16::MAX.to_be_bytes()),

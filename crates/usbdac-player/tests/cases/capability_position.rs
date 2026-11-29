@@ -1,11 +1,8 @@
+use super::events;
+use super::wire;
 use usbdac_player::{
-    CapabilityAvailability, CapabilitySnapshot, PlaybackError, PlaybackSnapshot, PlaybackState,
-    PositionPrecision, Result, SelectedPcmTuple, SelectedProvenance, SelectedUsbSnapshot,
+    CapabilityAvailability, CapabilitySnapshot, PlaybackError, PlaybackState, PositionPrecision,
 };
-#[path = "../src/android/events.rs"]
-mod events;
-#[path = "../src/android/wire.rs"]
-mod wire;
 
 #[test]
 fn first_slice_never_claims_exact_source_clock_or_full_retirement() {

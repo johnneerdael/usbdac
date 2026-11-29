@@ -36,7 +36,7 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }
-val stage = providers.gradleProperty("usbdac.specialistInputs")
+val stage = providers.gradleProperty("usbdac.specialistInputs").orElse(providers.environmentVariable("USBDAC_SPECIALIST_INPUTS"))
 val abis = providers.gradleProperty("usbdac.abis").orElse("arm64-v8a,armeabi-v7a,x86_64,x86").get().split(',')
 val ndkRoot = androidComponents.sdkComponents.ndkDirectory
 val sdkRoot = androidComponents.sdkComponents.sdkDirectory

@@ -28,6 +28,20 @@ import pin_release_adapter as pin
 
 
 class ReservationTests(unittest.TestCase):
+    def test_pre_provisioner_pin_cannot_trust_source_with_helper(self):
+        adapter = {path: hashlib.sha256((REPO / path).read_bytes()).hexdigest()
+                   for path in prepare.PRE_PROVISIONER_IMPLEMENTATION}
+        with patch.object(prepare, 'source_lacks_provisioner', return_value=False):
+            self.assertFalse(prepare.matches_adapter('current-source', adapter))
+
+    def test_provisioner_absence_requires_successful_tree_lookup(self):
+        with patch.object(prepare.subprocess, 'check_output', side_effect=[b'', b'']):
+            self.assertTrue(prepare.source_lacks_provisioner('old-source'))
+        with patch.object(prepare.subprocess, 'check_output', side_effect=[b'', (prepare.PROVISIONER + '\n').encode()]):
+            self.assertFalse(prepare.source_lacks_provisioner('current-source'))
+        with patch.object(prepare.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(128, 'git')):
+            self.assertFalse(prepare.source_lacks_provisioner('unknown-source'))
+
     def test_reservation_profile_requires_matching_standard_marker(self):
         with patch.object(prepare, 'source_profile', return_value='standard'), \
              patch.object(prepare, 'git', return_value='Release-Profile: standard'):
@@ -311,6 +325,7 @@ class ReceiptTests(unittest.TestCase):
                 return json.dumps({'id': source_repo_id})
             return f'[command] git log -1 --format=%H\n2026-11-01T00:00:00Z {candidate}\n'
         with patch.object(recover, 'reservation_profile', return_value='driver'), \
+             patch.object(recover, 'source_lacks_provisioner', return_value=historical or schema == 2), \
              patch.object(recover.subprocess, 'check_output', side_effect=command), \
              patch.object(recover, 'api', side_effect=api):
             with patch.object(recover, 'reviewed_adapters', return_value=[{'schema': 3, 'files': {}}]), \

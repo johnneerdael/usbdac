@@ -168,6 +168,7 @@ pub enum DsdPcmRoute {
     SelectedUsb(SelectedUsbPolicy),
 }
 impl DsdTransportIntent {
+    #[cfg(target_os = "android")]
     pub(crate) fn wire(self) -> u64 {
         match self {
             Self::Preserve => 1,
@@ -277,6 +278,7 @@ pub enum SourceMediaHint {
     Rtsp,
 }
 impl SourceMediaHint {
+    #[cfg(target_os = "android")]
     pub(crate) fn wire(self) -> u8 {
         match self {
             Self::Auto => 0,
@@ -331,6 +333,7 @@ impl TypedSource {
     pub fn uri(&self) -> &str {
         &self.uri
     }
+    #[cfg(target_os = "android")]
     pub(crate) fn kind(&self) -> u8 {
         self.kind
     }

@@ -13,7 +13,7 @@ import io
 import zipfile
 
 from release_artifact import receipt_attempt
-from prepare_release import (HISTORICAL_WORKFLOWS, RELEASE_IMPLEMENTATION, STABLE_VERSION,
+from prepare_release import (HISTORICAL_WORKFLOWS, HISTORICAL_IMPLEMENTATION, RELEASE_IMPLEMENTATION, STABLE_VERSION, source_lacks_provisioner,
                              version_files, git, require_latest_reservation, matches_adapter, reviewed_adapters, reservation_profile)
 
 GATES = {
@@ -72,15 +72,12 @@ def verify_staged(run, jobs, artifacts, repo, version, candidate, run_id, attemp
             return all(subprocess.check_output(['git', 'show', f"{run['head_sha']}:{path}"])
                        == (Path(path).read_bytes() if ref is None else
                            subprocess.check_output(['git', 'show', f'{ref}:{path}']))
-                       for path in (RELEASE_IMPLEMENTATION if ref is None else tuple(
-                           path for path in RELEASE_IMPLEMENTATION if path not in (
-                               '.github/scripts/release_inventory.py', '.github/scripts/release_inventory.json',
-                               '.github/scripts/standard_release.py', '.github/scripts/playback_build_inputs.py'))))
+                       for path in (RELEASE_IMPLEMENTATION if ref is None else HISTORICAL_IMPLEMENTATION))
         except subprocess.CalledProcessError:
             return False
-    schema_two = any(matches(ref) for ref in ('16e5dc4d2d16304a8feab8ad54f774eda3f04a54', '6255d00b83408d81dacfa3faff615dd99cd08ecd'))
+    schema_two = source_lacks_provisioner(run['head_sha']) and any(matches(ref) for ref in ('16e5dc4d2d16304a8feab8ad54f774eda3f04a54', '6255d00b83408d81dacfa3faff615dd99cd08ecd'))
     schema_three = any(a['schema'] == 3 and matches_adapter(run['head_sha'], a['files']) for a in reviewed_adapters())
-    historical = any(matches(ref) for ref in HISTORICAL_WORKFLOWS)
+    historical = source_lacks_provisioner(run['head_sha']) and any(matches(ref) for ref in HISTORICAL_WORKFLOWS)
     if not schema_two and not schema_three and not historical:
         fail('Unknown release workflow layout')
     for name in ('Seal release gate evidence',):

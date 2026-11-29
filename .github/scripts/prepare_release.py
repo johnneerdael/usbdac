@@ -143,10 +143,12 @@ HISTORICAL_WORKFLOWS = (
 RELEASE_IMPLEMENTATION = (
     '.github/workflows/release.yml', '.github/workflows/ci.yml',
     '.github/scripts/prepare_release.py', '.github/scripts/recover_release.py',
-    '.github/scripts/release_artifact.py', '.github/scripts/release_inventory.py', '.github/scripts/release_inventory.json', '.github/scripts/standard_release.py', '.github/scripts/playback_build_inputs.py', '.github/scripts/publish_release.py',
+    '.github/scripts/release_artifact.py', '.github/scripts/release_inventory.py', '.github/scripts/release_inventory.json', '.github/scripts/standard_release.py', '.github/scripts/playback_build_inputs.py', '.github/scripts/provision_playback_inputs.py', '.github/scripts/publish_release.py',
     '.github/scripts/release_notes.py',
 )
-HISTORICAL_IMPLEMENTATION = tuple(path for path in RELEASE_IMPLEMENTATION if path not in (
+PROVISIONER = '.github/scripts/provision_playback_inputs.py'
+PRE_PROVISIONER_IMPLEMENTATION = tuple(path for path in RELEASE_IMPLEMENTATION if path != PROVISIONER)
+HISTORICAL_IMPLEMENTATION = tuple(path for path in PRE_PROVISIONER_IMPLEMENTATION if path not in (
     '.github/scripts/release_inventory.py', '.github/scripts/release_inventory.json',
     '.github/scripts/standard_release.py', '.github/scripts/playback_build_inputs.py'))
 PACKAGE_JOB = 'Publish verified gate payload'
@@ -175,10 +177,21 @@ def require_latest_reservation(head, version, candidate):
     reservation_profile(candidate)
 
 
+def source_lacks_provisioner(sha):
+    try:
+        subprocess.check_output(['git', 'cat-file', '-e', f'{sha}^{{commit}}'], stderr=subprocess.PIPE)
+        listing = subprocess.check_output(['git', 'ls-tree', '--name-only', '--full-tree', sha, '--', PROVISIONER], stderr=subprocess.PIPE)
+        return listing == b''
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
 def matches_adapter(sha, adapter):
-    if not isinstance(adapter, dict) or set(adapter) not in (set(RELEASE_IMPLEMENTATION), set(HISTORICAL_IMPLEMENTATION)) or any(not isinstance(value, str) or re.fullmatch(r'[0-9a-f]{64}', value) is None for value in adapter.values()):
+    if not isinstance(adapter, dict) or set(adapter) not in (set(RELEASE_IMPLEMENTATION), set(PRE_PROVISIONER_IMPLEMENTATION), set(HISTORICAL_IMPLEMENTATION)) or any(not isinstance(value, str) or re.fullmatch(r'[0-9a-f]{64}', value) is None for value in adapter.values()):
         return False
     try:
+        if set(adapter) != set(RELEASE_IMPLEMENTATION) and not source_lacks_provisioner(sha):
+            return False
         if set(adapter) == set(HISTORICAL_IMPLEMENTATION) and source_profile(sha) != 'driver':
             return False
         return all(hashlib.sha256(subprocess.check_output(['git', 'show', f'{sha}:{path}'], stderr=subprocess.PIPE)).hexdigest() == digest
@@ -197,7 +210,7 @@ def trusted_workflow(sha):
             return True
     for ref in HISTORICAL_WORKFLOWS:
         try:
-            if source_profile(sha) != 'driver':
+            if source_profile(sha) != 'driver' or not source_lacks_provisioner(sha):
                 continue
             if all(subprocess.check_output(['git', 'show', f'{sha}:{path}'], stderr=subprocess.PIPE) ==
                    subprocess.check_output(['git', 'show', f'{ref}:{path}'], stderr=subprocess.PIPE)

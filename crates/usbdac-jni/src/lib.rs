@@ -549,12 +549,12 @@ pub fn player_original_id<'l>(
     run(&mut env, |_env| {
         let (owner, _, generation) = player_original_args(owner, 1, generation)?;
         let _owner_lease = player_original_lease(owner)?;
-        Ok(i64::try_from(
+        i64::try_from(
             registry::dac(dac)?
                 .dac
                 .player_original_id(owner, generation)?,
         )
-        .map_err(|_| Failure::Bad("Player original snapshot id out of range".into()))?)
+        .map_err(|_| Failure::Bad("Player original snapshot id out of range".into()))
     })
 }
 
