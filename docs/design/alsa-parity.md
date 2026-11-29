@@ -469,6 +469,33 @@ Android arm64 target check passed, and the release AAR and sample
 contain matching native libraries for all four ABIs. The AAR SHA-256
 is `a9e8020be14abdc46dd7a7172c3a5a1ef8cfbac76c13a3f5511328c0b6589f4a`.
 
+### UAC1 EP_GENERAL placement
+
+A UAC1 endpoint's Sampling Frequency Control bit (EP_GENERAL bmAttributes
+D0, UAC1 §4.6.1.2) is looked for where Linux looks
+(`parse_uac_endpoint_attributes`, `references/linux/sound/usb/stream.c`
+595-610): after the data endpoint, then after the alternate's other
+endpoint, then among the interface's descriptors before its endpoints.
+The first CS_ENDPOINT descriptor found decides.
+
+- **Playback (CLK2-3).** An EP_GENERAL of 7 bytes or more is read. One
+  that is shorter, of another subtype, or missing everywhere means no rate
+  control, as in Linux (`stream.c` 638-642). Then no rate SET is sent
+  (`clock.c` 479-480), and the descriptor-based fixed-rate and host-paced
+  admission applies. Before, such an endpoint was sent the SET and refused
+  when both requests stalled. A multi-rate asynchronous alternate with no
+  EP_GENERAL now gets no SET, so it has no rate evidence: it opens only
+  rate-unverified (with `requireVerifiedRate` off) and is refused by
+  default. Linux plays it at whatever rate the device runs.
+- **Capture (CAP-6).** A record found after the other endpoint or before the
+  endpoints is used as the data endpoint's own, so the activation proof
+  reads it. Capture keeps its stricter rules: a multi-rate alternate with
+  no record at all, or with a record that is not exactly 7 bytes, is
+  still not offered.
+- **UAC1 duplex.** The playback endpoint's record is still proved from the
+  bytes after that endpoint, so a duplex stream on a device whose playback
+  record is misplaced or oversized is refused.
+
 ### Host-paced UAC1 capture without a rate control
 
 A multi-rate adaptive UAC1 IN alternate can use the host's rate word
@@ -1299,14 +1326,19 @@ vendor matching while retaining explicit user overrides. Linux v7.3
 also extends its slow CLOCK_VALID retry from the MOTU MicroBook IIc
 to the exact older AVB/hybrid USB identity. The retry belongs after
 rate or source programming and remains bounded. Read-only discovery
-does not need to wait for a clock it has not changed. Status: the
-bounded loop (`retry_programmed_clock_validity` in
-`transport/clock.rs`) exists only under `cfg(test)`; the release
-build reads CLOCK_VALID once per attempt. Since a FALSE reading after
-programming now refuses the open (Linux `clock.c` `set_sample_rate_v2v3`
-`-ENXIO`), a rate change on these two MOTU identities that has not
-settled within the three programming attempts is refused rather than
-played through the former fixed-clock fallback.
+does not need to wait for a clock it has not changed. Status (CLK-6):
+the bounded loop (`retry_programmed_clock_validity` in
+`transport/clock.rs`, through `get_programmed_clock_validity`) runs in
+the release build under every quirk policy, for exactly `07fd:0004`
+and `07fd:0005`: after a FALSE reading once a rate or selector is
+programmed, CLOCK_VALID is read again every 100 ms, up to 50 times, and
+a failed read ends the wait, as `clock.c:209-244` does. It is in the
+default tier because, like the delay rows, it cannot make a working
+device fail: without it the FALSE reading refuses the open (Linux
+`clock.c` `set_sample_rate_v2v3` `-ENXIO`, CLK-2). One difference
+remains: Linux tests the single-rate exception before the MOTU wait,
+here the wait comes first, so a MOTU clock that always reads FALSE and
+meets that exception opens about 5 s later than on Linux.
 [Quirk table at the pinned snapshot](https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2484-L2952),
 [MOTU validity settling at the pinned snapshot](https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/clock.c#L210-L248)
 
@@ -1342,8 +1374,8 @@ The exact legacy Playback Designs profile now exposes its alternate-one
 DoP capability independently of advertised PCM and direct native DSD.
 Linux v7.3 exact RAW flags and vetoes take precedence over the pinned
 vendor defaults. The bounded post-programming validity settling for
-the two known MOTU identities is written but not in the release build
-(see the stable compatibility refresh above). Standalone UAC2 capture can try a
+the two known MOTU identities is in the release build (CLK-6, see the
+stable compatibility refresh above). Standalone UAC2 capture can try a
 verified alternate source and retain its own hand-back snapshot.
 
 Full ADC3 playback and duplex fallback can prove a fully claimed
@@ -2099,7 +2131,10 @@ applies) such a flush (`transport/iface_reset.rs`,
    (`require_verified_rate` off, or on with `SkipClockValidation`,
    `ALLOW_UNUSABLE_AFTER_SUCCESSFUL_SET` or the UAC1 `GET_SAMPLE_RATE` rule);
    DSD, DoP, a failed SET, any other device under `require_verified_rate` and
-   every stream of a device with the `RequireVerifiedRate` quirk fail;
+   every stream of a device with the `RequireVerifiedRate` quirk fail. When
+   the open had no read-back proof, a replayed SET that fails goes to the
+   same gate as a failed SET with no proof, so it fails the stream, as Linux
+   fails the prepare (`clock.c:485-492`, LIFE2-2);
 5. restarts the feedback polls with a fresh lease (the deadline measured from
    the restart, lock withheld until a new report), and lets the output loop
    retire the cancelled transfers and refill them.

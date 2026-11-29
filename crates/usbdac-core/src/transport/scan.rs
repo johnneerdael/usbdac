@@ -3257,6 +3257,10 @@ pub(super) fn parse_streaming_extra(
                                         extra[offset + 2],
                                         0,
                                     ]);
+                                    // Linux skips a zero entry (format.c:231-233, DESC-6).
+                                    if rate == 0 {
+                                        continue;
+                                    }
                                     sample_rate_ranges.push(SamplingFrequencySubrange {
                                         min: rate,
                                         max: rate,
@@ -4456,6 +4460,23 @@ mod undefined_format_tests {
             let parsed = parse_streaming_extra(0x00, &uac1(tag)).unwrap();
             assert_eq!(parsed.format_tag, tag, "wFormatTag {tag:#x} is kept");
         }
+    }
+
+    // DESC-6: Linux skips a zero entry of a UAC1 discrete rate table
+    // (references/linux/sound/usb/format.c:231-233), so 0 Hz is never a rate.
+    #[test]
+    fn uac1_zero_discrete_rates_are_skipped() {
+        let general = [7, 0x24, 1, 1, 0, 1, 0];
+        let table = [14, 0x24, 2, 1, 2, 2, 16, 2, 0, 0, 0, 0x80, 0xbb, 0];
+        let parsed = parse_streaming_extra(0x00, &[&general[..], &table[..]].concat()).unwrap();
+        assert_eq!(
+            parsed.sample_rate_ranges,
+            vec![SamplingFrequencySubrange {
+                min: 48_000,
+                max: 48_000,
+                res: 0
+            }]
+        );
     }
 
     fn pcm(bit_depth: u8) -> PlaybackFormat {

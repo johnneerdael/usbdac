@@ -250,6 +250,7 @@ pub(super) fn apply_wire_frequency(
         write_attempted: false,
         uncertain_write_seen: false,
         clock_invalid: false,
+        validity_unestablished: false,
         message,
     })
 }
@@ -277,7 +278,8 @@ pub(super) fn withhold_swap_rates_verification(outcome: ClockApplyOutcome) -> Cl
 }
 
 /// A programmed-clock result no rate fallback may soften: the clock was
-/// neither written nor proven, or it reports itself invalid at the rate.
+/// neither written nor proven, it reports itself invalid at the rate, or its
+/// validity could not be established once the rate read back.
 pub(super) fn programmed_clock_refusal(
     outcome: &ClockApplyOutcome,
     requested_hz: u32,
@@ -286,12 +288,16 @@ pub(super) fn programmed_clock_refusal(
     // which would report the readback as verified: ALSA returns -ENXIO
     // (references/linux/sound/usb/clock.c:692-694); UAC2 §5.2.5.1.2
     // (uac2_audio20.txt:5328-5329) defines FALSE as "clock invalid".
-    (!outcome.set_cur_succeeded && !outcome.clock_ok || outcome.clock_invalid).then(|| {
-        Error::ClockUnverified {
+    // CLK2-2: nor may a clock whose advertised validity read fails, which
+    // Linux also refuses with -ENXIO (clock.c:279-287 then 692-694; UAC2
+    // §5.2.5.1.2, uac2_audio20.txt:5327-5332, allows only TRUE or FALSE).
+    (!outcome.set_cur_succeeded && !outcome.clock_ok
+        || outcome.clock_invalid
+        || outcome.validity_unestablished)
+        .then(|| Error::ClockUnverified {
             requested_hz,
             reported_hz: outcome.reported_sample_rate.filter(|rate| *rate > 0),
-        }
-    })
+        })
 }
 
 /// Resolve and prove the stream's current AudioControl clock and cadence.
@@ -735,8 +741,23 @@ pub(super) fn uac1_playback_rate_profile(
                 } else {
                     &[]
                 };
-                let mut profile =
-                    uac1_rate_profile(ep.extra().unwrap_or(&[]), ep.sync_type(), ranges, rate);
+                // Where Linux looks for the EP_GENERAL descriptor
+                // (references/linux/sound/usb/stream.c:595-607): after the
+                // alternate's first endpoint, after its second, then among the
+                // interface's own descriptors. The selected data endpoint is
+                // taken as the first; the other endpoint, if any, as the second.
+                let other = alt
+                    .endpoint_descriptors()
+                    .find(|other| other.address() != candidate.endpoint_address);
+                let places = [
+                    ep.extra().unwrap_or(&[]),
+                    other
+                        .as_ref()
+                        .and_then(|other| other.extra())
+                        .unwrap_or(&[]),
+                    alt.extra(),
+                ];
+                let mut profile = uac1_rate_profile(&places, ep.sync_type(), ranges, rate);
                 if settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked {
                     let descriptor = claimed
                         .handle
@@ -810,33 +831,47 @@ fn uac1_complete_rate_descriptor(extra: &[u8]) -> bool {
     formats == 1 && generals == 1
 }
 
+/// The first CS_ENDPOINT (0x25) descriptor of a well-formed descriptor run,
+/// as `snd_usb_find_desc` finds it (references/linux/sound/usb/helper.c:31-49):
+/// a bLength under 2 or past the end stops the search.
+pub(super) fn first_cs_endpoint_descriptor(extra: &[u8]) -> Option<&[u8]> {
+    let mut at = 0;
+    while at < extra.len() {
+        let length = usize::from(extra[at]);
+        if length < 2 || length > extra.len() - at {
+            return None;
+        }
+        let d = &extra[at..at + length];
+        if d[1] == 0x25 {
+            return Some(d);
+        }
+        at += length;
+    }
+    None
+}
+
+/// Sampling Frequency Control (EP_GENERAL bmAttributes D0, Audio 1.0
+/// 4.6.1.2, uac1_audio10.txt:3151-3190; D1 is Pitch Control) of a UAC1
+/// endpoint, as `parse_uac_endpoint_attributes` reads it
+/// (references/linux/sound/usb/stream.c:595-610, 638-642). `places` are,
+/// in order, the first endpoint's extra bytes, the second endpoint's, and
+/// the interface's. The first CS_ENDPOINT descriptor found decides; one
+/// shorter than 7 bytes, of another subtype, or none at all means no rate
+/// control, so Linux sends no rate SET (clock.c:479-480) and plays (CLK2-3).
+fn uac1_sampling_control(places: &[&[u8]]) -> bool {
+    places
+        .iter()
+        .find_map(|place| first_cs_endpoint_descriptor(place))
+        .is_some_and(|d| d.len() >= 7 && d[2] == 1 && d[3] & 1 != 0)
+}
+
 fn uac1_rate_profile(
-    extra: &[u8],
+    places: &[&[u8]],
     sync: SyncType,
     ranges: &[SamplingFrequencySubrange],
     rate: u32,
 ) -> Uac1PlaybackRateProfile {
-    let mut sampling_control = None;
-    let mut at = 0;
-    let mut seen = false;
-    while at < extra.len() {
-        if extra.len() - at < 2 || extra[at] < 2 || usize::from(extra[at]) > extra.len() - at {
-            sampling_control = None;
-            break;
-        }
-        let d = &extra[at..at + usize::from(extra[at])];
-        if d[1] == 0x25 && d.get(2) == Some(&1) {
-            // Audio 1.0 4.6.1.2 EP_GENERAL is exactly seven bytes; D0
-            // advertises Sampling Frequency Control. D1 is Pitch Control.
-            if seen || d.len() != 7 {
-                sampling_control = None;
-                break;
-            }
-            seen = true;
-            sampling_control = Some(d[3] & 1 != 0);
-        }
-        at += d.len();
-    }
+    let sampling_control = Some(uac1_sampling_control(places));
     // UAC1 continuous descriptors describe inclusive integer-Hz intervals.
     // Accept historical res=0 and the parser's canonical res=1 locally;
     // do not change UAC2 RANGE singleton semantics.
@@ -925,9 +960,32 @@ fn check_uac1_write(transferred: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// The (bmRequestType, wIndex, label) forms a UAC1 endpoint Sampling
+/// Frequency Control request is sent in, in order. `direction` is
+/// `USB_DIR_OUT` for SET_CUR or `USB_DIR_IN` for GET_CUR.
+fn uac1_rate_requests(direction: u8, endpoint_address: u8) -> Vec<(u8, u16, &'static str)> {
+    // UAC1 5.2.3.2.3.1 (uac1_audio10.txt:5041-5056): SAM_FREQ_CONTROL is an
+    // endpoint request (bmRequestType 0x22/0xa2, wValue 0x0100, 3-byte LE
+    // rate, wIndex the endpoint). Linux sends exactly this form and no other
+    // (references/linux/sound/usb/clock.c:477-481 SET, 503-506 GET). CLK-9:
+    // the former fallbacks are gone. One put the interface number in wIndex
+    // bits 15..8, which USB 2.0 9.3.4 reserves for an endpoint request; the
+    // other sent the request to the interface numbered like the endpoint,
+    // an unrelated interface or entity 0. No device on record needs either.
+    // Some devices (FiiO BR13) STALL the request while the streaming alt
+    // setting is inactive; the stream-open path retries after the alt
+    // setting is live.
+    vec![(
+        direction | USB_TYPE_CLASS | USB_RECIP_ENDPOINT,
+        endpoint_address as u16,
+        "endpoint-only (Linux)",
+    )]
+}
+
 pub(super) fn set_uac1_sampling_frequency(
     handle: &DeviceHandle<Context>,
-    interface_number: u8,
+    // The request addresses the endpoint alone (CLK-9).
+    _interface_number: u8,
     endpoint_address: u8,
     sample_rate: u32,
 ) -> Result<(), String> {
@@ -940,32 +998,7 @@ pub(super) fn set_uac1_sampling_frequency(
         ((sample_rate >> 16) & 0xFF) as u8,
     ];
 
-    // UAC1 5.2.3.2.3.1: SAM_FREQ_CONTROL SET_CUR is an endpoint request
-    // (bmRequestType 0x22, wValue 0x0100, 3-byte LE rate). Real hardware
-    // disagrees on wIndex: Linux snd-usb-audio sends the endpoint address
-    // alone, while some devices require the interface in the high byte;
-    // some legacy firmware only accepts the interface-recipient hybrid. A control STALL
-    // is auto-cleared before the next SETUP, so failing forms can be tried
-    // in sequence. Some devices (FiiO BR13) STALL every form while the
-    // streaming alt setting is inactive — the stream-open path retries after
-    // the alt setting is live.
-    let encodings: [(u8, u16, &str); 3] = [
-        (
-            USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_ENDPOINT,
-            endpoint_address as u16,
-            "endpoint-only (Linux)",
-        ),
-        (
-            USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_ENDPOINT,
-            ((interface_number as u16) << 8) | endpoint_address as u16,
-            "endpoint+interface (compatibility)",
-        ),
-        (
-            USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE,
-            endpoint_address as u16,
-            "interface-recipient (legacy)",
-        ),
-    ];
+    let encodings = uac1_rate_requests(USB_DIR_OUT, endpoint_address);
 
     let mut last_error = String::new();
     for (request_type, index, label) in encodings {
@@ -1035,7 +1068,8 @@ pub(super) fn set_endpoint_pitch(
 
 pub(super) fn get_uac1_sampling_frequency(
     handle: &DeviceHandle<Context>,
-    interface_number: u8,
+    // The request addresses the endpoint alone (CLK-9).
+    _interface_number: u8,
     endpoint_address: u8,
 ) -> Result<u32, String> {
     // GET_SAMPLE_RATE, applied under every quirk policy: Linux never reads
@@ -1044,18 +1078,7 @@ pub(super) fn get_uac1_sampling_frequency(
         return Err("frequency GET_CUR omitted (GET_SAMPLE_RATE row or SkipSampleRateReadback quirk); clock remains unverified".into());
     }
     let mut data = [0u8; 3];
-    let encodings: [(u8, u16, &str); 2] = [
-        (
-            USB_DIR_IN | USB_TYPE_CLASS | USB_RECIP_ENDPOINT,
-            endpoint_address as u16,
-            "endpoint-only (Linux)",
-        ),
-        (
-            USB_DIR_IN | USB_TYPE_CLASS | USB_RECIP_ENDPOINT,
-            ((interface_number as u16) << 8) | endpoint_address as u16,
-            "endpoint+interface (compatibility)",
-        ),
-    ];
+    let encodings = uac1_rate_requests(USB_DIR_IN, endpoint_address);
 
     let mut last_error = String::new();
     for (request_type, index, label) in encodings {
@@ -1171,7 +1194,6 @@ pub(super) fn get_clock_validity(
 
 // ALSA's exact MOTU identities need bounded settling after programming. Do
 // not make read-only source discovery wait or convert transfer errors to retry.
-#[cfg(test)]
 fn retry_programmed_clock_validity(
     slow: bool,
     mut read: impl FnMut() -> Result<bool, String>,
@@ -1189,14 +1211,38 @@ fn retry_programmed_clock_validity(
     }
     Ok(valid)
 }
+/// Clock Validity once a rate or selector is programmed. Older MOTU AVB and
+/// hybrid interfaces (MicroBook IIc 07fd:0004; 1248, 624, 8A, UltraLite AVB
+/// and others 07fd:0005) read FALSE for more than 2 s while they switch rate
+/// or clock source; ALSA re-reads CLOCK_VALID every 100 ms, up to 50 times,
+/// for exactly these IDs (`uac_clock_source_is_valid_quirk`,
+/// references/linux/sound/usb/clock.c:209-244) and gives up on a failed
+/// read. CLK-6: this applies under every quirk policy. Like the delay rows
+/// of ruling 25 it cannot make a working device fail: it acts only on a
+/// FALSE reading, which refuses the stream without it (CLK-2), and it sends
+/// only the CLOCK_VALID GET_CUR the check already sends.
+fn programmed_clock_validity_for(
+    usb_id: Option<(u16, u16)>,
+    read: impl FnMut() -> Result<bool, String>,
+    wait: impl FnMut(),
+) -> Result<bool, String> {
+    let slow = matches!(usb_id, Some((0x07fd, 0x0004 | 0x0005)));
+    retry_programmed_clock_validity(slow, read, wait)
+}
 pub(super) fn get_programmed_clock_validity(
     handle: &DeviceHandle<Context>,
     control: u8,
     source: u8,
 ) -> Result<bool, String> {
-    // Shared-parity release keeps standard validity checking without the
-    // unpublished MOTU identity-specific programmed-clock settling loop.
-    get_clock_validity(handle, control, source)
+    programmed_clock_validity_for(
+        handle
+            .device()
+            .device_descriptor()
+            .ok()
+            .map(|d| (d.vendor_id(), d.product_id())),
+        || get_clock_validity(handle, control, source),
+        || std::thread::sleep(Duration::from_millis(100)),
+    )
 }
 
 pub(super) fn get_sampling_frequency_ranges(
@@ -1207,17 +1253,19 @@ pub(super) fn get_sampling_frequency_ranges(
     let request_type = USB_DIR_IN | USB_TYPE_CLASS | USB_RECIP_INTERFACE;
     let value = UAC2_CLOCK_SOURCE_SAM_FREQ_CONTROL;
     let index = (interface_number as u16) | ((clock_id as u16) << 8);
-    let mut data = [0u8; 512];
-    let transferred = match itf_timed_read_control(
-        handle,
-        request_type,
-        UAC2_REQUEST_GET_RANGE,
-        value,
-        index,
-        &mut data,
-        Duration::from_secs(1),
-    ) {
-        Ok(transferred) => transferred,
+    let data = match read_range_reply(|data| {
+        itf_timed_read_control(
+            handle,
+            request_type,
+            UAC2_REQUEST_GET_RANGE,
+            value,
+            index,
+            data,
+            Duration::from_secs(1),
+        )
+        .map_err(|error| error.to_string())
+    }) {
+        Ok(data) => data,
         // A failed transfer, not a malformed reply: Linux's fixed table for
         // the devices that do not support the request (DESC2-3).
         Err(error) => {
@@ -1232,7 +1280,37 @@ pub(super) fn get_sampling_frequency_ranges(
             )
         }
     };
-    parse_sampling_frequency_ranges(&data[..transferred])
+    parse_sampling_frequency_ranges(&data)
+}
+
+/// The whole GET_RANGE reply, read through `read` (one control transfer
+/// into the buffer it is given, returning the bytes transferred). Linux
+/// reads wNumSubRanges with a 2-byte request, then the whole 2 + 12 * n
+/// reply (references/linux/sound/usb/format.c:637-665). DESC-6: the first
+/// read here keeps its 512-byte buffer, so a reply of up to 42 subranges
+/// still takes one transfer; when the buffer came back full and the count
+/// it starts with needs more, the request is sent again with the length the
+/// count gives (at most the 16-bit wLength).
+fn read_range_reply(
+    mut read: impl FnMut(&mut [u8]) -> Result<usize, String>,
+) -> Result<Vec<u8>, String> {
+    let mut data = vec![0u8; 512];
+    let transferred = read(&mut data)?;
+    data.truncate(transferred);
+    if transferred == 512 {
+        let expected = 2 + 12 * usize::from(u16::from_le_bytes([data[0], data[1]]));
+        if expected > transferred {
+            if expected > usize::from(u16::MAX) {
+                return Err(format!(
+                    "Sampling-frequency GET_RANGE announces {expected} bytes, more than one control transfer carries"
+                ));
+            }
+            data = vec![0u8; expected];
+            let transferred = read(&mut data)?;
+            data.truncate(transferred);
+        }
+    }
+    Ok(data)
 }
 
 // UAC2 compatibility: ambiguous zero-resolution ranges expose only MIN.
@@ -1263,7 +1341,7 @@ pub(super) fn get_uac2_sampling_frequency_ranges(
 pub(super) fn parse_sampling_frequency_ranges(
     data: &[u8],
 ) -> Result<Vec<SamplingFrequencySubrange>, String> {
-    if data.len() > 512 {
+    if data.len() > usize::from(u16::MAX) {
         return Err("frequency RANGE reply exceeds bounded control buffer".into());
     }
     if data.len() < 2 {
@@ -1291,7 +1369,7 @@ pub(super) fn parse_sampling_frequency_ranges(
     let mut ranges = Vec::with_capacity(count);
     for index in 0..count {
         let offset = 2 + index * 12;
-        ranges.push(SamplingFrequencySubrange {
+        let range = SamplingFrequencySubrange {
             min: u32::from_le_bytes([
                 data[offset],
                 data[offset + 1],
@@ -1310,7 +1388,30 @@ pub(super) fn parse_sampling_frequency_ranges(
                 data[offset + 10],
                 data[offset + 11],
             ]),
-        });
+        };
+        // DESC-6: Linux reads each field as an `int` and skips a subrange
+        // with a negative field or max < min
+        // (references/linux/sound/usb/format.c:427-434), so such a triplet
+        // never publishes 0 Hz or a 2^31+ rate.
+        if range.min >= 0x8000_0000
+            || range.max >= 0x8000_0000
+            || range.res >= 0x8000_0000
+            || range.max < range.min
+        {
+            log::warn!(
+                "[USB] GET_RANGE subrange {}..{} step {} is invalid; skipped, as Linux does",
+                range.min,
+                range.max,
+                range.res
+            );
+            continue;
+        }
+        ranges.push(range);
+    }
+    if ranges.is_empty() {
+        return Err(format!(
+            "Sampling-frequency GET_RANGE returned {count} subrange(s), none valid"
+        ));
     }
 
     Ok(ranges)
@@ -1696,8 +1797,11 @@ struct ValidityFailure {
 
 /// Clock Validity after the rate is in place. An advertised control must read
 /// TRUE (or meet ALSA's single-rate exception). An unreported one is accepted
-/// on an exact frequency readback when RANGE answered, or in the
-/// malformed-descriptor fallback.
+/// on the exact frequency readback the caller already has, as ALSA assumes a
+/// source without a readable control valid (clock.c:271-274). CLK2-2: this
+/// once also required an answered RANGE, a guard the FixedClock fallback
+/// bypassed with the same readback; whether RANGE answered says nothing
+/// about validity.
 fn programmed_validity_established(
     io: &mut impl SamplingFrequencyIo,
     source: Option<Uac2ClockSource>,
@@ -1721,7 +1825,7 @@ fn programmed_validity_established(
             );
             Ok(())
         }
-        ProgrammedClockValidity::Unreported if source.is_none() || ranges.is_some() => {
+        ProgrammedClockValidity::Unreported => {
             log_info!(
                 "[USB] Clock {}: validity unreported; exact {} Hz frequency verified",
                 clock_id,
@@ -1761,6 +1865,7 @@ fn read_only_sampling_frequency(
         write_attempted: false,
         uncertain_write_seen: false,
         clock_invalid: false,
+        validity_unestablished: false,
         message: Some(message),
     };
     let current = match io.read_rate() {
@@ -1794,6 +1899,7 @@ fn read_only_sampling_frequency(
     ) {
         return ClockApplyOutcome {
             clock_invalid: failure.invalid,
+            validity_unestablished: !failure.invalid,
             ..refused(Some(current), failure.message)
         };
     }
@@ -1811,6 +1917,7 @@ fn read_only_sampling_frequency(
         write_attempted: false,
         uncertain_write_seen: false,
         clock_invalid: false,
+        validity_unestablished: false,
         message: Some("read-only sampling frequency verified by readback; no SET sent".into()),
     }
 }
@@ -1876,6 +1983,7 @@ fn program_sampling_frequency(
                 write_attempted: false,
                 uncertain_write_seen: false,
                 clock_invalid: false,
+                validity_unestablished: false,
                 message: Some(format!(
                     "Requested {} Hz is not supported by clock {} on interface {}; supported rates: {}",
                     sample_rate,
@@ -1948,6 +2056,7 @@ fn program_sampling_frequency(
                         write_attempted: false,
                         uncertain_write_seen: false,
                         clock_invalid: false,
+                        validity_unestablished: false,
                         message: Some(
                             "fixed descriptor and live clock proof; no SET required".into(),
                         ),
@@ -1982,10 +2091,14 @@ fn program_sampling_frequency(
     // Set only by the last attempt: its rate read back exact (or, on a
     // SWAP_RATES device, SET succeeded) and Clock Validity then read FALSE.
     let mut clock_invalid = false;
+    // Set only by the last attempt: its rate read back exact and Clock
+    // Validity could not be read (CLK2-2).
+    let mut validity_unestablished = false;
     let swap = swap_base_rates();
 
     for attempt in 1..=attempts {
         clock_invalid = false;
+        validity_unestablished = false;
         log::info!(
             "[USB] SET_CUR attempt {}/3: clock {} interface {} rate {}Hz",
             attempt,
@@ -2047,6 +2160,7 @@ fn program_sampling_frequency(
                 write_attempted: true,
                 uncertain_write_seen,
                 clock_invalid: false,
+                validity_unestablished: false,
                 message: Some(format!(
                     "SWAP_RATES: partner rate sent for {sample_rate} Hz; read-back {raw:?} is not rate proof, clock unverified"
                 )),
@@ -2076,6 +2190,7 @@ fn program_sampling_frequency(
                         sample_rate,
                     ) {
                         clock_invalid = failure.invalid;
+                        validity_unestablished = !failure.invalid;
                         last_readback_error = Some(failure.message);
                         continue;
                     }
@@ -2095,6 +2210,7 @@ fn program_sampling_frequency(
                         write_attempted: true,
                         uncertain_write_seen,
                         clock_invalid: false,
+                        validity_unestablished: false,
                         message: None,
                     };
                 }
@@ -2131,6 +2247,7 @@ fn program_sampling_frequency(
             // ALSA fails the open here: references/linux/sound/usb/clock.c:692-694
             // (set_sample_rate_v2v3 `validation:` returns -ENXIO).
             clock_invalid,
+            validity_unestablished,
             message: Some(match last_readback_error {
                 Some(error) if reported_sample_rate == sample_rate => error,
                 _ => format!(
@@ -2150,6 +2267,7 @@ fn program_sampling_frequency(
         write_attempted: true,
         uncertain_write_seen,
         clock_invalid,
+        validity_unestablished,
         message: Some(format!(
             "Failed to set USB clock {} on interface {} to {} Hz{}{}",
             clock_id,
@@ -3104,6 +3222,29 @@ fn finish_capture_clock_admission(
     }
 }
 
+/// The current rate of a capture plan's source, which the transaction needs
+/// both as the hand-back original and as its drift check.
+///
+/// CAP2-2, a documented limit: a source whose GET_CUR fails or reads 0 is
+/// refused even when the host waives an exact read-back
+/// (`requireVerifiedRate = false`, `AllowUnusableAfterSuccessfulSet`,
+/// `SkipClockValidation`), where playback and UAC1 capture admit it through
+/// `stream_open::rate_gate`. Linux only warns (references/linux/sound/usb/clock.c:542-546)
+/// and continues on a mismatch (clock.c:669-677). Admitting it would need a
+/// transaction with no original to hand back or drift-check, and the
+/// activation (`configure_capture_endpoint_guarded`) and duplex attachment
+/// read-backs routed through the same gate; see docs/sdk/controls.md.
+fn capture_source_original(source: u8, reading: Result<u32, String>) -> Result<u32, String> {
+    let why = match reading {
+        Ok(rate) if rate > 0 => return Ok(rate),
+        Ok(_) => "reads 0 Hz".to_string(),
+        Err(error) => format!("cannot be read ({error})"),
+    };
+    Err(format!(
+        "capture clock source {source} rate {why}; UAC 2.0 capture needs it read back exactly, which requireVerifiedRate = false does not waive"
+    ))
+}
+
 /// Prefer the current exact route, then bounded writable alternatives. The
 /// caller retains even an uncertain transaction until capture ownership ends.
 pub(super) fn select_capture_clock_route(
@@ -3154,12 +3295,16 @@ pub(super) fn select_capture_clock_route(
         if !matches!(plan.source_controls & 3, 1 | 3) {
             continue;
         }
-        let Ok(original) = get_sampling_frequency(&claimed.handle, control, plan.source_id) else {
-            continue;
+        let original = match capture_source_original(
+            plan.source_id,
+            get_sampling_frequency(&claimed.handle, control, plan.source_id),
+        ) {
+            Ok(original) => original,
+            Err(reason) => {
+                last = reason;
+                continue;
+            }
         };
-        if original == 0 {
-            continue;
-        }
         // On a SWAP_RATES device a raw GET_CUR equal to the request proves
         // nothing, so the source is always programmed.
         let mutation = swap || capture_clock_mutates(&plan, original, source_rate);
@@ -3876,6 +4021,52 @@ mod capture_clock_transaction_tests {
         restore_capture_transaction(&mut io, &plan(), frequency()).unwrap();
         assert_eq!(io.writes, ["pin"]);
     }
+    // CLK-6: ALSA's MOTU AVB settling (references/linux/sound/usb/clock.c:221-244)
+    // runs in production for exactly 07fd:0004 and 07fd:0005, and no other ID.
+    // CAP2-2 (documented limit): a UAC2 capture source whose GET_CUR fails
+    // or reads 0 cannot enter the route transaction, whatever the host's
+    // read-back opt-outs say. The refusal names that, not a missing rate.
+    #[test]
+    fn an_unreadable_capture_source_is_refused_for_its_read_back() {
+        assert_eq!(capture_source_original(10, Ok(48_000)), Ok(48_000));
+        for reading in [Ok(0), Err("Pipe error".to_string())] {
+            let reason = capture_source_original(10, reading.clone()).unwrap_err();
+            assert!(
+                reason.contains("clock source 10")
+                    && reason.contains("read back")
+                    && reason.contains("requireVerifiedRate"),
+                "{reading:?}: {reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn motu_identities_settle_clock_validity_after_programming() {
+        for usb_id in [(0x07fd, 0x0004), (0x07fd, 0x0005)] {
+            let (mut reads, mut waits) = (0, 0);
+            let valid = programmed_clock_validity_for(
+                Some(usb_id),
+                || {
+                    reads += 1;
+                    Ok(reads > 3)
+                },
+                || waits += 1,
+            );
+            assert_eq!((valid, reads, waits), (Ok(true), 4, 3), "{usb_id:04x?}");
+        }
+        for usb_id in [Some((0x07fd, 0x0006)), Some((0x07fe, 0x0004)), None] {
+            let (mut reads, mut waits) = (0, 0);
+            let valid = programmed_clock_validity_for(
+                usb_id,
+                || {
+                    reads += 1;
+                    Ok(false)
+                },
+                || waits += 1,
+            );
+            assert_eq!((valid, reads, waits), (Ok(false), 1, 0), "{usb_id:04x?}");
+        }
+    }
     #[test]
     fn motu_validity_retry_is_bounded_and_aborts_control_errors() {
         let mut reads = 0;
@@ -3910,6 +4101,91 @@ mod capture_clock_transaction_tests {
             Ok(false)
         );
         assert_eq!(waits, 0);
+    }
+}
+
+#[cfg(test)]
+mod range_reply_tests {
+    use super::*;
+
+    fn reply(triplets: &[(u32, u32, u32)]) -> Vec<u8> {
+        let mut bytes = (triplets.len() as u16).to_le_bytes().to_vec();
+        for &(min, max, res) in triplets {
+            bytes.extend_from_slice(&min.to_le_bytes());
+            bytes.extend_from_slice(&max.to_le_bytes());
+            bytes.extend_from_slice(&res.to_le_bytes());
+        }
+        bytes
+    }
+
+    // DESC-6: Linux reads wNumSubRanges, then the whole 2 + 12 * n reply
+    // (references/linux/sound/usb/format.c:637-665), so a device listing more
+    // than 42 subranges keeps its rate list.
+    #[test]
+    fn a_range_reply_longer_than_the_first_buffer_is_read_whole() {
+        let triplets: Vec<_> = (0..50u32)
+            .map(|i| (8_000 + i * 1_000, 8_000 + i * 1_000, 0))
+            .collect();
+        let device = reply(&triplets);
+        let mut lengths = Vec::new();
+        let data = read_range_reply(|buffer| {
+            lengths.push(buffer.len());
+            let n = buffer.len().min(device.len());
+            buffer[..n].copy_from_slice(&device[..n]);
+            Ok(n)
+        })
+        .unwrap();
+        assert_eq!(data, device);
+        assert_eq!(lengths, vec![512, 2 + 12 * 50]);
+        let ranges = parse_sampling_frequency_ranges(&data).unwrap();
+        assert_eq!(ranges.len(), 50);
+        // A reply that fits takes one transfer, as before.
+        let short = reply(&triplets[..3]);
+        let mut transfers = 0;
+        read_range_reply(|buffer| {
+            transfers += 1;
+            buffer[..short.len()].copy_from_slice(&short);
+            Ok(short.len())
+        })
+        .unwrap();
+        assert_eq!(transfers, 1);
+    }
+
+    // DESC-6: Linux skips a subrange with max < min or any field >= 2^31
+    // (format.c:433-434, `int` fields), so neither 0 Hz nor 4294967295 Hz is
+    // published.
+    #[test]
+    fn invalid_range_triplets_are_skipped() {
+        let ranges = parse_sampling_frequency_ranges(&reply(&[
+            (48_000, 0, 0),
+            (44_100, 44_100, 0),
+            (0x8000_0000, 0x8000_0000, 0),
+            (96_000, u32::MAX, 0),
+            (88_200, 88_200, 0x8000_0000),
+            (192_000, 192_000, 0),
+        ]))
+        .unwrap();
+        assert_eq!(
+            ranges,
+            vec![
+                SamplingFrequencySubrange {
+                    min: 44_100,
+                    max: 44_100,
+                    res: 0
+                },
+                SamplingFrequencySubrange {
+                    min: 192_000,
+                    max: 192_000,
+                    res: 0
+                },
+            ]
+        );
+        assert_eq!(
+            representative_sample_rates_from_ranges(&ranges),
+            vec![44_100, 192_000]
+        );
+        // A reply with no valid subrange is no rate information.
+        assert!(parse_sampling_frequency_ranges(&reply(&[(48_000, 0, 0)])).is_err());
     }
 }
 
@@ -4017,35 +4293,92 @@ mod uac1_playback_rate_tests {
     }
 
     #[test]
-    fn uac1_control_bit_is_endpoint_local_and_exact() {
+    fn uac1_control_bit_is_read_as_linux_reads_it() {
         assert_eq!(
-            uac1_rate_profile(&endpoint(0), SyncType::Asynchronous, &fixed(), 48_000)
+            uac1_rate_profile(&[&endpoint(0)], SyncType::Asynchronous, &fixed(), 48_000)
                 .sampling_control,
             Some(false)
         );
         assert_eq!(
-            uac1_rate_profile(&endpoint(1), SyncType::Asynchronous, &fixed(), 48_000)
+            uac1_rate_profile(&[&endpoint(1)], SyncType::Asynchronous, &fixed(), 48_000)
                 .sampling_control,
             Some(true)
         );
         // Pitch Control D1 does not imply Sampling Frequency Control D0.
         assert_eq!(
-            uac1_rate_profile(&endpoint(2), SyncType::Asynchronous, &fixed(), 48_000)
+            uac1_rate_profile(&[&endpoint(2)], SyncType::Asynchronous, &fixed(), 48_000)
                 .sampling_control,
             Some(false)
         );
-        for extra in [
-            vec![],
-            vec![6, 0x25, 1, 0, 0, 0],
-            vec![7, 0x25, 1, 0],
-            [endpoint(0), endpoint(1)].concat(),
-            vec![7, 0x25, 1, 0, 0, 0, 0, 1],
+        // A missing, short, truncated, duplicated or oversized record is read
+        // as Linux reads it (stream.c:595-610, 638-642): the first one, if
+        // at least seven bytes, decides; otherwise there is no rate control.
+        for (extra, control) in [
+            (vec![], false),
+            (vec![6, 0x25, 1, 1, 0, 0], false),
+            (vec![7, 0x25, 1, 1], false),
+            ([endpoint(0), endpoint(1)].concat(), false),
+            ([endpoint(1), endpoint(0)].concat(), true),
+            (vec![7, 0x25, 1, 0, 0, 0, 0, 1], false),
         ] {
             assert_eq!(
-                uac1_rate_profile(&extra, SyncType::Synchronous, &fixed(), 48_000).sampling_control,
-                None
+                uac1_rate_profile(&[&extra], SyncType::Synchronous, &fixed(), 48_000)
+                    .sampling_control,
+                Some(control),
+                "{extra:?}"
             );
         }
+    }
+
+    // CLK-9: Linux sends the UAC1 rate control only to the endpoint, wIndex
+    // = the endpoint address (references/linux/sound/usb/clock.c:477-481 SET,
+    // 503-506 GET; UAC1 5.2.3.2.3.1, uac1_audio10.txt:5041-5056). USB 2.0
+    // 9.3.4 reserves wIndex bits 15..8 of an endpoint request, and an
+    // interface-recipient request to the endpoint's number addresses an
+    // unrelated interface.
+    #[test]
+    fn uac1_rate_requests_are_endpoint_requests_only() {
+        assert_eq!(
+            uac1_rate_requests(USB_DIR_OUT, 0x01),
+            vec![(0x22, 0x0001, "endpoint-only (Linux)")]
+        );
+        assert_eq!(
+            uac1_rate_requests(USB_DIR_IN, 0x81),
+            vec![(0xa2, 0x0081, "endpoint-only (Linux)")]
+        );
+    }
+
+    // CLK2-3: Linux looks for the EP_GENERAL descriptor after the first
+    // endpoint, after the second ("Creamware Noah"), then in the interface's
+    // descriptors ("directly *before* the standard endpoint"), takes the first
+    // CS_ENDPOINT descriptor it finds, accepts bLength >= 7, and otherwise
+    // reads the endpoint as having no rate control
+    // (references/linux/sound/usb/stream.c:595-610, 638-642), so it sends no
+    // rate SET (clock.c:479-480).
+    #[test]
+    fn uac1_ep_general_is_found_where_linux_looks_and_missing_means_no_control() {
+        let control = |places: &[&[u8]]| {
+            uac1_rate_profile(places, SyncType::Asynchronous, &fixed(), 48_000).sampling_control
+        };
+        let set = endpoint(1);
+        let oversized = [8, 0x25, 1, 1, 0, 0, 0, 0];
+        // After the second endpoint, or before the first in the interface.
+        assert_eq!(control(&[&[], &set, &[]]), Some(true));
+        assert_eq!(control(&[&[], &[], &set]), Some(true));
+        // The first place that has one wins.
+        assert_eq!(control(&[&endpoint(0), &set, &set]), Some(false));
+        // Oversized is read as EP_GENERAL.
+        assert_eq!(control(&[&oversized, &[], &[]]), Some(true));
+        // Missing, too short or not EP_GENERAL: no rate control.
+        for first in [&[][..], &[6, 0x25, 1, 1, 0, 0], &[7, 0x25, 2, 1, 0, 0, 0]] {
+            assert_eq!(control(&[first, &[], &[]]), Some(false), "{first:?}");
+        }
+        // The other places are searched only when the first has none at all.
+        assert_eq!(control(&[&[6, 0x25, 1, 1, 0, 0], &set, &[]]), Some(false));
+        // A malformed chain hides what follows it, as snd_usb_find_desc stops.
+        assert_eq!(control(&[&[7, 0x25, 1, 1], &[], &set]), Some(true));
+        let host_paced = uac1_rate_profile(&[&[], &[], &[]], SyncType::Adaptive, &fixed(), 48_000);
+        assert!(uac1_playback_rate_verified(48_000, None, host_paced, true));
     }
 
     #[test]
@@ -4064,7 +4397,7 @@ mod uac1_playback_rate_tests {
 
     #[test]
     fn uac1_readback_overrides_descriptor_evidence_and_ack_is_not_evidence() {
-        let fixed = uac1_rate_profile(&endpoint(0), SyncType::Asynchronous, &fixed(), 48_000);
+        let fixed = uac1_rate_profile(&[&endpoint(0)], SyncType::Asynchronous, &fixed(), 48_000);
         assert!(uac1_playback_rate_verified(48_000, None, fixed, true));
         assert!(!uac1_playback_rate_verified(48_000, None, fixed, false));
         assert!(!uac1_playback_rate_verified(
@@ -4099,22 +4432,22 @@ mod uac1_playback_rate_tests {
                 res,
             }];
             for sync in [SyncType::Synchronous, SyncType::Adaptive] {
-                let profile = uac1_rate_profile(&endpoint(0), sync, &ranges, 48_000);
+                let profile = uac1_rate_profile(&[&endpoint(0)], sync, &ranges, 48_000);
                 assert!(!profile.fixed_at_request);
                 assert!(profile.host_paced_at_request);
                 assert!(uac1_playback_rate_verified(48_000, None, profile, true));
             }
             assert!(
-                !uac1_rate_profile(&endpoint(0), SyncType::Asynchronous, &ranges, 48_000)
+                !uac1_rate_profile(&[&endpoint(0)], SyncType::Asynchronous, &ranges, 48_000)
                     .host_paced_at_request
             );
             assert!(
-                !uac1_rate_profile(&endpoint(0), SyncType::Synchronous, &ranges, 192_000)
+                !uac1_rate_profile(&[&endpoint(0)], SyncType::Synchronous, &ranges, 192_000)
                     .host_paced_at_request
             );
         }
         assert!(
-            !uac1_rate_profile(&endpoint(0), SyncType::Synchronous, &[], 48_000)
+            !uac1_rate_profile(&[&endpoint(0)], SyncType::Synchronous, &[], 48_000)
                 .host_paced_at_request
         );
     }
@@ -4229,6 +4562,10 @@ mod sampling_frequency_tests {
         /// The rate GET_CUR reports after a SET, when not the one written.
         pub after_set: Option<u32>,
         pub writes: Vec<u32>,
+        /// CLOCK_VALID GET_CUR fails with this error.
+        pub validity_error: Option<String>,
+        /// GET_RANGE fails.
+        pub ranges_error: bool,
     }
     impl FakeSource {
         pub fn new(controls: u32, rates: &[u32], rate: u32) -> Self {
@@ -4248,6 +4585,8 @@ mod sampling_frequency_tests {
                 stall_set: false,
                 after_set: None,
                 writes: Vec::new(),
+                validity_error: None,
+                ranges_error: false,
             }
         }
     }
@@ -4259,6 +4598,9 @@ mod sampling_frequency_tests {
             })
         }
         fn read_ranges(&mut self) -> Result<Vec<SamplingFrequencySubrange>, String> {
+            if self.ranges_error {
+                return Err("Failed to read sampling-frequency range: Pipe error".into());
+            }
             Ok(self.ranges.clone())
         }
         fn read_rate(&mut self) -> Result<u32, String> {
@@ -4273,7 +4615,10 @@ mod sampling_frequency_tests {
             Ok(())
         }
         fn read_validity(&mut self) -> Result<bool, String> {
-            Ok(self.valid)
+            match &self.validity_error {
+                Some(error) => Err(error.clone()),
+                None => Ok(self.valid),
+            }
         }
         fn settle(&mut self, _: u64) {}
     }
@@ -4341,6 +4686,47 @@ mod sampling_frequency_tests {
                 reported_hz: Some(48_000)
             })
         ));
+    }
+
+    // CLK2-2: an exact read-back whose Clock Validity cannot be established
+    // must not reach the FixedClock fallback, which would report it verified.
+    // Linux returns -ENXIO when the advertised read fails
+    // (references/linux/sound/usb/clock.c:279-287, 692-694; UAC2 5.2.5.1.2,
+    // uac2_audio20.txt:5327-5332).
+    #[test]
+    fn programmed_clock_whose_validity_cannot_be_established_is_refused() {
+        // CLOCK_VALID advertised (0b01) but its GET_CUR stalls.
+        let mut stalled = FakeSource::new(0x07, &[44_100, 48_000], 44_100);
+        stalled.validity_error = Some("Clock Validity GET_CUR failed: Pipe error".into());
+        // CLOCK_VALID in the reserved encoding 0b10.
+        let reserved = FakeSource::new(0x0b, &[44_100, 48_000], 44_100);
+        for mut source in [stalled, reserved] {
+            let outcome = apply(&mut source, 48_000);
+            assert_eq!(source.writes.first(), Some(&48_000));
+            assert!(outcome.set_cur_succeeded && !outcome.rate_verified);
+            assert!(!outcome.clock_invalid, "{outcome:?}");
+            assert!(
+                matches!(
+                    programmed_clock_refusal(&outcome, 48_000),
+                    Some(Error::ClockUnverified {
+                        requested_hz: 48_000,
+                        reported_hz: Some(48_000)
+                    })
+                ),
+                "{outcome:?}"
+            );
+        }
+        // CLOCK_VALID not present (0b00) is assumed valid on the exact
+        // read-back (clock.c:271-274), whether or not GET_RANGE answered, on
+        // a programmable and on a read-only clock alike.
+        for (controls, ranges_error) in [(0x03, false), (0x03, true), (0x01, true)] {
+            let mut unreported = FakeSource::new(controls, &[44_100, 48_000], 48_000);
+            unreported.ranges_error = ranges_error;
+            let outcome = apply(&mut unreported, 48_000);
+            assert!(outcome.clock_ok && outcome.rate_verified, "{outcome:?}");
+            assert!(!outcome.validity_unestablished);
+            assert!(programmed_clock_refusal(&outcome, 48_000).is_none());
+        }
     }
 
     #[test]
@@ -4663,6 +5049,7 @@ mod sampling_frequency_tests {
             write_attempted: false,
             uncertain_write_seen: false,
             clock_invalid: false,
+            validity_unestablished: false,
             message: None,
         };
         let withheld = withhold_swap_rates_verification(verified);
