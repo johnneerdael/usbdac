@@ -474,6 +474,13 @@ fn feature_unit_notifications(packet: &[u8]) -> Vec<(u8, u8)> {
         .collect()
 }
 
+/// Whether an AudioStreaming alternate is one of a `protocol` status target,
+/// with its protocol byte read as the open reads it: DESC-12 plays an unknown
+/// byte as UAC1 (`references/linux/sound/usb/stream.c:1178-1184`).
+fn is_status_streaming_alt(class: u8, subclass: u8, raw_protocol: u8, protocol: u8) -> bool {
+    class == 1 && subclass == 2 && super::scan::alsa_as_protocol(raw_protocol) == protocol
+}
+
 fn capture_only_scope<'a>(
     targets: impl Iterator<Item = &'a StreamStatusTarget>,
     control: u8,
@@ -620,9 +627,12 @@ impl AudioStatus {
                                 .filter(|d| d.setting_number() == alternate);
                             let descriptor = descriptors.next()?;
                             if descriptors.next().is_some()
-                                || descriptor.class_code() != 1
-                                || descriptor.sub_class_code() != 2
-                                || descriptor.protocol_code() != 0
+                                || !is_status_streaming_alt(
+                                    descriptor.class_code(),
+                                    descriptor.sub_class_code(),
+                                    descriptor.protocol_code(),
+                                    0,
+                                )
                             {
                                 return None;
                             }
@@ -738,10 +748,12 @@ impl AudioStatus {
                         .ok_or_else(|| {
                             Error::Control("Status target streaming alternate disappeared".into())
                         })?;
-                    if descriptor.class_code() != 1
-                        || descriptor.sub_class_code() != 2
-                        || descriptor.protocol_code() != target.protocol
-                        || !claimed.claimed_interfaces.contains(&interface)
+                    if !is_status_streaming_alt(
+                        descriptor.class_code(),
+                        descriptor.sub_class_code(),
+                        descriptor.protocol_code(),
+                        target.protocol,
+                    ) || !claimed.claimed_interfaces.contains(&interface)
                     {
                         return Err(Error::Control(
                             "Invalid audio status streaming target".into(),
@@ -2061,6 +2073,28 @@ mod tests {
         target.add_data_endpoint(4, 1, 0x81);
         assert_eq!(target.streaming, vec![(3, 2), (4, 1)]);
         assert_eq!(target.data_endpoints, vec![(4, 1, 0x81)]);
+    }
+}
+
+#[cfg(test)]
+mod streaming_protocol_tests {
+    use super::*;
+
+    // DESC-12: an AudioStreaming alternate with an unknown protocol byte
+    // plays as UAC1 (stream.c:1178-1184), and the open gives its stream a
+    // UAC1 status target. The monitor must read the alternate the same way,
+    // or it refuses that target and ends the stream.
+    #[test]
+    fn a_status_target_reads_the_streaming_protocol_as_the_open_does() {
+        for raw in [0x00, 0x01, 0x10, 0xff] {
+            assert!(is_status_streaming_alt(1, 2, raw, 0), "{raw:#x}");
+            assert!(!is_status_streaming_alt(1, 2, raw, 0x20), "{raw:#x}");
+        }
+        assert!(is_status_streaming_alt(1, 2, 0x20, 0x20));
+        assert!(is_status_streaming_alt(1, 2, 0x30, 0x30));
+        assert!(!is_status_streaming_alt(1, 2, 0x20, 0));
+        assert!(!is_status_streaming_alt(1, 1, 0, 0));
+        assert!(!is_status_streaming_alt(0xff, 2, 0, 0));
     }
 }
 
