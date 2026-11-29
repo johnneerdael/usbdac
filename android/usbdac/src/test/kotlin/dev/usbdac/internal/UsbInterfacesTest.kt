@@ -104,9 +104,11 @@ class UsbInterfacesTest {
     }
 
     @Test
-    fun djmS11ClaimsOnlyItsSplitOutputAndInputInterfaces() {
+    fun djmS11ClaimsItsMixerCardInterfaceAndItsSplitOutputAndInputInterfaces() {
         // quirks-table.h:3616-3682: the standard mixer on 0, OUT 0x01 on 1, IN 0x82 on 2, an
-        // ignored AudioControl on 3, MIDI on 4 and HID on 5.
+        // ignored AudioControl on 3, MIDI on 4 and HID on 5. snd-usb-audio builds the card on 0
+        // and attaches 1-5 to it as USB_AUDIO_IFACE_UNUSED (quirks.c:58-69), whose disconnect does
+        // nothing (card.c:1137-1138): only taking 0 tears the card down, so 0 is claimed first.
         val mixer = InterfaceInfo(0, 0, 0xff, 0, false)
         val outputIdle = InterfaceInfo(1, 0, 0xff, 0, false)
         val output = InterfaceInfo(1, 1, 0xff, 0, true)
@@ -119,17 +121,23 @@ class UsbInterfacesTest {
         assertFalse(isVendorPcmCandidate(0x08e4, 0x0037))
         assertFalse(isVendorPcmCandidate(0x2b73, 0x0038))
         val plan = planVendorPcmClaims(interfaces, 0x2b73, 0x0037)!!
-        assertEquals(emptyList<Int>(), plan.controlIds)
-        assertEquals(listOf(1, 2), plan.allIds)
-        assertEquals(setOf(1, 2), plan.vendorPrimaryIds)
+        assertEquals(listOf(0), plan.controlIds)
+        assertEquals(listOf(1, 2), plan.streamingIds)
+        assertEquals(listOf(0, 1, 2), plan.allIds)
+        assertEquals(setOf(0, 1, 2), plan.vendorPrimaryIds)
         assertTrue(hasConfigurationCapture(interfaces, 0x2b73, 0x0037))
-        fun plan(values: List<InterfaceInfo> = interfaces, ids: List<Int> = listOf(1, 2)) =
+        fun plan(values: List<InterfaceInfo> = interfaces, ids: List<Int> = listOf(0, 1, 2)) =
             planVendorPcmClaims(values, 0x2b73, 0x0037, ids)
-        for (ids in listOf(emptyList(), listOf(0), listOf(1), listOf(2), listOf(0, 1), listOf(0, 1, 2), listOf(1, 1, 2))) {
+        for (ids in listOf(emptyList(), listOf(0), listOf(1), listOf(2), listOf(1, 2), listOf(0, 1), listOf(0, 2),
+            listOf(0, 1, 1, 2), listOf(0, 1, 2, 3), listOf(0, 1, 2, 4))) {
             assertNull(plan(ids = ids))
         }
-        assertEquals(listOf(1, 2), plan(ids = listOf(2, 1))!!.allIds)
-        assertEquals(listOf(1, 2), plan(interfaces + input.copy(alternateSetting = 2))!!.allIds)
+        assertEquals(listOf(0, 1, 2), plan(ids = listOf(2, 1, 0))!!.allIds)
+        assertEquals(listOf(0, 1, 2), plan(interfaces + input.copy(alternateSetting = 2))!!.allIds)
+        // The class of interface 0 is not in the pinned source: any class is the card interface.
+        assertEquals(listOf(0, 1, 2), plan(interfaces - mixer + control(0))!!.allIds)
+        // Without interface 0 the composite builds the card elsewhere; this model does not apply.
+        assertNull(plan(interfaces - mixer))
         assertNull(plan(interfaces.filterNot { it.id == 2 }))
         assertNull(plan(interfaces + input))
         assertNull(plan(interfaces + inputIdle))

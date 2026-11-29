@@ -223,9 +223,10 @@ class UsbHandBackTest {
     }
 
     @Test
-    fun aDjmS11SessionGivesBackTheMixerCardBeforeItsStreamingInterfaces() {
-        // quirks-table.h:3616-3682 is a USB_DEVICE composite: snd-usb-audio probes the standard
-        // mixer on interface 0 as the card and claims 1-5 into it (quirks.c:37-72).
+    fun aDjmS11SessionGivesBackItsStreamsBeforeTheMixerCardInterface() {
+        // quirks-table.h:3616-3682 is a USB_DEVICE composite: snd-usb-audio builds the card on
+        // the standard mixer, interface 0, and claims 1-5 into it (quirks.c:37-72). The session
+        // claims 0 (which tears the card down, card.c:1103-1130), then 1 and 2.
         val s11 = listOf(
             InterfaceInfo(0, 0, vendor, 0, false),
             InterfaceInfo(1, 0, vendor, 0, false), InterfaceInfo(1, 1, vendor, 0, true),
@@ -233,13 +234,23 @@ class UsbHandBackTest {
             control(3), midi(4, vendor), hid(5),
         )
         val plan = planVendorPcmClaims(s11, 0x2b73, 0x0037)!!
-        val claimed = s11.filter { it.id in plan.allIds && it.alternateSetting == 0 }
-        // The mixer primary, the ignored AudioControl and the MIDI secondary are freed; HID is
-        // never asked about; the session's own streaming interfaces go last, input first.
+        val claimed = plan.allIds.map { id -> s11.first { it.id == id && it.alternateSetting == 0 } }
+        assertEquals(listOf(0, 1, 2), claimed.map { it.id })
+        // The ignored AudioControl and the MIDI secondary, left bound to the torn-down card, are
+        // freed first; HID is never asked about. Then the streams go back, input first, each reset
+        // to alternate 0, and the mixer interface goes last, as AudioControl does (a vendor-class
+        // interface is reset to alternate 0 like any other, as the Scarlett routing one is).
         assertEquals(
-            listOf(detach(0), detach(3), detach(4), releaseDetached(4), releaseDetached(0), releaseDetached(3),
-                reset(2), release(2), reset(1), release(1)),
+            listOf(detach(3), detach(4), releaseDetached(4), releaseDetached(3),
+                reset(2), release(2), reset(1), release(1), reset(0), release(0)),
             planHandBack(claimed, s11, plan.vendorPrimaryIds, alsa),
+        )
+        // Only what snd-usb-audio holds is taken: another app's MIDI and an unreadable answer are left.
+        val drivers = mapOf(3 to InterfaceDriver.Unknown("refused"), 4 to InterfaceDriver.Bound("usbfs"))
+        assertEquals(
+            listOf(skip(3, "driver unknown: refused"), skip(4, "held by usbfs"),
+                reset(2), release(2), reset(1), release(1), reset(0), release(0)),
+            planHandBack(claimed, s11, plan.vendorPrimaryIds) { drivers.getValue(it) },
         )
     }
 

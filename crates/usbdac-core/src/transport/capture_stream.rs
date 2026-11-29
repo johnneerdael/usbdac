@@ -1998,6 +1998,9 @@ pub(super) fn configure_capture_endpoint_guarded(
             claimed
                 .ensure_interface_claimed(interface)
                 .map_err(Error::Claim)?;
+        }
+        // The card interface carries no stream; only the PCM interfaces move.
+        for interface in profile.stream_interfaces() {
             claimed
                 .set_alternate_setting(interface, 0)
                 .map_err(Error::Claim)?;
@@ -4463,6 +4466,7 @@ pub(super) mod tests {
                 input_alt_setting: 1,
                 requires_output_for_capture: false,
                 input_carries_pcm: true,
+                card_interface: None,
                 rates: &[48_000],
                 rate_control: false,
                 speed: Speed::High,
@@ -4514,6 +4518,7 @@ pub(super) mod tests {
             input_alt_setting: 1,
             requires_output_for_capture: true,
             input_carries_pcm: true,
+            card_interface: None,
             rates: &[44_100],
             rate_control: false,
             speed: Speed::High,

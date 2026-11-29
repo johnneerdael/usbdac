@@ -37,6 +37,11 @@ pub(super) struct VendorPcm {
     pub(super) requires_output_for_capture: bool,
     /// False when the IN pipe carries dummy frames solely for output pacing.
     pub(super) input_carries_pcm: bool,
+    /// An interface the session claims, with no stream on it, because the
+    /// snd-usb-audio card is built on it and only its disconnect tears the
+    /// card down (the DJM-S11 mixer, [`prove_djm_s11`]). `None` when the
+    /// streaming interfaces are the card's own.
+    pub(super) card_interface: Option<u8>,
     pub(super) rates: &'static [u32],
     pub(super) rate_control: bool,
     pub(super) speed: Speed,
@@ -193,6 +198,21 @@ fn pioneer_model(vendor: u16, product: u16) -> Option<PioneerModel> {
 const DJM_S11_OUTPUT: (u8, u8, u16) = (1, 0x01, 14);
 const DJM_S11_INPUT: (u8, u8, u16) = (2, 0x82, 10);
 const DJM_S11_RATES: &[u32] = &[48_000];
+/// The composite's `QUIRK_DATA_STANDARD_MIXER(0)`. The USB core adds a
+/// configuration's interfaces in order (`drivers/usb/core/message.c`, not in
+/// the pinned references), so `usb_audio_probe` creates the card on interface
+/// 0 and records only it in `chip->intf` (`card.c:1069-1071`);
+/// `create_composite_quirk` then claims 1-5 with `USB_AUDIO_IFACE_UNUSED`
+/// (`quirks.c:58-69`), whose disconnect returns at once (`card.c:1137-1138`).
+/// So detaching 1 and 2 leaves the card, its PCM and endpoints up. Detaching
+/// 0 runs `__usb_audio_disconnect`: `snd_card_disconnect` and
+/// `usb_audio_disconnect_components`, which release the PCM streams, the
+/// endpoints, the MIDI of interface 4 and the mixer (`card.c:885-917`,
+/// `1103-1130`). That happens on the chip's first primary disconnect, so it
+/// holds as well after a hand-back has rebuilt the card one interface at a
+/// time and 0 is one of several primaries (`card.c:1112-1119`). Interfaces 3
+/// and 5 are ignored by the quirk and 4 holds no stream: not claimed.
+const DJM_S11_CARD_INTERFACE: u8 = 0;
 
 fn is_djm_s11(vendor: u16, product: u16) -> bool {
     (vendor, product) == (0x2b73, 0x0037)
@@ -325,6 +345,7 @@ fn prove(
         input_alt_setting: 1,
         requires_output_for_capture: false,
         input_carries_pcm: model.input_carries_pcm,
+        card_interface: None,
         rates: model.rates,
         rate_control: model.rate_control,
         speed,
@@ -438,6 +459,7 @@ fn prove_roland(
         input_alt_setting: 1,
         requires_output_for_capture: true,
         input_carries_pcm: true,
+        card_interface: None,
         rates: &[44_100],
         rate_control: false,
         speed,
@@ -461,6 +483,8 @@ fn prove_roland(
 ///   capture clock is slaved to playback, so capture runs the OUT pipe
 ///   (`requires_output_for_capture`), as for the Roland pair.
 /// - It is not in the DJM rate-request or arm lists (`quirks.c:2114-2125`).
+/// - The session also claims the mixer interface 0, which holds the kernel
+///   card ([`DJM_S11_CARD_INTERFACE`]), and claims it first.
 fn prove_djm_s11(speed: Speed, alts: &[AlternateShape]) -> Result<Option<VendorPcm>, String> {
     let invalid =
         || "DJM-S11 vendor PCM descriptor geometry does not match the proven profile".to_string();
@@ -485,6 +509,12 @@ fn prove_djm_s11(speed: Speed, alts: &[AlternateShape]) -> Result<Option<VendorP
     }
     // 14 channels of S24_3LE at 48 kHz exceed a full-speed packet.
     if speed != Speed::High {
+        return Err(invalid());
+    }
+    // The card interface must exist: without it the composite builds the card
+    // on whichever interface probes first (card.c:929-1077; a missing quirk
+    // interface is skipped, quirks.c:46-49), a topology not modelled here.
+    if !alts.iter().any(|a| a.interface == DJM_S11_CARD_INTERFACE) {
         return Err(invalid());
     }
     let endpoint =
@@ -557,6 +587,7 @@ fn prove_djm_s11(speed: Speed, alts: &[AlternateShape]) -> Result<Option<VendorP
         input_alt_setting: 1,
         requires_output_for_capture: true,
         input_carries_pcm: true,
+        card_interface: Some(DJM_S11_CARD_INTERFACE),
         rates: DJM_S11_RATES,
         rate_control: false,
         speed,
@@ -638,7 +669,18 @@ impl VendorPcm {
             })
     }
 
+    /// Every interface the session must hold, in claim order: the card
+    /// interface first, so the kernel card is gone before its streaming
+    /// interfaces change hands, then the streaming interfaces.
     pub(super) fn claimed_interfaces(&self) -> Vec<u8> {
+        self.card_interface
+            .into_iter()
+            .chain(self.stream_interfaces())
+            .collect()
+    }
+
+    /// The interfaces whose alternate settings carry the PCM streams.
+    pub(super) fn stream_interfaces(&self) -> Vec<u8> {
         let mut interfaces = vec![self.interface_number];
         if self.input_interface_number != self.interface_number {
             interfaces.push(self.input_interface_number);
@@ -817,7 +859,7 @@ pub(super) fn program_rate(
             "vendor PCM identity, configuration or profile changed before rate programming".into(),
         ));
     }
-    for interface in profile.claimed_interfaces() {
+    for interface in profile.stream_interfaces() {
         if !claimed.active_interfaces.lock().contains(&interface) {
             return Err(Error::InvalidState(
                 "vendor PCM interface is not active for rate programming".into(),
@@ -927,6 +969,7 @@ mod tests {
             );
             assert!(p.rate_control && p.input_carries_pcm);
             assert_eq!(p.claimed_interfaces(), vec![0]);
+            assert_eq!((p.card_interface, p.stream_interfaces()), (None, vec![0]));
             for rate in rates {
                 let bytes = rate.to_le_bytes();
                 assert_eq!(
@@ -959,6 +1002,7 @@ mod tests {
         );
         assert!(p.rate_control && p.input_carries_pcm);
         assert_eq!(p.claimed_interfaces(), vec![0]);
+        assert_eq!((p.card_interface, p.stream_interfaces()), (None, vec![0]));
         let bytes = 44_100u32.to_le_bytes();
         assert_eq!(
             rate_request(&p, 44_100).unwrap(),
@@ -1099,6 +1143,7 @@ mod tests {
             assert_eq!(p.input_carries_pcm, carries_pcm);
             assert!(!p.requires_output_for_capture);
             assert_eq!(p.claimed_interfaces(), vec![0]);
+            assert_eq!((p.card_interface, p.stream_interfaces()), (None, vec![0]));
             let c = p.candidate(1);
             assert_eq!(
                 (c.subslot_size, c.bit_resolution, c.sample_rates.as_slice()),
@@ -1302,6 +1347,10 @@ mod tests {
             assert!(p.requires_output_for_capture);
             assert!(p.input_carries_pcm);
             assert_eq!(p.claimed_interfaces(), vec![0, 1]);
+            assert_eq!(
+                (p.card_interface, p.stream_interfaces()),
+                (None, vec![0, 1])
+            );
             assert!(p.claims_match(&[0, 1]));
             assert!(p.claims_match(&[1, 0]));
             for mismatch in [
@@ -1462,6 +1511,10 @@ mod tests {
         });
         let p = prove(0x0582, 0x012f, Speed::High, &alts).unwrap().unwrap();
         assert_eq!(p.claimed_interfaces(), vec![0, 1]);
+        assert_eq!(
+            (p.card_interface, p.stream_interfaces()),
+            (None, vec![0, 1])
+        );
         assert_eq!(p.input.max_packet_bytes, 168);
         alts.push(AlternateShape {
             interface: 1,
@@ -1498,6 +1551,7 @@ mod tests {
                 (0, 1, 1, 0x82)
             );
             assert_eq!(p.claimed_interfaces(), vec![0]);
+            assert_eq!((p.card_interface, p.stream_interfaces()), (None, vec![0]));
             assert!(p.claims_match(&[0]));
             assert!(!p.claims_match(&[0, 0]));
             assert!(!p.claims_match(&[0, 1]));
@@ -1680,9 +1734,27 @@ mod tests {
         assert!(!p.rate_control);
         assert!(rate_request(&p, 48_000).is_err());
         assert!(arm_requests(&p).is_empty());
-        assert_eq!(p.claimed_interfaces(), vec![1, 2]);
-        assert!(p.claims_match(&[1, 2]) && p.claims_match(&[2, 1]));
-        for mismatch in [&[0][..], &[1][..], &[2][..], &[0, 1, 2][..], &[1, 1][..]] {
+        // The card is built on interface 0 (the composite's standard mixer) and
+        // 1-5 are attached to it as USB_AUDIO_IFACE_UNUSED (quirks.c:37-72), so
+        // only a disconnect of interface 0 tears the card down (card.c:1132-1141).
+        // The mixer is claimed first; streams change alternates on 1 and 2 only.
+        assert_eq!(p.card_interface, Some(0));
+        assert_eq!(p.claimed_interfaces(), vec![0, 1, 2]);
+        assert_eq!(p.stream_interfaces(), vec![1, 2]);
+        for claims in [&[0, 1, 2][..], &[2, 1, 0][..], &[1, 0, 2][..]] {
+            assert!(p.claims_match(claims));
+        }
+        for mismatch in [
+            &[0][..],
+            &[1][..],
+            &[2][..],
+            &[1, 2][..],
+            &[0, 1][..],
+            &[0, 2][..],
+            &[0, 1, 2, 3][..],
+            &[0, 1, 2, 4][..],
+            &[0, 1, 1][..],
+        ] {
             assert!(!p.claims_match(mismatch));
         }
         let c = p.candidate(1);
@@ -1727,7 +1799,7 @@ mod tests {
         for speed in [Speed::Unknown, Speed::Full, Speed::Super] {
             assert!(prove(0x2b73, 0x0037, speed, &djm_s11_geometry()).is_err());
         }
-        for mutation in 0..22 {
+        for mutation in 0..23 {
             let mut alts = djm_s11_geometry();
             match mutation {
                 0 => alts[0].class = 1,
@@ -1767,6 +1839,10 @@ mod tests {
                 // profile does not model.
                 19 => alts[1].protocol = 0x20,
                 20 => alts[3].protocol = 0x30,
+                // Without interface 0 the composite builds the card on the
+                // first interface it probes (card.c:929-1077, quirks.c:46-49),
+                // a topology this model does not claim for.
+                21 => alts.retain(|a| a.interface != 0),
                 _ => alts.retain(|a| a.interface != 2),
             }
             assert!(

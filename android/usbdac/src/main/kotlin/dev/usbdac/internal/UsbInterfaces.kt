@@ -31,7 +31,8 @@ internal data class InterfaceInfo(
 
 /**
  * Which interface numbers the library needs claimed: AudioControl and playback AudioStreaming.
- * [vendorPrimaryIds] are the vendor PCM interfaces among them that snd-usb-audio's quirks table
+ * For a vendor PCM plan, [controlIds] is the interface holding the kernel card but no stream (the
+ * DJM-S11 mixer), claimed before the streaming interfaces. [vendorPrimaryIds] are the vendor PCM interfaces among them that snd-usb-audio's quirks table
  * binds as a card primary, so the hand-back treats them as it treats AudioControl ([planHandBack]).
  */
 internal data class ClaimPlan(
@@ -61,17 +62,34 @@ private fun isProgrammedPioneerMixer(vendorId: Int, productId: Int): Boolean =
 /** DJM-S11 (CAP-V2): OUT on interface 1, IN on interface 2 (quirks-table.h:3616-3682). */
 private fun isDjmS11(vendorId: Int, productId: Int): Boolean = vendorId == 0x2b73 && productId == 0x0037
 
+/**
+ * The DJM-S11's standard mixer, `QUIRK_DATA_STANDARD_MIXER(0)`: snd-usb-audio builds the card on
+ * it and records only it in `chip->intf` (`references/linux/sound/usb/card.c:1069-1071`), and its
+ * composite claims 1-5 with `USB_AUDIO_IFACE_UNUSED` (`quirks.c:58-69`), whose disconnect returns
+ * at once (`card.c:1137-1138`). So the session claims it, first, to take the card and its streams
+ * down (`card.c:1103-1130`); the native profile's `card_interface`.
+ */
+private const val DJM_S11_CARD_INTERFACE = 0
+
 /** Output on the first interface, input on the second, one endpoint each. */
 private fun isSplitVendorPair(vendorId: Int, productId: Int): Boolean = vendorId == 0x0582 || isDjmS11(vendorId, productId)
 
 private fun vendorPcmInterfaceIds(vendorId: Int, productId: Int): List<Int>? = when {
     vendorId == 0x2b73 && productId in listOf(0x0017, 0x001b) || isPioneerController(vendorId, productId) || isProgrammedPioneerMixer(vendorId, productId) -> listOf(0)
     vendorId == 0x0582 && productId in listOf(0x0120, 0x012f) -> listOf(0, 1)
-    isDjmS11(vendorId, productId) -> listOf(1, 2)
+    isDjmS11(vendorId, productId) -> listOf(DJM_S11_CARD_INTERFACE, 1, 2)
     else -> null
 }
 
-/** Corroborate the exact native-proven interface set without claiming neighboring MIDI/control interfaces. */
+/** The claimed interface that holds the snd-usb-audio card but no stream, if the model has one. */
+private fun vendorPcmCardInterface(vendorId: Int, productId: Int): Int? =
+    DJM_S11_CARD_INTERFACE.takeIf { isDjmS11(vendorId, productId) }
+
+/**
+ * Corroborate the exact native-proven interface set without claiming neighboring MIDI/control
+ * interfaces. The DJM-S11 card interface 0 is part of that set: only its presence is checked,
+ * since the pinned source does not give its class.
+ */
 internal fun planVendorPcmClaims(
     interfaces: List<InterfaceInfo>,
     vendorId: Int,
@@ -80,14 +98,18 @@ internal fun planVendorPcmClaims(
 ): ClaimPlan? {
     val expected = vendorPcmInterfaceIds(vendorId, productId) ?: return null
     if (interfaceIds.distinct().size != interfaceIds.size || interfaceIds.sorted() != expected) return null
+    val card = vendorPcmCardInterface(vendorId, productId)
+    // The card interface carries no stream; it must only exist (the native proof requires it).
+    if (card != null && interfaces.none { it.id == card }) return null
+    val streams = expected.filter { it != card }
     val split = isSplitVendorPair(vendorId, productId)
-    for (id in expected) {
+    for (id in streams) {
         val requiredAlternatesOnly = split || isPioneerController(vendorId, productId) || isProgrammedPioneerMixer(vendorId, productId)
         val alternates = interfaces.filter { it.id == id && (!requiredAlternatesOnly || it.alternateSetting in 0..1) }
         if (alternates.size != 2 || alternates.any { it.interfaceClass != 0xff }) return null
         if (alternates.none { it.alternateSetting == 0 && !it.hasIsochronousIn && !it.hasIsochronousOut }) return null
-        val output = !split || id == expected[0]
-        val input = !split || id == expected[1]
+        val output = !split || id == streams[0]
+        val input = !split || id == streams[1]
         if (alternates.none { it.alternateSetting == 1 && it.hasIsochronousOut == output && it.hasIsochronousIn == input }) return null
     }
     // LIFE2-4: each is an interface a quirks-table row matches, which usb_audio_probe binds as a
@@ -96,9 +118,9 @@ internal fun planVendorPcmClaims(
     // OCTA-CAPTURE 0582:0120 and QUAD-CAPTURE 0582:012f rows are USB_DEVICE
     // (quirks-table.h:1245, 1392), which match every interface of the device. So is the DJM-S11
     // 2b73:0037 row (quirks-table.h:3620): its composite probes the standard mixer on interface 0
-    // as the card and claims 1-5 into it (quirks.c:37-72), so the hand-back frees interface 0
-    // with the other vendor-class interfaces before these two.
-    return ClaimPlan(emptyList(), expected, vendorPrimaryIds = expected.toSet())
+    // as the card and claims 1-5 into it (quirks.c:37-72), so the session claims interface 0
+    // first and the hand-back gives it back last, as AudioControl.
+    return ClaimPlan(listOfNotNull(card), streams, vendorPrimaryIds = expected.toSet())
 }
 
 /**
@@ -457,8 +479,10 @@ private fun InterfaceInfo.isCardSecondary(): Boolean =
  * vendor-class interfaces only); the Roland OCTA-CAPTURE `0582:0120`, QUAD-CAPTURE `0582:012f` and
  * DJM-S11 `2b73:0037` rows are `USB_DEVICE` (`quirks-table.h:1245`, `1392`, `3620`), which match
  * every interface of the device. The DJM-S11's streaming interfaces 1 and 2 are composite
- * secondaries of the mixer card on interface 0 (`quirks.c:37-72`), so claiming them leaves that
- * card up; the hand-back still frees interface 0 with the other vendor-class interfaces. Any other
+ * secondaries of the mixer card on interface 0 (`quirks.c:37-72`), so its session claims
+ * interface 0 as well, first, and gives it back last; claiming 1 and 2 alone would leave that card
+ * up. Its ignored AudioControl 3 and MIDI 4 stay bound to the torn-down card and are freed by
+ * the detach below; HID 5 is not touched. Any other
  * interface probed into that chip (a class AudioControl or MIDI function, another vendor
  * interface) keeps it in the shutdown state, and the reprobe of the released vendor interface is
  * refused (`card.c:964-968`). So those sessions run the same detach, over AudioControl, card
