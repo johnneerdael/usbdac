@@ -73,14 +73,17 @@ def stable_tags(*options):
 # The sealed package and its source examples must carry the selected version.
 # Every tracked document naming a crate, Maven or AAR coordinate belongs here.
 VERSIONED_DOCS = {
-    "README.md": ["usbdac-core@{version}"],
+    "README.md": ["usbdac-core@{version}", "{version}+"],
     "crates/usbdac-core/README.md": ["usbdac-core@{version}"],
-    "docs/API.md": ["usbdac-core@{version}"],
+    "docs/API.md": ["usbdac-core@{version}", "available from **{version}**"],
     "docs/sdk/guide-rust.md": ["usbdac-core@{version}"],
     "docs/sdk/index.md": ["This guide covers usbdac {version}."],
     "docs/sdk/getting-started.md": [
         "dev.usbdac:usbdac:{version}", "dev.usbdac:usbdac-media3:{version}", "usbdac-{version}.aar", "v{version})",
         "[{version} release]",
+    ],
+    "docs/sdk/passage-profiles.md": [
+        "dev.usbdac:usbdac:{version}", "from **{version}**",
     ],
 }
 
