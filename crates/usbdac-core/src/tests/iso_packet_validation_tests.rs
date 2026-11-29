@@ -515,6 +515,9 @@ fn max_packets_only_fills_every_packet_and_counts_its_audio() {
         packet_sizes.iter().all(|&size| size == 300),
         "{packet_sizes:?}"
     );
+    // The feedback trace's applied rate is what the packets carry, not the
+    // report that no longer sizes them (ISO2 ExplicitFeedbackRate).
+    assert_eq!(scheduler.applied_feedback_frames_per_packet(), Some(50.0));
 
     let acceptance = PacketAcceptance::new(44_100, 1_000, 6).with_fill_max(300);
     assert_eq!(acceptance.legal_sizes(), [300, 300]);

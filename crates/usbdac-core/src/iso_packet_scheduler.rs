@@ -244,8 +244,16 @@ impl IsoPacketScheduler {
         self.feedback_smoothing
     }
 
+    /// The frames per packet the adopted feedback report sizes, or, on a
+    /// MaxPacketsOnly endpoint (ISO-6), the filled frames every packet
+    /// carries instead: the report is still adopted, but it no longer sizes
+    /// the packets.
     pub(crate) fn applied_feedback_frames_per_packet(&self) -> Option<f64> {
-        self.feedback_frames_per_packet
+        let feedback = self.feedback_frames_per_packet?;
+        Some(match self.fill_max_bytes {
+            Some(bytes) if self.bytes_per_frame > 0 => (bytes / self.bytes_per_frame) as f64,
+            _ => feedback,
+        })
     }
 
     pub(crate) fn packets_per_transfer(&self) -> usize {
