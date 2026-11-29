@@ -287,7 +287,20 @@ fn prepare_iso_transfer_payload_held(
         } else {
             total_samples.max(runtime_stats.start_threshold_samples)
         };
-        let held = force_held || paused || guard.awaiting_refill(refill_samples);
+        // ISO2-3 / FMT2-4: a DoP refill after a flush the output loop has not
+        // handled yet would stamp new-position music as if the old frames it
+        // is about to cancel had played. Hold it instead: held silence of the
+        // new epoch is cancelled with them (`with_held_dop_transfers`) and
+        // prepared again from the rewound phase, and no music is consumed.
+        // Linux needs no such hold: it never cancels queued URBs and stamps
+        // at fill time (references/linux/sound/usb/pcm.c:1446-1457).
+        let handled_epoch = runtime_stats
+            .dop_handled_flush_epoch
+            .load(Ordering::Acquire);
+        let flush_unhandled = dsd_transport == DsdTransportMode::DoP
+            && handled_epoch != u64::MAX
+            && guard.flush_epoch() != handled_epoch;
+        let held = force_held || paused || flush_unhandled || guard.awaiting_refill(refill_samples);
         let (underrun, held, music_samples) = if held {
             guard.fill_wire_silence(&mut packet_samples, dsd_transport);
             (false, true, 0)
@@ -1419,6 +1432,17 @@ pub(super) fn run_usb_output_loop(
         capture.is_none() && candidate.implicit_feedback.is_none() && !playback_first,
     );
     let mut logged_play_out_without_reset = false;
+    // Only a flush that cancels the bus breaks the DoP phase (`dop_phase`).
+    let dop_holds_unhandled_flush = dop_stream
+        && matches!(
+            flush_mode,
+            FlushRestart::CancelStale | FlushRestart::ResetInterface
+        );
+    if dop_holds_unhandled_flush {
+        runtime_stats
+            .dop_handled_flush_epoch
+            .store(handled_flush_epoch, Ordering::Release);
+    }
 
     let priming_target = runtime_stats.start_threshold_samples;
     log_info!(
@@ -1957,6 +1981,13 @@ pub(super) fn run_usb_output_loop(
         let flush_epoch = runtime_stats.flush_epoch.load(Ordering::Acquire);
         if flush_epoch != handled_flush_epoch {
             handled_flush_epoch = flush_epoch;
+            if dop_holds_unhandled_flush {
+                // Refills from here on see the flush handled: this pass
+                // cancels and the rewind holds them until the phase is known.
+                runtime_stats
+                    .dop_handled_flush_epoch
+                    .store(flush_epoch, Ordering::Release);
+            }
             if flush_mode == FlushRestart::PlayOutWithoutReset && !logged_play_out_without_reset {
                 logged_play_out_without_reset = true;
                 if reset_tier == InterfaceResetTier::PlayOut {

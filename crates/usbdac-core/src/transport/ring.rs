@@ -36,6 +36,12 @@ pub(crate) struct RuntimeStats {
     pub(crate) transport_loss_latched: AtomicBool,
     /// Bumped, with the ring lock held, each time the ring is flushed.
     pub(crate) flush_epoch: AtomicU64,
+    /// ISO2-3 / FMT2-4: on a DoP stream whose flush cancels the transfers on
+    /// the bus, the last flush epoch the output loop has handled; `u64::MAX`
+    /// (no hold) otherwise. A DoP transfer filled in a later epoch is held
+    /// silence, so no new-position music is stamped before the loop has
+    /// cancelled and rewound (`dop_phase`).
+    pub(crate) dop_handled_flush_epoch: AtomicU64,
     /// Music frames the DAC has taken in `played_epoch`.
     pub(crate) played_music_frames: AtomicU64,
     /// The flush epoch `played_music_frames` counts in. When it lags
@@ -189,6 +195,7 @@ impl RuntimeStats {
             data_urb_timeouts: AtomicU64::new(0),
             transport_loss_latched: AtomicBool::new(false),
             flush_epoch: AtomicU64::new(0),
+            dop_handled_flush_epoch: AtomicU64::new(u64::MAX),
             played_music_frames: AtomicU64::new(0),
             played_epoch: AtomicU64::new(0),
             inflight_music_frames: AtomicU64::new(0),

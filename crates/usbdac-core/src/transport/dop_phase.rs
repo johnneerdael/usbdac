@@ -176,10 +176,12 @@ impl RewindBatch {
 /// (`flush_cancel_targets`), plus, when that cancels anything, every in-flight
 /// transfer filled after the flush that carries no music. Those carry held
 /// silence stamped as if the cancelled frames would play; cancelled too, they
-/// are prepared again with the rewound phase, and nothing audible is lost. A
-/// transfer of the new epoch that already carries music is left alone, and
-/// the phase then continues from it. Each item is `(in_flight, epoch, music
-/// frames)`, as for `flush_cancel_targets`.
+/// are prepared again with the rewound phase, and nothing audible is lost.
+/// The output loop never fills new-epoch music before it has handled the
+/// flush (`RuntimeStats::dop_handled_flush_epoch`, ISO2-3 / FMT2-4), so every
+/// new-epoch transfer still on the bus here is held silence; one carrying
+/// music would be left alone, and the phase would continue from it. Each
+/// item is `(in_flight, epoch, music frames)`, as for `flush_cancel_targets`.
 pub(super) fn with_held_dop_transfers(
     mut targets: Vec<usize>,
     current_epoch: u64,

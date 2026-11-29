@@ -2029,11 +2029,15 @@ because ALSA never counts an empty OUT queue as an xrun on an implicit sink,
 `endpoint.c:575-584`), and then sets the ring's
 phase to follow the last frame that reached the bus: a transfer that completed
 before its cancellation counts as played, a cancelled one as not played at
-all, even if the controller had sent part of it. A transfer of the new epoch
-that already carries music is left on the bus, and the phase follows it; if
-cancelled frames before it were odd in number, its first frame still repeats
-a marker. Both remaining cases need the per-packet results of a partly sent
-transfer or hardware evidence to close.
+all, even if the controller had sent part of it. No transfer of the new
+epoch carries music before the output loop has handled the flush: when the
+host's flush and its first write of the new position both land after the
+loop's flush check and before that pass refills, the refill is held silence
+(`RuntimeStats::dop_handled_flush_epoch`), which the next pass cancels with
+the old position, so the new music follows the rewound phase and none of it
+is consumed early (ISO2-3, FMT2-4). The remaining case, a partly sent
+transfer, needs the per-packet results of that transfer or hardware evidence
+to close (ruling 20).
 
 The flush cancels its targets newest submission first
 (`flush_cancel::newest_first`). usbfs cancels one URB at a time and waits for

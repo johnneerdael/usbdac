@@ -7173,6 +7173,58 @@ mod dop_flush_phase_tests {
         assert_ne!(markers(&next)[0], *markers(&kept).last().unwrap());
     }
 
+    /// ISO2-3 / FMT2-4: the host's flush and its first write of the new
+    /// position can both land after the output loop has looked for a flush
+    /// and before that pass refills. Such a refill is held silence on a DoP
+    /// stream: the next pass cancels it with the old position, rewinds the
+    /// phase, and the new music then follows the last frame on the bus.
+    #[test]
+    fn a_dop_refill_before_the_loop_handles_the_flush_is_held_silence() {
+        let mut wire = Wire::new();
+        wire.stats.paused.store(false, Ordering::Release);
+        // The loop has handled epoch 0, and its flushes cancel the bus.
+        wire.stats
+            .dop_handled_flush_epoch
+            .store(0, Ordering::Release);
+        let old_music = [0x0011_2200i32; 12];
+        wire.ring.lock().push_samples(&old_music);
+        let played = wire.prepare(); // finishes before the cancel takes
+        let cut = wire.prepare();
+        assert_eq!((played.music_frames, cut.music_frames), (3, 3));
+
+        flush_ring(&wire.ring, &wire.stats);
+        let new_music = [0x0033_4400i32; 12];
+        wire.ring.lock().push_samples(&new_music);
+        let filled_early = wire.prepare();
+        assert!(filled_early.held, "the new position waits for the rewind");
+        assert_eq!((filled_early.music_frames, filled_early.epoch), (0, 1));
+
+        // The loop's next pass: the old music and the held silence are cut.
+        let slots = [(false, 0, 3), (true, 0, 3), (true, 1, 0)];
+        let targets = with_held_dop_transfers(flush_cancel_targets(1, slots), 1, slots);
+        assert_eq!(targets, vec![1, 2]);
+        wire.stats
+            .dop_handled_flush_epoch
+            .store(1, Ordering::Release);
+        let mut rewind = DopFlushRewind::default();
+        rewind.begin(
+            [(1, cut.dop_span), (2, filled_early.dop_span)],
+            std::iter::empty(),
+        );
+        assert_eq!(rewind.resolve(2, false), None);
+        let phase = rewind.resolve(1, false).expect("all back");
+        wire.ring.lock().set_dop_marker_phase(phase);
+
+        let next = wire.prepare();
+        assert_eq!(next.music_frames, 3, "no new music was consumed early");
+        assert_eq!(&next.transfer_buffer[..2], &[0x44, 0x33]);
+        assert_ne!(
+            markers(&next)[0],
+            *markers(&played).last().unwrap(),
+            "the first new frame must not repeat the last marker on the bus"
+        );
+    }
+
     #[test]
     fn a_flush_that_cancels_nothing_tracks_nothing() {
         let mut wire = Wire::new();
