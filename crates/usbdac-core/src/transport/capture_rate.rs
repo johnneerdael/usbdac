@@ -188,9 +188,10 @@ impl CaptureRateProof {
         // retire_capture_urb), so it never mutes capture for a window. The
         // proof leaves such a packet out (no frames and no service time, so
         // the measured rate is unbiased) instead of resetting, and the URB is
-        // still published: the capture buffer drops only an error packet's
-        // frames (`failed_packets`) and keeps the whole frames of a ragged one
-        // (`malformed_packets`, CAP-4, `CapturePacket::whole_frame_bytes`).
+        // still published: the capture buffer keeps the whole frames of an
+        // error packet (`failed_packets`) and of a ragged one
+        // (`malformed_packets`), as Linux copies both (CAP-4, pcm.c:1335-1373,
+        // `CapturePacket::whole_frame_bytes`).
         // Empty service intervals are real elapsed USB time at low rates.
         let usable = |packet: &&CapturePacket| {
             packet.succeeded
@@ -350,8 +351,9 @@ mod tests {
         assert!(proof.qualified());
         assert_eq!((proof.frames, proof.elapsed_us), (0, 0));
 
-        // The admitted URB reaches the buffer, which keeps the good packets
-        // and counts the bad one as a failed (lost) packet.
+        // The admitted URB reaches the buffer, which keeps every packet's
+        // whole frames, the error packet's too (CAP-4, pcm.c:1335-1373), and
+        // counts that one as failed.
         let map = crate::capture::ChannelMap::uac1(2, 3).unwrap();
         let format = crate::capture::CaptureFormat::pcm(48_000, 16, 2, map).unwrap();
         let mut buffer = crate::capture::CaptureBuffer::new(format, 4_800).unwrap();
@@ -360,9 +362,9 @@ mod tests {
             .ingest_completion(&data, &[400; 3], &urb, true, 0)
             .unwrap();
         let stats = buffer.stats();
-        assert_eq!(stats.captured_frames, 96);
+        assert_eq!(stats.captured_frames, 144);
         assert_eq!(stats.failed_packets, 1);
-        assert_eq!(buffer.available_frames(), 96);
+        assert_eq!(buffer.available_frames(), 144);
     }
 
     // A packet whose submitted length differs from the endpoint geometry is

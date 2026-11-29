@@ -346,7 +346,13 @@ impl CaptureStats {
         }
         for (length, packet) in submitted.iter().zip(packets) {
             if !packet.succeeded {
+                // CAP-4: an error status is counted, and the packet's whole
+                // frames are still kept, as `retire_capture_urb` only logs the
+                // status and copies the bytes (`pcm.c:1335-1373`).
                 self.failed_packets = self.failed_packets.saturating_add(1);
+                self.captured_frames = self.captured_frames.saturating_add(
+                    (packet.whole_frame_bytes(*length, frame_bytes) / frame_bytes) as u64,
+                );
             } else if packet.actual_bytes > *length {
                 self.malformed_packets = self.malformed_packets.saturating_add(1);
             } else if packet.actual_bytes % frame_bytes != 0 {
@@ -390,15 +396,15 @@ pub struct CapturePacket {
 impl CapturePacket {
     /// Bytes of this packet that enter the capture queue: its whole frames.
     ///
-    /// CAP-4: a successful packet is trimmed to whole frames and kept, as
+    /// CAP-4: a packet is trimmed to whole frames and kept, as
     /// `retire_capture_urb` does (`references/linux/sound/usb/pcm.c:1364-1366`,
     /// `frames = bytes / stride; bytes = frames * stride`); a packet longer
-    /// than its request is dropped (`pcm.c:1340-1345`). Unlike Linux, a packet
-    /// with an error status is dropped whole and counted in `failed_packets`
-    /// (ruling 28): Linux only logs the status (`pcm.c:1336-1339`), but a
-    /// CRC or protocol error leaves no trustworthy payload.
+    /// than its request is dropped (`pcm.c:1340-1345`). A packet with an error
+    /// status is kept the same way, as Linux only logs the status and still
+    /// copies its bytes (`pcm.c:1336-1339`, no `continue`). It is counted in
+    /// `failed_packets`, and the rate proof leaves it out of its measurement.
     pub(crate) fn whole_frame_bytes(&self, submitted: usize, frame_bytes: usize) -> usize {
-        if !self.succeeded || self.actual_bytes > submitted || frame_bytes == 0 {
+        if self.actual_bytes > submitted || frame_bytes == 0 {
             return 0;
         }
         self.actual_bytes - self.actual_bytes % frame_bytes
@@ -840,30 +846,43 @@ mod tests {
     }
 
     #[test]
-    fn a_ragged_packet_keeps_its_whole_frames_and_an_error_packet_stays_dropped() {
+    fn a_ragged_packet_and_an_error_packet_keep_their_whole_frames() {
         // CAP-4: pcm.c:1364-1366 (retire_capture_urb) trims a packet to whole
         // frames (`frames = bytes / stride; bytes = frames * stride`) and keeps
-        // them. 16-bit stereo: four-byte frames.
+        // them, and only logs an error status (pcm.c:1336-1339, no
+        // `continue`). 16-bit stereo: four-byte frames.
         let mut queue = CaptureBuffer::new(format(16, 2, 2), 8).unwrap();
-        let data = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let data: Vec<u8> = (1..=32).collect();
         queue
             .ingest_completion(
                 &data,
-                &[8, 8],
+                &[8, 8, 8, 8],
                 // Packet 0: one frame plus a two-byte tail. Packet 1: an error
-                // status, dropped and counted as failed (ruling 28).
-                &[packet(8, 6, true), packet(8, 8, false)],
+                // status with two whole frames, kept and counted as failed.
+                // Packet 2: an error status with a one-byte tail, trimmed.
+                // Packet 3: an error status longer than its request, dropped
+                // (pcm.c:1340-1345).
+                &[
+                    packet(8, 6, true),
+                    packet(8, 8, false),
+                    packet(8, 5, false),
+                    packet(8, 9, false),
+                ],
                 true,
                 0,
             )
             .unwrap();
         let stats = queue.stats();
         assert_eq!(stats.malformed_packets, 1);
-        assert_eq!(stats.failed_packets, 1);
-        assert_eq!(stats.captured_frames, 1);
-        let mut out = [0; 8];
-        assert_eq!(queue.read(&mut out).unwrap(), 1);
-        assert_eq!(out[..4], [1, 2, 3, 4]);
+        assert_eq!(stats.failed_packets, 3);
+        assert_eq!(stats.captured_frames, 4);
+        assert_eq!(stats.device_position_frames(), 4);
+        let mut out = [0; 32];
+        assert_eq!(queue.read(&mut out).unwrap(), 4);
+        assert_eq!(
+            out[..16],
+            [1, 2, 3, 4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        );
     }
 
     #[test]

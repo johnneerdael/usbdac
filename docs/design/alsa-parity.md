@@ -564,14 +564,16 @@ proof before delivering audio. If timing or frame-count proof is lost,
 suppress capture until it recovers or the bounded deadline expires.
 A single packet with an error status, or one that is not whole frames,
 does not lose the proof: it is left out of the measurement (no frames
-and no service time). An error-status packet's frames are dropped and
-counted in `failed_packets`; a packet that ends in a partial frame keeps
-its whole frames, as Linux trims it (`pcm.c` 1364-1366), and is counted
-in `malformed_packets`. Linux logs such a packet and keeps streaming
-(`retire_capture_urb`, `references/linux/sound/usb/pcm.c` 1335-1339);
-unlike Linux, which still copies an error-status packet's bytes, usbdac
-drops them, because a CRC or protocol error leaves no trustworthy
-payload (ruling 28). A packet whose submitted
+and no service time). Both keep their whole frames, as Linux trims a
+packet to whole frames (`pcm.c` 1364-1366) and only logs an error status
+before copying its bytes (`retire_capture_urb`,
+`references/linux/sound/usb/pcm.c` 1335-1373). An error-status packet
+is counted in `failed_packets`, a packet that ends in a partial frame
+in `malformed_packets`, and their delivered frames in `captured_frames`.
+A packet longer than its request is still dropped (`pcm.c` 1340-1345).
+Ruling 28 ("drop only the bad packet's frames") first dropped an
+error-status packet's bytes; CAP-4 now keeps them, as Linux does, so
+the only loss is a trailing partial frame. A packet whose submitted
 length differs from the endpoint's is a geometry change and still
 restarts the proof.
 Exercise two rates on one adaptive alternate during final hardware
