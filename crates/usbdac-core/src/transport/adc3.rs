@@ -3490,9 +3490,12 @@ trait Adc3SourceIo {
 /// it is not the target and the source is host-programmable, SET it (Linux
 /// skips the SET only when the read equals the target, clock.c:655-660, and
 /// never writes a read-only source, clock.c:606-610); read it back; check
-/// Clock Validity. A positive different rate before a read-only re-check,
-/// or on a read-only source, refuses as before; an unusable one is left to
-/// the gate. Returns the reading with the read-back still in source units.
+/// Clock Validity. A positive different rate at a read-only re-check, or on
+/// a read-only source, is a known mismatch and refuses as
+/// `Frequency(Some(rate))` (in source units here), so a capture reports it
+/// as `ClockUnverified` with the rate, as UAC2 capture and playback do; an
+/// unusable one is left to the gate. Returns the reading with the read-back
+/// still in source units.
 fn adc3_source_step(
     io: &mut impl Adc3SourceIo,
     target: u32,
@@ -3507,13 +3510,17 @@ fn adc3_source_step(
     let current = usable(io.read())?;
     let mut programmed = false;
     if current != Some(target) {
-        if !allow_write {
+        if !allow_write || !writable {
             if current.is_some() {
-                return Err("ADC3 source frequency changed before activation".into());
-            }
-        } else if !writable {
-            if current.is_some() {
-                return Err("ADC3 source frequency is read-only and differs".into());
+                log_warn!(
+                    "[USB] ADC3 source reads {current:?} where {target} is required and {}",
+                    if allow_write {
+                        "the source is read-only"
+                    } else {
+                        "this check writes nothing"
+                    }
+                );
+                return Err(Adc3ClockFailure::Frequency(current));
             }
         } else {
             io.write(target)?;
@@ -3633,7 +3640,14 @@ fn validate_adc3_clock_detailed(
         source_rate,
         source.controls.access(1) == wire::ControlAccess::ReadWrite,
         allow_frequency_write,
-    )?;
+    )
+    .map_err(|failure| match failure {
+        // A known mismatch is reported in wire units.
+        Adc3ClockFailure::Frequency(Some(current)) => {
+            Adc3ClockFailure::Frequency(route.wire_rate(current).ok())
+        }
+        other => other,
+    })?;
     let reading = Adc3ClockReading {
         reported: reading
             .reported
@@ -7819,18 +7833,12 @@ mod shared_rate_gate_tests {
                 )));
                 assert!(source.writes.is_empty());
             }
-            for (writable, allow_write, error) in [
-                (
-                    false,
-                    true,
-                    "ADC3 source frequency is read-only and differs",
-                ),
-                (
-                    true,
-                    false,
-                    "ADC3 source frequency changed before activation",
-                ),
-            ] {
+            // A positive different rate on a read-only source, or at a
+            // read-only re-check (capture after its switch), is a known
+            // mismatch: refused with the rate it reads, which a capture
+            // reports as ClockUnverified, as UAC2 capture and playback do
+            // (found by the USB/IP full-uac3-capture-stale-optout mode).
+            for (writable, allow_write) in [(false, true), (true, false)] {
                 let result = step(
                     &mut FakeSource::new(Some(48_000), Some(48_000)),
                     writable,
@@ -7838,7 +7846,7 @@ mod shared_rate_gate_tests {
                     owned,
                     stream_open::SourcePath::default(),
                 );
-                assert!(matches!(result, Err(Adc3ClockFailure::Other(e)) if e == error));
+                assert_eq!(refused_with(result), Some(Some(48_000)));
             }
         });
     }
