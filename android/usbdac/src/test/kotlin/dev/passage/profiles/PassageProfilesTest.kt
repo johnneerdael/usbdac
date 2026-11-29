@@ -110,6 +110,48 @@ class PassageProfilesTest {
     }
 
     @Test
+    fun writableCapacityPumpsAudioTheTargetRefusedEarlier() {
+        val format = WriteFormat(48_000, 2, 2, 16, 48_000, StreamEncoding.PCM)
+        val target = FakeTarget(room = 3)
+        val output = PassageProfiles.wrap(target, format, enabledProfile())
+        val input = ByteBuffer.allocateDirect(8)
+        input.put(ByteArray(8))
+        input.flip()
+        assertEquals(8, output.write(input)) // all source consumed; five bytes wait
+        assertEquals(3, target.received)
+        assertEquals(0, output.writableBytes) // the target still accepts only three at a time
+
+        target.room = 100
+        assertEquals(1 shl 20, output.writableBytes) // pumps the rest first
+        assertEquals(8, target.received)
+        val more = ByteBuffer.allocateDirect(4)
+        more.put(ByteArray(4))
+        more.flip()
+        assertEquals(4, output.write(more))
+        assertEquals(12, target.received)
+    }
+
+    @Test
+    fun drainWaitsForPendingAudioBeforeDrainingTheTarget() {
+        val format = WriteFormat(48_000, 2, 2, 16, 48_000, StreamEncoding.PCM)
+        val target = FakeTarget(room = 3)
+        val output = PassageProfiles.wrap(target, format, enabledProfile())
+        val input = ByteBuffer.allocateDirect(8)
+        input.put(ByteArray(8))
+        input.flip()
+        assertEquals(8, output.write(input)) // all source consumed; five bytes wait
+        target.room = 0
+        output.drain()
+        assertEquals(0, target.drainCalls) // do not drain with audio still pending
+        assertFalse(output.isDrained)
+
+        target.room = 100
+        assertTrue(output.isDrained)
+        assertEquals(1, target.drainCalls)
+        assertEquals(8, target.received)
+    }
+
+    @Test
     fun curveIsParsed() {
         val curve = PassageProfiles.curve(enabledProfile(), points = 8)
         assertEquals(8, curve.frequenciesHz.size)
@@ -177,15 +219,17 @@ private class FakeBackend : ProfilesBackend {
         """{"effectivePreampDb":-6.0,"peakGainDb":6.0,"bassBoostDb":0.0,"trebleBoostDb":0.0,"requestedMaxGainDb":null,"customized":false,"clampedBands":0,"clippedSamples":0,"invalidSamples":0,"addedLatencyFrames":0,"stages":[{"kind":"headphone_correction","profileId":"oratory1990/over-ear/Sennheiser HD 650","name":"Sennheiser HD 650","label":"Headphone correction · Sennheiser HD 650","customized":false}]}"""
 }
 
-private class FakeTarget : PcmOutput {
+private class FakeTarget(var room: Int = Int.MAX_VALUE) : PcmOutput {
     var received: Int = 0
+    var drainCalls: Int = 0
+    var drained: Boolean = true
     private var closed = false
     override val bitPerfect: StateFlow<BitPerfectState> = MutableStateFlow<BitPerfectState>(BitPerfectState.Verified)
 
     override fun write(buffer: ByteBuffer): Int {
-        if (closed) return 0
-        val count = buffer.remaining()
-        buffer.position(buffer.limit())
+        if (closed || room <= 0) return 0
+        val count = minOf(buffer.remaining(), room)
+        buffer.position(buffer.position() + count)
         received += count
         return count
     }
@@ -194,8 +238,8 @@ private class FakeTarget : PcmOutput {
     override fun play(): Unit = Unit
     override fun pause(): Unit = Unit
     override fun flush(): Unit = Unit
-    override fun drain(): Unit = Unit
-    override val isDrained: Boolean get() = true
+    override fun drain(): Unit { drainCalls++ }
+    override val isDrained: Boolean get() = drained
     override val playedFrames: Long get() = 0
     override val latencyFrames: Long get() = 0
 

@@ -32,6 +32,7 @@ public class ProfileOutput internal constructor(
     private val pending: ByteBuffer = ByteBuffer.allocateDirect(CHUNK_BYTES).also { it.limit(0) }
     private val frameBytes: Int = format.bytesPerFrame
     private var draining = false
+    private var targetDrained = false
 
     /** The transport's verdict, not the profile's and not a lower wrapper's conversion. */
     public val transportBitPerfect: StateFlow<BitPerfectState> = transport
@@ -74,10 +75,8 @@ public class ProfileOutput internal constructor(
         if (draining) throw DacException(DacErrorCode.INVALID_STATE, "the output is drained; flush before writing")
         val processor = processor ?: return target.write(buffer)
         if (buffer.remaining() < frameBytes) return 0
-        if (pending.hasRemaining()) {
-            target.write(pending)
-            if (pending.hasRemaining()) return 0
-        }
+        pumpPending()
+        if (pending.hasRemaining()) return 0
         var total = 0
         while (buffer.remaining() >= frameBytes) {
             val room = target.writableBytes
@@ -103,7 +102,10 @@ public class ProfileOutput internal constructor(
 
     override val writableBytes: Int
         get() = synchronized(lock) {
-            if (closed.get() || pending.hasRemaining()) 0 else target.writableBytes
+            if (closed.get() || draining) return 0
+            if (processor == null) return target.writableBytes
+            pumpPending()
+            if (pending.hasRemaining()) 0 else target.writableBytes
         }
 
     override fun play(): Unit = synchronized(lock) {
@@ -121,20 +123,37 @@ public class ProfileOutput internal constructor(
         processor?.reset()
         pending.limit(0)
         draining = false
+        targetDrained = false
         target.flush()
     }
 
     override fun drain(): Unit = synchronized(lock) {
         checkOpen()
-        if (pending.hasRemaining()) target.write(pending)
-        target.drain()
+        if (processor == null) {
+            target.drain()
+            draining = true
+            targetDrained = true
+            return
+        }
         draining = true
+        pumpPending()
+        if (!pending.hasRemaining() && !targetDrained) {
+            target.drain()
+            targetDrained = true
+        }
     }
 
     override val isDrained: Boolean
         get() = synchronized(lock) {
-            if (pending.hasRemaining()) target.write(pending)
-            !pending.hasRemaining() && target.isDrained
+            if (closed.get()) return false
+            if (processor == null) return target.isDrained
+            if (!draining) return false
+            pumpPending()
+            if (!pending.hasRemaining() && !targetDrained) {
+                target.drain()
+                targetDrained = true
+            }
+            targetDrained && !pending.hasRemaining() && target.isDrained
         }
 
     override val playedFrames: Long get() = target.playedFrames
@@ -151,6 +170,11 @@ public class ProfileOutput internal constructor(
 
     private fun checkOpen() {
         if (closed.get()) throw DacException(DacErrorCode.INVALID_STATE, "the output is closed")
+    }
+
+    /** Give the target another chance to take audio it did not accept earlier. */
+    private fun pumpPending() {
+        if (pending.hasRemaining()) target.write(pending)
     }
 
     private fun flatCurve(points: Int): ProfileCurve {

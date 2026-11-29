@@ -1866,7 +1866,7 @@ converter.clipped_samples() / delay_byte_frames() / min_output_bytes()
 
 ## 15. Passage Profiles
 
-> **Status:** implemented prototype, not part of the 0.1.16 release. The Rust
+> **Status:** implemented prototype, not part of the 0.1.25 release. The Rust
 > crate, JNI symbols, Kotlin `dev.passage.profiles` package and JVM tests are in
 > the working tree. The full design is
 > [Passage Profiles low-level design](design/passage-profiles-lld.md).
