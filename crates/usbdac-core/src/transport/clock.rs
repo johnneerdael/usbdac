@@ -1132,7 +1132,6 @@ pub(super) fn get_clock_validity(
 
 // ALSA's exact MOTU identities need bounded settling after programming. Do
 // not make read-only source discovery wait or convert transfer errors to retry.
-#[cfg(test)]
 fn retry_programmed_clock_validity(
     slow: bool,
     mut read: impl FnMut() -> Result<bool, String>,
@@ -1150,14 +1149,38 @@ fn retry_programmed_clock_validity(
     }
     Ok(valid)
 }
+/// Clock Validity once a rate or selector is programmed. Older MOTU AVB and
+/// hybrid interfaces (MicroBook IIc 07fd:0004; 1248, 624, 8A, UltraLite AVB
+/// and others 07fd:0005) read FALSE for more than 2 s while they switch rate
+/// or clock source; ALSA re-reads CLOCK_VALID every 100 ms, up to 50 times,
+/// for exactly these IDs (`uac_clock_source_is_valid_quirk`,
+/// references/linux/sound/usb/clock.c:209-244) and gives up on a failed
+/// read. CLK-6: this applies under every quirk policy. Like the delay rows
+/// of ruling 25 it cannot make a working device fail: it acts only on a
+/// FALSE reading, which refuses the stream without it (CLK-2), and it sends
+/// only the CLOCK_VALID GET_CUR the check already sends.
+fn programmed_clock_validity_for(
+    usb_id: Option<(u16, u16)>,
+    read: impl FnMut() -> Result<bool, String>,
+    wait: impl FnMut(),
+) -> Result<bool, String> {
+    let slow = matches!(usb_id, Some((0x07fd, 0x0004 | 0x0005)));
+    retry_programmed_clock_validity(slow, read, wait)
+}
 pub(super) fn get_programmed_clock_validity(
     handle: &DeviceHandle<Context>,
     control: u8,
     source: u8,
 ) -> Result<bool, String> {
-    // Shared-parity release keeps standard validity checking without the
-    // unpublished MOTU identity-specific programmed-clock settling loop.
-    get_clock_validity(handle, control, source)
+    programmed_clock_validity_for(
+        handle
+            .device()
+            .device_descriptor()
+            .ok()
+            .map(|d| (d.vendor_id(), d.product_id())),
+        || get_clock_validity(handle, control, source),
+        || std::thread::sleep(Duration::from_millis(100)),
+    )
 }
 
 pub(super) fn get_sampling_frequency_ranges(
@@ -3836,6 +3859,35 @@ mod capture_clock_transaction_tests {
         };
         restore_capture_transaction(&mut io, &plan(), frequency()).unwrap();
         assert_eq!(io.writes, ["pin"]);
+    }
+    // CLK-6: ALSA's MOTU AVB settling (references/linux/sound/usb/clock.c:221-244)
+    // runs in production for exactly 07fd:0004 and 07fd:0005, and no other ID.
+    #[test]
+    fn motu_identities_settle_clock_validity_after_programming() {
+        for usb_id in [(0x07fd, 0x0004), (0x07fd, 0x0005)] {
+            let (mut reads, mut waits) = (0, 0);
+            let valid = programmed_clock_validity_for(
+                Some(usb_id),
+                || {
+                    reads += 1;
+                    Ok(reads > 3)
+                },
+                || waits += 1,
+            );
+            assert_eq!((valid, reads, waits), (Ok(true), 4, 3), "{usb_id:04x?}");
+        }
+        for usb_id in [Some((0x07fd, 0x0006)), Some((0x07fe, 0x0004)), None] {
+            let (mut reads, mut waits) = (0, 0);
+            let valid = programmed_clock_validity_for(
+                usb_id,
+                || {
+                    reads += 1;
+                    Ok(false)
+                },
+                || waits += 1,
+            );
+            assert_eq!((valid, reads, waits), (Ok(false), 1, 0), "{usb_id:04x?}");
+        }
     }
     #[test]
     fn motu_validity_retry_is_bounded_and_aborts_control_errors() {

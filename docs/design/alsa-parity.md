@@ -1255,14 +1255,19 @@ vendor matching while retaining explicit user overrides. Linux v7.3
 also extends its slow CLOCK_VALID retry from the MOTU MicroBook IIc
 to the exact older AVB/hybrid USB identity. The retry belongs after
 rate or source programming and remains bounded. Read-only discovery
-does not need to wait for a clock it has not changed. Status: the
-bounded loop (`retry_programmed_clock_validity` in
-`transport/clock.rs`) exists only under `cfg(test)`; the release
-build reads CLOCK_VALID once per attempt. Since a FALSE reading after
-programming now refuses the open (Linux `clock.c` `set_sample_rate_v2v3`
-`-ENXIO`), a rate change on these two MOTU identities that has not
-settled within the three programming attempts is refused rather than
-played through the former fixed-clock fallback.
+does not need to wait for a clock it has not changed. Status (CLK-6):
+the bounded loop (`retry_programmed_clock_validity` in
+`transport/clock.rs`, through `get_programmed_clock_validity`) runs in
+the release build under every quirk policy, for exactly `07fd:0004`
+and `07fd:0005`: after a FALSE reading once a rate or selector is
+programmed, CLOCK_VALID is read again every 100 ms, up to 50 times, and
+a failed read ends the wait, as `clock.c:209-244` does. It is in the
+default tier because, like the delay rows, it cannot make a working
+device fail: without it the FALSE reading refuses the open (Linux
+`clock.c` `set_sample_rate_v2v3` `-ENXIO`, CLK-2). One difference
+remains: Linux tests the single-rate exception before the MOTU wait,
+here the wait comes first, so a MOTU clock that always reads FALSE and
+meets that exception opens about 5 s later than on Linux.
 [Quirk table at the pinned snapshot](https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks.c#L2484-L2952),
 [MOTU validity settling at the pinned snapshot](https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/clock.c#L210-L248)
 
@@ -1298,8 +1303,8 @@ The exact legacy Playback Designs profile now exposes its alternate-one
 DoP capability independently of advertised PCM and direct native DSD.
 Linux v7.3 exact RAW flags and vetoes take precedence over the pinned
 vendor defaults. The bounded post-programming validity settling for
-the two known MOTU identities is written but not in the release build
-(see the stable compatibility refresh above). Standalone UAC2 capture can try a
+the two known MOTU identities is in the release build (CLK-6, see the
+stable compatibility refresh above). Standalone UAC2 capture can try a
 verified alternate source and retain its own hand-back snapshot.
 
 Full ADC3 playback and duplex fallback can prove a fully claimed
