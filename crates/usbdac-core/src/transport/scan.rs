@@ -950,18 +950,36 @@ pub(super) fn validate_registration_handoff(
 /// the v2/v3 RANGE parser (references/linux/sound/usb/format.c:421-480).
 /// None when a rule leaves none of the clock's rates, so the alternate is not
 /// offered: an empty list would otherwise read as "no rate information".
+/// A UAC1 table takes Linux's v1 device corrections instead (DESC2-5,
+/// `Uac1RateCorrection`, format.c:234-248, 266-272); `max_packet_bytes` is
+/// the alternate's first endpoint's wMaxPacketSize.
 fn alternate_rate_ranges(
     usb_id: Option<(u16, u16)>,
     is_uac1: bool,
     alternate: u8,
     alt_count: usize,
     extra: &[u8],
+    max_packet_bytes: Option<u16>,
     ranges: Vec<SamplingFrequencySubrange>,
 ) -> Option<Vec<SamplingFrequencySubrange>> {
-    if is_uac1 || ranges.is_empty() {
+    let source_backed = settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked;
+    if is_uac1 {
+        return Some(
+            match super::rate_filters::Uac1RateCorrection::for_alternate(
+                source_backed,
+                usb_id,
+                alternate,
+                max_packet_bytes,
+                extra,
+            ) {
+                Some(correction) => correction.correct(&ranges),
+                None => ranges,
+            },
+        );
+    }
+    if ranges.is_empty() {
         return Some(ranges);
     }
-    let source_backed = settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked;
     let Some(rule) = super::rate_filters::AlternateRateRule::for_alternate(
         source_backed,
         usb_id,
@@ -1306,6 +1324,10 @@ pub(super) fn build_usb_capability_model(
                 descriptor.setting_number(),
                 interface.descriptors().count(),
                 descriptor.extra(),
+                descriptor
+                    .endpoint_descriptors()
+                    .next()
+                    .map(|endpoint| endpoint.max_packet_size()),
                 sample_rate_ranges,
             ) else {
                 continue;
@@ -2084,6 +2106,10 @@ pub(super) fn select_stream_candidates(
                 descriptor.setting_number(),
                 interface.descriptors().count(),
                 descriptor.extra(),
+                descriptor
+                    .endpoint_descriptors()
+                    .next()
+                    .map(|endpoint| endpoint.max_packet_size()),
                 sample_rate_ranges,
             ) else {
                 continue;
@@ -4503,7 +4529,7 @@ mod rate_cache_tests {
         let presonus = Some((0x194f, 0x010c));
         // VerifiedOnly (the default): the clock's list is kept.
         assert_eq!(
-            alternate_rate_ranges(presonus, false, 2, 4, &[], clock.clone()),
+            alternate_rate_ranges(presonus, false, 2, 4, &[], None, clock.clone()),
             Some(clock.clone())
         );
         crate::settings::install(crate::settings::Settings::for_device(
@@ -4514,22 +4540,66 @@ mod rate_cache_tests {
             &DeviceInfo::new(0x194f, 0x010c, "Studio 1810c"),
         ));
         assert_eq!(
-            alternate_rate_ranges(presonus, false, 2, 4, &[], clock.clone()),
+            alternate_rate_ranges(presonus, false, 2, 4, &[], None, clock.clone()),
             Some(rates(&[88_200, 96_000]))
         );
         // Alt 3 carries none of these rates: the alternate is not offered.
         assert_eq!(
-            alternate_rate_ranges(presonus, false, 3, 4, &[], clock.clone()),
+            alternate_rate_ranges(presonus, false, 3, 4, &[], None, clock.clone()),
             None
         );
         // UAC1 tables and an empty "no information" list are left alone.
         assert_eq!(
-            alternate_rate_ranges(presonus, true, 3, 4, &[], clock.clone()),
+            alternate_rate_ranges(presonus, true, 3, 4, &[], None, clock.clone()),
             Some(clock)
         );
         assert_eq!(
-            alternate_rate_ranges(presonus, false, 3, 4, &[], Vec::new()),
+            alternate_rate_ranges(presonus, false, 3, 4, &[], None, Vec::new()),
             Some(Vec::new())
+        );
+    }
+
+    // DESC2-5: Linux corrects these UAC1 rate tables where it builds them
+    // (format.c:234-248, 266-272); SourceBacked only.
+    #[test]
+    fn uac1_rate_table_corrections_apply_to_the_alternate_under_source_backed() {
+        use crate::{DacConfig, DeviceInfo, QuirkPolicy};
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        let jabra = Some((0x0b0e, 0x030b));
+        let table = rates(&[16_000, 44_100, 48_000]);
+        let mut extra = vec![7, 0x24, 1, 1, 1, 1, 0];
+        extra.extend([17, 0x24, 2, 1, 2, 2, 16, 3]);
+        for rate in [16_000u32, 44_100, 48_000] {
+            extra.extend(&rate.to_le_bytes()[..3]);
+        }
+        assert_eq!(
+            alternate_rate_ranges(jabra, true, 1, 2, &extra, Some(196), table.clone()),
+            Some(table.clone())
+        );
+        crate::settings::install(crate::settings::Settings::for_device(
+            DacConfig {
+                quirk_policy: QuirkPolicy::SourceBacked,
+                ..DacConfig::default()
+            },
+            &DeviceInfo::new(0x0b0e, 0x030b, "Jabra EVOLVE 65"),
+        ));
+        assert_eq!(
+            alternate_rate_ranges(jabra, true, 1, 2, &extra, Some(196), table.clone()),
+            Some(rates(&[48_000]))
+        );
+        // Another device keeps its table.
+        assert_eq!(
+            alternate_rate_ranges(
+                Some((0x0b0e, 0x0300)),
+                true,
+                1,
+                2,
+                &extra,
+                Some(196),
+                table.clone()
+            ),
+            Some(table)
         );
     }
 

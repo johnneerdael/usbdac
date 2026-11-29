@@ -729,21 +729,37 @@ pub(super) fn uac1_playback_rate_profile(
                 // A truncated frequency list must not turn a multi-rate alt into
                 // apparently fixed-rate evidence. Use the original AS ranges,
                 // never candidate.sample_rates (which selection may have filled).
+                let source_backed =
+                    settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked;
+                let descriptor = claimed
+                    .handle
+                    .device()
+                    .device_descriptor()
+                    .map_err(|error| error.to_string())?;
                 let ranges = if uac1_complete_rate_descriptor(alt.extra()) {
                     matching_format
-                        .map(|format| format.sample_rate_ranges.as_slice())
-                        .unwrap_or(&[])
+                        .map(|format| format.sample_rate_ranges.clone())
+                        .unwrap_or_default()
                 } else {
-                    &[]
+                    Vec::new()
+                };
+                // DESC2-5: the table the selector used, with Linux's v1
+                // device corrections (format.c:234-248, 266-272).
+                let ranges = match super::rate_filters::Uac1RateCorrection::for_alternate(
+                    source_backed,
+                    Some((descriptor.vendor_id(), descriptor.product_id())),
+                    alt.setting_number(),
+                    alt.endpoint_descriptors()
+                        .next()
+                        .map(|endpoint| endpoint.max_packet_size()),
+                    alt.extra(),
+                ) {
+                    Some(correction) if !ranges.is_empty() => correction.correct(&ranges),
+                    _ => ranges,
                 };
                 let mut profile =
-                    uac1_rate_profile(ep.extra().unwrap_or(&[]), ep.sync_type(), ranges, rate);
-                if settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked {
-                    let descriptor = claimed
-                        .handle
-                        .device()
-                        .device_descriptor()
-                        .map_err(|error| error.to_string())?;
+                    uac1_rate_profile(ep.extra().unwrap_or(&[]), ep.sync_type(), &ranges, rate);
+                if source_backed {
                     if let Some(corrected) = uac1_sampling_attribute_correction(
                         descriptor.vendor_id(),
                         descriptor.product_id(),

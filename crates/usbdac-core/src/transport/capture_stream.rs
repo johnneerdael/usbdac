@@ -274,6 +274,7 @@ fn capture_format(
     as_interface: &RawInterface<'_>,
     control: &RawInterface<'_>,
     rate: u32,
+    usb_id: Option<(u16, u16)>,
 ) -> Option<(CaptureFormat, u8, bool)> {
     let mut generals = as_interface
         .descriptors
@@ -327,24 +328,59 @@ fn capture_format(
         let rate_count = usize::from(pcm[7]);
         let read_rate =
             |offset| u32::from_le_bytes([pcm[offset], pcm[offset + 1], pcm[offset + 2], 0]);
-        let fixed = if rate_count == 0 {
+        let table: Vec<SamplingFrequencySubrange> = if rate_count == 0 {
             if pcm.len() < 14 {
                 return None;
             }
-            let min = read_rate(8);
-            let max = read_rate(11);
-            if min == 0 || min > max || rate < min || rate > max {
+            let (min, max) = (read_rate(8), read_rate(11));
+            if min == 0 || min > max {
                 return None;
             }
-            min == max
+            vec![SamplingFrequencySubrange { min, max, res: 1 }]
         } else {
             if pcm.len() < 8 + 3 * rate_count {
                 return None;
             }
-            if !(0..rate_count).any(|i| read_rate(8 + i * 3) == rate) {
-                return None;
-            }
-            rate_count == 1
+            (0..rate_count)
+                .map(|i| {
+                    let rate = read_rate(8 + i * 3);
+                    SamplingFrequencySubrange {
+                        min: rate,
+                        max: rate,
+                        res: 0,
+                    }
+                })
+                .collect()
+        };
+        // DESC2-5: Linux's v1 rate-table device corrections, SourceBacked
+        // (format.c:234-248, 266-272).
+        let correction = super::rate_filters::Uac1RateCorrection::for_alternate(
+            settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked,
+            usb_id,
+            as_interface.alternate,
+            as_interface
+                .descriptors
+                .iter()
+                .find(|d| d.len() >= 7 && d[1] == 5)
+                .map(|d| u16::from_le_bytes([d[4], d[5]])),
+            &as_interface
+                .descriptors
+                .iter()
+                .filter(|d| d.len() >= 2 && d[1] == USB_DT_CS_INTERFACE)
+                .flat_map(|d| d.iter().copied())
+                .collect::<Vec<_>>(),
+        );
+        let table = correction.map_or(table.clone(), |correction| correction.correct(&table));
+        if !table
+            .iter()
+            .any(|range| rate >= range.min && rate <= range.max)
+        {
+            return None;
+        }
+        let fixed = match correction {
+            Some(_) => table.len() == 1 && table[0].min == table[0].max,
+            None if rate_count == 0 => table[0].min == table[0].max,
+            None => rate_count == 1,
         };
         let map = Uac1ClusterResolver::new(&control.descriptors, channels)
             .resolve(general[3], 0)
@@ -557,7 +593,8 @@ pub(super) fn capture_candidates(
         let Some(control) = capture_control(raw, &interfaces, interface) else {
             continue;
         };
-        let Some((format, terminal, fixed_rate)) = capture_format(interface, control, rate) else {
+        let Some((format, terminal, fixed_rate)) = capture_format(interface, control, rate, usb_id)
+        else {
             continue;
         };
         for (index, ep) in interface.descriptors.iter().enumerate() {
@@ -1645,7 +1682,9 @@ fn capture_claim_sets(raw: &[u8], speed: Speed) -> Result<CaptureClaimSets, Stri
             } else {
                 48_000
             };
-        if interface.protocol != 0x30 && capture_format(interface, control, probe_rate).is_none() {
+        if interface.protocol != 0x30
+            && capture_format(interface, control, probe_rate, None).is_none()
+        {
             continue;
         }
         if claimable_capture_input(interface, speed) {
@@ -4873,6 +4912,41 @@ pub(super) mod tests {
         raw.splice(end..end, std::iter::repeat_n(0xee, extra));
         raw[at] += extra as u8;
         update_configuration_length(raw);
+    }
+
+    // DESC2-5: the Creative VF0420/VF0470 Live Cams "report 16 kHz instead of
+    // 8kHz" (format.c:244-248); under SourceBacked their 16 kHz alternate is
+    // an 8 kHz capture candidate.
+    #[test]
+    fn a_creative_live_cam_16k_alternate_captures_at_8k_under_source_backed() {
+        use crate::{DacConfig, DeviceInfo, QuirkPolicy};
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        let mut raw = configuration(0);
+        let at = raw
+            .windows(11)
+            .position(|w| w == [11, 0x24, 2, 1, 2, 3, 24, 1, 0x80, 0xbb, 0])
+            .unwrap();
+        raw[at + 8..at + 11].copy_from_slice(&16_000u32.to_le_bytes()[..3]);
+        let creative = Some((0x041e, 0x4064));
+        let count = |rate| {
+            capture_candidates(&raw, 1, Speed::Full, rate, creative)
+                .unwrap()
+                .len()
+        };
+        assert_eq!((count(16_000), count(8_000)), (1, 0));
+        crate::settings::install(crate::settings::Settings::for_device(
+            DacConfig {
+                quirk_policy: QuirkPolicy::SourceBacked,
+                ..DacConfig::default()
+            },
+            &DeviceInfo::new(0x041e, 0x4064, "Live! Cam"),
+        ));
+        assert_eq!((count(16_000), count(8_000)), (0, 1));
+        let endpoint = capture_candidates(&raw, 1, Speed::Full, 8_000, creative)
+            .unwrap()
+            .remove(0);
+        assert_eq!(endpoint.format.sample_rate(), 8_000);
     }
 
     // DESC-9 / CAP-5: Linux checks only minimum lengths for the UAC1
