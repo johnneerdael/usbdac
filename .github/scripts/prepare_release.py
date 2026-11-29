@@ -13,7 +13,7 @@ import subprocess
 STABLE_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 WORKSPACE_VERSION = re.compile(r'(?m)(^\[workspace\.package\]\n(?:[^\[\n][^\n]*\n)*?^version = ")([^"\n]+)(")')
 GRADLE_VERSION = re.compile(r"(?m)(^VERSION_NAME=)([^\n]+)()")
-LOCK_VERSION = re.compile(r'(?m)(^name = "usbdac-(?:core|jni|validator)"\nversion = ")([^"\n]+)(")')
+LOCK_VERSION = re.compile(r'(?m)(^name = "usbdac-(?:core|jni|profiles|validator)"\nversion = ")([^"\n]+)(")')
 WORKER_LOCK_VERSION = re.compile(r'(?m)(^name = "usbdac-(?:core|validator|validator-worker)"\nversion = ")([^"\n]+)(")')
 WORKER_VERSION = re.compile(r'(?m)(^version = ")([^"\n]+)(")')
 VERSION_FILES = {
@@ -42,8 +42,11 @@ def version_tuple(version):
 
 def version_files(has_validator):
     files = dict(VERSION_FILES)
+    # Each workspace crate present has its own Cargo.lock entry. Older release
+    # sources have no usbdac-profiles or usbdac-validator crate.
+    has_profiles = Path("crates/usbdac-profiles/Cargo.toml").exists()
+    files[Path("Cargo.lock")] = (LOCK_VERSION, 2 + has_profiles + has_validator)
     if has_validator:
-        files[Path("Cargo.lock")] = (LOCK_VERSION, 3)
         files[Path("macos/validator/worker/Cargo.toml")] = (WORKER_VERSION, 1)
         files[Path("macos/validator/worker/Cargo.lock")] = (WORKER_LOCK_VERSION, 3)
     return files
@@ -73,9 +76,9 @@ def stable_tags(*options):
 # The sealed package and its source examples must carry the selected version.
 # Every tracked document naming a crate, Maven or AAR coordinate belongs here.
 VERSIONED_DOCS = {
-    "README.md": ["usbdac-core@{version}", "{version}+"],
+    "README.md": ["usbdac-core@{version}"],
     "crates/usbdac-core/README.md": ["usbdac-core@{version}"],
-    "docs/API.md": ["usbdac-core@{version}", "available from **{version}**"],
+    "docs/API.md": ["usbdac-core@{version}"],
     "docs/sdk/guide-rust.md": ["usbdac-core@{version}"],
     "docs/sdk/index.md": ["This guide covers usbdac {version}."],
     "docs/sdk/getting-started.md": [
@@ -83,7 +86,7 @@ VERSIONED_DOCS = {
         "[{version} release]",
     ],
     "docs/sdk/passage-profiles.md": [
-        "dev.usbdac:usbdac:{version}", "from **{version}**",
+        "dev.usbdac:usbdac:{version}",
     ],
 }
 

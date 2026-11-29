@@ -5,7 +5,7 @@ before the DAC driver. The first profile stage is AutoEq headphone correction;
 the profile document is designed to grow to hearing compensation, crossfeed,
 loudness and per-DAC settings.
 
-It is part of the base `dev.usbdac:usbdac` AAR from **0.2.0**. There is no
+It is part of the base `dev.usbdac:usbdac` AAR from **0.1.26**. There is no
 separate dependency and no new native library. The public Kotlin package is
 `dev.passage.profiles`; the native entry points remain inside `libusbdac.so`.
 
