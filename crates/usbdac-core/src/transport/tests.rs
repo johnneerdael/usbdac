@@ -7897,6 +7897,55 @@ mod volume_notification_tests {
         assert!(!route_drives_any(&[(INTERFACE + 1, UNIT)]));
     }
 
+    // LIFE2-3 with VOL-10: on a CTL_MSG_DELAY row the gap follows every class
+    // request to the device (quirks.c:2221-2236). The notice the re-read
+    // follows is also checked by the status monitor (for UAC1 its GET_STAT),
+    // so the re-read's GET_CURs wait for the monitor's request and its gap,
+    // and leave their own gap for the monitor's next one.
+    #[test]
+    fn a_re_read_on_a_delay_row_keeps_the_gap_with_the_status_monitor() {
+        let dac = Registered::new(false, true);
+        // MOONDROP Moonriver2 Ti: CTL_MSG_DELAY, 20 ms (quirks.c:2839-2840).
+        crate::settings::install(crate::settings::Settings::for_device(
+            crate::config::DacConfig::default(),
+            &crate::capabilities::DeviceInfo::new(0x2fc6, 0xf06b, "Moonriver2 Ti"),
+        ));
+        crate::settings::install_descriptor_identity(0x2fc6, 0xf06b, 0x0100);
+        let delay = Duration::from_micros(settings().control_delay_us());
+        assert_eq!(delay, Duration::from_millis(20));
+        dac.set_levels(-30 * DB, -30 * DB);
+        dac.dac.lock().unwrap().requests.clear();
+        let gap = &super::class_gap::DEVICE_CLASS_GAP;
+        // The monitor's request for the same notice is in flight.
+        while !gap.monitor_claim(Instant::now()) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let context = context::current();
+        let reader = thread::spawn(move || {
+            let _scope = context.enter();
+            refresh_notified_volume()
+        });
+        thread::sleep(Duration::from_millis(15));
+        assert!(
+            dac.dac.lock().unwrap().requests.is_empty(),
+            "the re-read went out while the monitor's request was in flight"
+        );
+        let replied = Instant::now();
+        gap.monitor_release(replied, delay);
+        let state = reader.join().unwrap().expect("the level changed");
+        assert_eq!(state.db, -30.0);
+        let finished = Instant::now();
+        assert!(finished >= replied + delay);
+        assert!(!dac.dac.lock().unwrap().requests.is_empty());
+        // The re-read's last GET_CUR leaves the gap before the monitor's next.
+        assert!(gap.next().is_some_and(|next| next > finished));
+        assert!(!gap.monitor_claim(Instant::now()));
+        while !gap.monitor_claim(Instant::now()) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        gap.monitor_release(Instant::now(), Duration::ZERO);
+    }
+
     #[test]
     fn a_notice_is_published_as_a_volume_change_event() {
         let dac = Registered::new(false, true);

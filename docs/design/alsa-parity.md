@@ -1419,11 +1419,15 @@ each request's deadline is the 50 ms verification budget plus one gap per
 request sent before it. A notification is checked over as many polls as it
 has reads and is rearmed when the check finishes; a revalidation spaces its
 reads the same way. Arming an endpoint fault control, before the endpoint's
-first data submission, waits the gap out between reads. The gap is per
-status monitor: a class request sent from another thread (volume, for
-example) sleeps its own gap after its reply but does not hold the monitor
-back. Linux sends no request at all on these notifications, so the monitor
-still sends more than Linux does.
+first data submission, waits the gap out between reads. The gap is kept
+across threads too (`transport/class_gap.rs`): a volume request, among them
+the re-read a Feature Unit change notice starts (VOL-10) while the monitor
+checks the same notice, waits until no request is in flight, the gap after
+the last one has passed and the monitor is not waiting for its own turn, and
+the monitor waits for the gap after the volume request's reply. The monitor
+goes first, since it has a verification budget and the volume paths do not.
+Linux sends no request at all on these notifications, so the monitor still
+sends more than Linux does.
 
 ### Owned ADC3 routing wake
 

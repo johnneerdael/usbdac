@@ -480,6 +480,30 @@ impl UsbDevice {
             ));
         }
         let length = u16::try_from(data.len()).map_err(std::io::Error::other)?;
+        // LIFE2-3 with VOL-10: on a delay row the gap is kept against the
+        // stream's status monitor too, which sends from another thread
+        // (`class_gap`). The turn ends with the reply; the sleep below then
+        // spaces this thread's next request as before.
+        let class_delay = if request_type & 0x60 == USB_TYPE_CLASS {
+            Duration::from_micros(settings().control_delay_us())
+        } else {
+            Duration::ZERO
+        };
+        let turn = if class_delay.is_zero() {
+            None
+        } else {
+            let limit = bounded_delay.then(|| started + timeout);
+            Some(
+                super::class_gap::DEVICE_CLASS_GAP
+                    .acquire(class_delay, limit)
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "routing deadline while waiting for the control delay",
+                        )
+                    })?,
+            )
+        };
         #[cfg(test)]
         {
             if let Some(result) = super::fake_dac::dispatch(
@@ -543,6 +567,7 @@ impl UsbDevice {
                 Ok(n as usize)
             }
         };
+        drop(turn);
         if request_type & 0x60 == USB_TYPE_CLASS {
             let delay = settings().control_delay_us();
             if delay > 0 {

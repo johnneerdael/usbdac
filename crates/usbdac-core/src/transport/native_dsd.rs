@@ -476,6 +476,8 @@ pub(super) fn itf_class_control_delay(_handle: &DeviceHandle<Context>) {
 pub(super) fn class_control_delay() {
     let delay = settings().control_delay_us();
     if delay > 0 {
+        // The stream's status monitor keeps the same gap (class_gap).
+        super::class_gap::DEVICE_CLASS_GAP.note(Instant::now(), Duration::from_micros(delay));
         thread::sleep(Duration::from_micros(delay));
     }
 }

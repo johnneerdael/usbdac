@@ -147,6 +147,7 @@ pub(crate) mod duplex;
 use adc3::*;
 mod alternate_controls;
 mod audio_status;
+mod class_gap;
 mod clock;
 mod dop_phase;
 mod encode;
