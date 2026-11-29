@@ -112,7 +112,12 @@ impl AudioControlParser {
             return Err(DescriptorError::Invalid("not feature unit".to_string()));
         }
         let len = data[0] as usize;
-        if len < MIN_LEN || (len - 6) % 4 != 0 {
+        // VOL-11 of the 2026-11-28 grounding review: ALSA requires only the
+        // header, bmaControls(0) and iFeature (validate.c:201-210,
+        // validate_uac2_feature_unit) and counts the control words by integer
+        // division (mixer.c:2234-2238, "channels = (hdr->bLength - 6) / 4 -
+        // 1"), so padding after the last whole word is ignored.
+        if len < MIN_LEN {
             return Err(DescriptorError::Invalid(
                 "invalid feature unit length".to_string(),
             ));
@@ -180,7 +185,12 @@ impl AudioControlParser {
         }
         let len = data[0] as usize;
         let size = data[5] as usize;
-        if !(1..=4).contains(&size) || len < 7 + size || (len - 7) % size != 0 {
+        // VOL-11: ALSA requires bControlSize, bmaControls(0) and iFeature
+        // (validate.c:191-199, validate_uac1_feature_unit) and counts the
+        // controls by integer division (mixer.c:2230-2232, "channels =
+        // (hdr->bLength - 7) / csize - 1"): the last byte is iFeature and a
+        // partial word before it is ignored.
+        if !(1..=4).contains(&size) || len < 7 + size {
             return Err(DescriptorError::Invalid(
                 "invalid UAC1 feature unit length".to_string(),
             ));

@@ -3708,6 +3708,8 @@ mod volume_topology_fixtures {
             feature_units,
             output_terminals,
             sources,
+            invalid_units: Vec::new(),
+            invalid_input_terminals: Vec::new(),
         }
     }
 
@@ -5451,6 +5453,9 @@ mod volume_pass_through_tests {
         assert!(dac.dac.lock().unwrap().requests_to(VIA).is_empty());
     }
 
+    /// A truncated unit adds no path, and (VOL-11) because it feeds an output
+    /// through inputs nothing could read, the route is refused outright: the
+    /// descriptors cause it, so it names no unit set.
     #[test]
     fn a_truncated_pass_through_unit_adds_no_path() {
         // bNrInPins says 3, but only one source byte follows.
@@ -5458,8 +5463,19 @@ mod volume_pass_through_tests {
         let topology = parse_audio_control_topology(0, 0x20, &uac2(truncated))
             .expect("a truncated unit does not fail the parse")
             .unwrap();
+        assert_eq!(topology.invalid_units, vec![VIA]);
         let dac = registered(&[FU], 0);
-        discover_and_adopt(&dac, &fake_dac::device(), &topology, 2);
+        dac.configure(crate::config::DacConfig::default());
+        {
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            let discovered = discover_hardware_volume_control_for_terminal(
+                &fake_dac::device(),
+                &topology,
+                USB_IT,
+                2,
+            );
+            assert_eq!(discovered.expect_err("refused").unit_set, None);
+        }
         assert!(!has_hardware_volume());
         assert!(dac.dac.lock().unwrap().requests_to(FU).is_empty());
     }
@@ -7604,5 +7620,161 @@ mod badd_volume_cluster_tests {
         // An unknown size says nothing; the stream's own width stays.
         assert_eq!(width(2, &[0x60, 0x1234]), 2);
         assert_eq!(width(1, &[]), 1);
+    }
+}
+
+/// VOL-11 of the 2026-11-28 grounding review: one odd AudioControl
+/// descriptor no longer disables the volume of the whole device. ALSA accepts
+/// a Feature Unit at or above its minimum length and counts its channels by
+/// integer division (validate.c:191-211, mixer.c:2229-2243), and skips an
+/// invalid unit (mixer.c:3197-3200, "skip invalid unit"). Hearing safety: a
+/// unit that is skipped and could carry the stream to a non-USB output (its
+/// inputs are unknown) refuses the route, so a bad descriptor on a playback
+/// path never yields a "controlled" claim for the other paths.
+#[cfg(test)]
+mod volume_descriptor_tolerance_tests {
+    use super::fake_dac;
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    const DB: i16 = 256;
+    const FU: u8 = 9;
+    const OT: u8 = 2;
+    const MIC: u8 = 4;
+    const CAPTURE_FU: u8 = 6;
+    const CAPTURE_OT: u8 = 7;
+
+    fn cs(body: &[u8]) -> Vec<u8> {
+        let mut descriptor = vec![(body.len() + 2) as u8, 0x24];
+        descriptor.extend_from_slice(body);
+        descriptor
+    }
+
+    fn input(id: u8, terminal_type: u16) -> Vec<u8> {
+        let [low, high] = terminal_type.to_le_bytes();
+        cs(&[0x02, id, low, high, 0, 0x29, 2, 0, 0, 0, 0, 0, 0, 0, 0])
+    }
+
+    fn output(id: u8, terminal_type: u16, source: u8) -> Vec<u8> {
+        let [low, high] = terminal_type.to_le_bytes();
+        cs(&[0x03, id, low, high, 0, source, 0x29, 0, 0, 0])
+    }
+
+    /// A UAC2 Feature Unit with a master mute and volume, two channels, and
+    /// `pad` extra bytes before iFeature.
+    fn feature(id: u8, source: u8, pad: usize) -> Vec<u8> {
+        let mut body = vec![0x06, id, source, 0x0f, 0, 0, 0];
+        body.extend_from_slice(&[0; 8]);
+        body.extend(std::iter::repeat(0).take(pad));
+        body.push(0);
+        cs(&body)
+    }
+
+    /// A UAC2 Feature Unit below ALSA's minimum length (no bmaControls(0)).
+    fn short_feature(id: u8, source: u8) -> Vec<u8> {
+        cs(&[0x06, id, source, 0, 0, 0])
+    }
+
+    /// The USB input -> FU 9 -> headphones, plus `capture` (a microphone path).
+    fn device(capture: &[Vec<u8>]) -> Vec<u8> {
+        let mut extra = vec![
+            input(USB_IT, 0x0101),
+            feature(FU, USB_IT, 0),
+            output(OT, 0x0302, FU),
+        ];
+        extra.extend(capture.iter().cloned());
+        extra.concat()
+    }
+
+    fn opens_with_volume(extra: &[u8]) {
+        let topology = parse_audio_control_topology(fake_dac::INTERFACE, 0x20, extra)
+            .expect("parse")
+            .expect("a topology");
+        let dac = registered(&[FU], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &topology, 2);
+        assert!(has_hardware_volume());
+        assert_eq!(dac.dac.lock().unwrap().units[&FU].volume[0], -40 * DB);
+    }
+
+    #[test]
+    fn a_padded_feature_unit_is_read_by_whole_control_words() {
+        // Two bytes of padding: (bLength - 6) is no multiple of 4.
+        let unit = AudioControlParser
+            .parse_feature_unit(&feature(FU, USB_IT, 2))
+            .unwrap();
+        assert_eq!(unit.bma_controls, vec![0x0f, 0, 0]);
+        // A UAC1 unit with bControlSize 2 missing its iFeature byte: the last
+        // byte is taken as iFeature, as ALSA does, so master and channel 1.
+        let unit = AudioControlParser
+            .parse_feature_unit_v1(&[12, 0x24, 6, FU, USB_IT, 2, 3, 0, 2, 0, 2, 0])
+            .unwrap();
+        assert_eq!(unit.bma_controls, vec![3, 2]);
+        // A UAC3 unit two bytes longer than its control words.
+        let mut uac3 = vec![0x07, FU, USB_IT, 0x0f, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        uac3.extend_from_slice(&[0, 0]);
+        let unit = crate::descriptors::uac3::parse_feature_unit(&cs(&uac3)).unwrap();
+        assert_eq!(unit.controls.len(), 2);
+        // Below the minimum is still invalid.
+        assert!(AudioControlParser
+            .parse_feature_unit(&short_feature(FU, USB_IT))
+            .is_err());
+    }
+
+    #[test]
+    fn a_padded_unit_on_the_capture_side_leaves_the_playback_volume() {
+        opens_with_volume(&device(&[
+            input(MIC, 0x0201),
+            feature(CAPTURE_FU, MIC, 2),
+            output(CAPTURE_OT, 0x0101, CAPTURE_FU),
+        ]));
+    }
+
+    #[test]
+    fn an_invalid_unit_or_terminal_on_the_capture_side_is_skipped() {
+        opens_with_volume(&device(&[
+            input(MIC, 0x0201),
+            short_feature(CAPTURE_FU, MIC),
+            output(CAPTURE_OT, 0x0101, CAPTURE_FU),
+        ]));
+        // A truncated microphone terminal, and a truncated USB streaming OT.
+        let mut mic = input(MIC, 0x0201);
+        mic.truncate(9);
+        mic[0] = 9;
+        let mut usb_out = output(CAPTURE_OT, 0x0101, CAPTURE_FU);
+        usb_out.truncate(8);
+        usb_out[0] = 8;
+        opens_with_volume(&device(&[mic, feature(CAPTURE_FU, MIC, 0), usb_out]));
+    }
+
+    #[test]
+    fn an_invalid_unit_on_a_playback_branch_refuses_the_route() {
+        // USB IT -> FU 9 -> headphones, and USB IT -> invalid FU 6 -> speaker.
+        let extra = device(&[
+            short_feature(CAPTURE_FU, USB_IT),
+            output(11, 0x0301, CAPTURE_FU),
+        ]);
+        let topology = parse_audio_control_topology(fake_dac::INTERFACE, 0x20, &extra)
+            .expect("parse")
+            .expect("a topology");
+        let dac = registered(&[FU], 0);
+        dac.configure(crate::config::DacConfig::default());
+        let _hold = HARDWARE_VOLUME_MUTEX.lock();
+        let discovered = discover_hardware_volume_control_for_terminal(
+            &fake_dac::device(),
+            &topology,
+            USB_IT,
+            2,
+        );
+        let error = discovered.expect_err("the speaker branch is not known to be lowered");
+        assert_eq!(error.unit_set, None, "a refusal the descriptors cause");
+        assert!(dac.dac.lock().unwrap().requests_to(FU).is_empty());
+    }
+
+    #[test]
+    fn an_invalid_output_that_may_be_a_listener_still_fails_the_parse() {
+        let mut speaker = output(11, 0x0301, FU);
+        speaker.truncate(8);
+        speaker[0] = 8;
+        assert!(parse_audio_control_topology(0, 0x20, &device(&[speaker])).is_err());
     }
 }

@@ -539,10 +539,13 @@ pub(super) fn discover_android_usb_hardware_volume_control(
             clock_interface.map_or(true, |interface| topology.interface_number == interface)
                 && (topology.protocol != AudioControlProtocol::Uac1
                     || topology.streaming_interfaces.contains(&interface_number))
-                && topology
+                && (topology
                     .input_terminals
                     .iter()
                     .any(|input| input.b_terminal_id == terminal)
+                    // VOL-11: a stream whose terminal this interface skipped
+                    // as invalid still belongs here; it never matches another.
+                    || topology.invalid_input_terminals.contains(&terminal))
         })
         .collect();
     if matches.len() != 1 {

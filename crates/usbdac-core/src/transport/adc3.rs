@@ -4691,6 +4691,8 @@ pub(super) fn badd_playback_volume_topology(
             i_terminal: 0,
         }],
         sources: vec![(2, vec![1]), (3, vec![2])],
+        invalid_units: Vec::new(),
+        invalid_input_terminals: Vec::new(),
     })
 }
 
