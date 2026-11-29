@@ -1789,7 +1789,11 @@ SET, a different positive source rate, DSD, a `RequireVerifiedRate`
 quirk and the fixed-clock fallback still refuse. The other read-back
 opt-outs (`ALLOW_UNUSABLE_AFTER_SUCCESSFUL_SET`, `SkipClockValidation`)
 waive a read-back, not an unknown ratio, so they do not admit it, and
-a capture source behind it must have a readable original. A
+a capture source behind it must have a readable original. Two paths
+are proved to share a wire rate (implicit feedback pairing, and the
+FCA1616's CAP2-3 companion OUT) only when both pass through the same
+pass-through multipliers: one path through such a multiplier and the
+other straight to the source are not, since the ratio is unknown. A
 multiplier with only one of its two controls stays refused. ADC3
 multipliers are unchanged.
 
