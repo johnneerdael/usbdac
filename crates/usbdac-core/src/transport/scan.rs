@@ -2059,6 +2059,7 @@ pub(super) fn select_stream_candidates(
         implicit_source_inventory(&config_descriptor, handle, speed, Some(claimed_interfaces));
     let mut refused_unsynchronized = false;
     let mut refused_claim = None;
+    let mut interval_refusal: Option<String> = None;
     let allow_unsynchronized_async = settings().allow_unsynchronized_async();
     let mut candidates = Vec::new();
     let prefer_padded_24bit_transport = settings().prefer_padded_24bit();
@@ -2249,6 +2250,18 @@ pub(super) fn select_stream_candidates(
                         descriptor.interface_number(),
                         descriptor.setting_number(),
                     );
+                    // DESC-3: a documented usbfs limit; report it if nothing
+                    // else can carry the stream.
+                    interval_refusal =
+                        usbfs_interval_refusal(speed, endpoint.address(), 0, 0, 0, 0)
+                            .map(|reason| {
+                                format!(
+                                    "interface {} alt {}: {reason}",
+                                    descriptor.interface_number(),
+                                    descriptor.setting_number()
+                                )
+                            })
+                            .or(interval_refusal);
                     continue;
                 }
 
@@ -2365,6 +2378,22 @@ pub(super) fn select_stream_candidates(
                 );
 
                 if bytes_per_frame == 0 || max_packet_bytes < required_max_packet_bytes {
+                    // DESC-3: say so when only usbfs's bInterval schedule
+                    // keeps this endpoint from carrying the stream.
+                    if let Some(reason) = usbfs_interval_refusal(
+                        speed,
+                        endpoint.address(),
+                        endpoint.interval(),
+                        max_packet_bytes,
+                        effective_sample_rate,
+                        bytes_per_frame,
+                    ) {
+                        interval_refusal = Some(format!(
+                            "interface {} alt {}: {reason}",
+                            descriptor.interface_number(),
+                            descriptor.setting_number()
+                        ));
+                    }
                     continue;
                 }
                 if let Some(source) = implicit_feedback {
@@ -2513,10 +2542,16 @@ pub(super) fn select_stream_candidates(
             label_rate, playback_format.bit_depth, playback_format.channels
         )));
     }
-    Err(SelectError::NoMatch(format!(
-        "No isochronous OUT endpoint can carry {} / {}-bit / {} ch",
-        label_rate, playback_format.bit_depth, playback_format.channels
-    )))
+    Err(SelectError::NoMatch(match interval_refusal {
+        Some(reason) => format!(
+            "No isochronous OUT endpoint can carry {} / {}-bit / {} ch; {reason}",
+            label_rate, playback_format.bit_depth, playback_format.channels
+        ),
+        None => format!(
+            "No isochronous OUT endpoint can carry {} / {}-bit / {} ch",
+            label_rate, playback_format.bit_depth, playback_format.channels
+        ),
+    }))
 }
 
 /// Log every descriptor-level endpoint that *could* be a UAC2 feedback source,
@@ -3098,6 +3133,51 @@ pub(super) fn effective_iso_packet_bytes(raw_max_packet_size: u16, speed: Speed)
         _ => 1,
     };
     base_bytes.saturating_mul(transactions)
+}
+
+/// DESC-3: why an isochronous OUT endpoint's bInterval keeps it from carrying
+/// the stream, when that is the reason, as a refusal a user can act on.
+///
+/// Linux's in-kernel driver ignores bInterval at full speed and outside 1..=4
+/// at high speed and services every frame or microframe
+/// (`snd_usb_parse_datainterval`, `references/linux/sound/usb/helper.c:107-121`),
+/// because it sets `urb->interval` itself. Through usbfs the kernel schedules
+/// an isochronous URB at `1 << (bInterval - 1)` frames of its own parsed copy
+/// of bInterval (`drivers/usb/core/devio.c`), which it rewrites when out of
+/// range at enumeration (an isochronous 0 becomes 4 at full speed, 8 ms;
+/// `drivers/usb/core/config.c`; both outside the snapshot). A user-space
+/// driver cannot do what Linux does, so `service_interval_micros` uses what
+/// usbfs schedules (`docs/design/alsa-parity.md`, "Endpoint bInterval through
+/// usbfs"). `None` when bInterval is not the reason (the packet carries the
+/// stream, or would not carry it at Linux's interval either).
+pub(super) fn usbfs_interval_refusal(
+    speed: Speed,
+    endpoint: u8,
+    interval: u8,
+    max_packet_bytes: usize,
+    rate: u32,
+    bytes_per_frame: usize,
+) -> Option<String> {
+    let high = matches!(speed, Speed::High | Speed::Super | Speed::SuperPlus);
+    let linux_us = if high { 125 } else { 1_000 };
+    if interval == 0 {
+        return Some(format!(
+            "endpoint 0x{endpoint:02x} declares bInterval 0, which USB Audio forbids; Linux's in-kernel driver services it every {linux_us} us, but through usbfs the kernel rewrites it at enumeration and schedules it every 8 ms, which a user-space driver cannot change, so it is not used (use the device through Android's own USB audio, or ask the vendor for a firmware fix)"
+        ));
+    }
+    let linux_ignores = if high { interval > 4 } else { interval > 1 };
+    let usbfs_us = service_interval_micros(speed, interval);
+    if !linux_ignores
+        || bytes_per_frame == 0
+        || max_packet_bytes >= required_max_packet_bytes(rate, usbfs_us, bytes_per_frame)
+        || max_packet_bytes < required_max_packet_bytes(rate, linux_us, bytes_per_frame)
+    {
+        return None;
+    }
+    Some(format!(
+        "endpoint 0x{endpoint:02x} declares bInterval {interval}, so usbfs services it every {usbfs_us} us and its {max_packet_bytes}-byte packets cannot carry that much audio; Linux's in-kernel driver ignores this bInterval and services it every {} (helper.c snd_usb_parse_datainterval), which a user-space driver cannot do (use the device through Android's own USB audio, or ask the vendor for a firmware fix)",
+        if high { "125 us" } else { "1 ms" }
+    ))
 }
 
 pub(super) fn service_interval_micros(speed: Speed, interval: u8) -> u32 {
@@ -4639,6 +4719,48 @@ mod rate_cache_tests {
         assert_eq!(
             alternate_rate_ranges(presonus, false, 3, 4, &[], None, Vec::new()),
             Some(Vec::new())
+        );
+    }
+
+    // DESC-3: an endpoint refused because of its bInterval says why, and what
+    // Linux does instead (helper.c:107-121), since usbfs schedules the
+    // kernel's own copy of bInterval (devio.c, config.c; outside the
+    // snapshot) and user space cannot service it as Linux's driver does.
+    #[test]
+    fn binterval_refusals_name_the_usbfs_limit() {
+        let zero = usbfs_interval_refusal(Speed::Full, 0x01, 0, 196, 48_000, 4).unwrap();
+        assert!(zero.contains("bInterval 0"), "{zero}");
+        assert!(zero.contains("Linux"), "{zero}");
+        assert!(zero.contains("usbfs"), "{zero}");
+        // Full speed, bInterval 4: 8 ms needs 1536 bytes; 196 fit 1 ms.
+        let slow = usbfs_interval_refusal(Speed::Full, 0x01, 4, 196, 48_000, 4).unwrap();
+        assert!(
+            slow.contains("bInterval 4") && slow.contains("8000 us"),
+            "{slow}"
+        );
+        assert!(slow.contains("1 ms"), "{slow}");
+        // Not the reason when the packet would not fit 1 ms either, or fits.
+        assert_eq!(
+            usbfs_interval_refusal(Speed::Full, 0x01, 4, 100, 48_000, 4),
+            None
+        );
+        assert_eq!(
+            usbfs_interval_refusal(Speed::Full, 0x01, 1, 100, 48_000, 4),
+            None
+        );
+        assert_eq!(
+            usbfs_interval_refusal(Speed::Full, 0x01, 4, 1536, 48_000, 4),
+            None
+        );
+        // High speed: Linux uses bInterval - 1 for 1..=4 only, 125 us otherwise.
+        assert_eq!(
+            usbfs_interval_refusal(Speed::High, 0x01, 4, 196, 48_000, 4),
+            None
+        );
+        let high = usbfs_interval_refusal(Speed::High, 0x01, 6, 100, 48_000, 4).unwrap();
+        assert!(
+            high.contains("bInterval 6") && high.contains("125 us"),
+            "{high}"
         );
     }
 
