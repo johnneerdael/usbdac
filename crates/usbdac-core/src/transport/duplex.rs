@@ -1296,15 +1296,14 @@ impl Attachment {
                     let frame_bytes = self.endpoint.format.bytes_per_frame();
                     let mut offset = 0;
                     for (length, packet) in slot.packet_sizes.iter().zip(scratch.iter()) {
-                        if packet.succeeded
-                            && packet.actual_bytes <= *length
-                            && packet.actual_bytes % frame_bytes == 0
-                        {
-                            let frames = packet.actual_bytes / frame_bytes;
+                        // CAP-4: whole frames of a ragged packet are kept
+                        // (pcm.c:1364-1366), as in standalone capture.
+                        let bytes = packet.whole_frame_bytes(*length, frame_bytes);
+                        if bytes != 0 {
+                            let frames = bytes / frame_bytes;
                             // Terminal admission is not an overrun.
-                            if let Ok(accepted) = self
-                                .owned
-                                .push_packet(&data[offset..offset + packet.actual_bytes])
+                            if let Ok(accepted) =
+                                self.owned.push_packet(&data[offset..offset + bytes])
                             {
                                 stats.overrun_frames = stats
                                     .overrun_frames

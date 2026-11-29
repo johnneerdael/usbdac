@@ -6267,6 +6267,35 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn duplex_keeps_the_whole_frames_of_a_ragged_packet() {
+        // CAP-4: retire_capture_urb trims to whole frames (pcm.c:1364-1366).
+        let endpoint = capture_candidates(&configuration(0), 1, Speed::Full, 48_000, None)
+            .unwrap()
+            .remove(0);
+        let attachment = duplex::Attachment::new(endpoint, false, 1).unwrap();
+        let mut reader = attachment.reader(Arc::new(AtomicBool::new(false)));
+        let bytes: Vec<u8> = (1..=12).collect(); // stereo 24-bit: two frames
+        let mut slot = completed_slot(0, &bytes);
+        unsafe {
+            // One frame and a three-byte tail.
+            (*slot.transfer.as_mut().iso_packet_desc.as_mut_ptr()).actual_length = 9;
+        }
+        let mut scratch = [CapturePacket {
+            requested_bytes: 0,
+            actual_bytes: 0,
+            succeeded: false,
+        }];
+        attachment
+            .ingest(&slot, LIBUSB_TRANSFER_COMPLETED, &mut scratch)
+            .unwrap();
+        let mut output = [0; 12];
+        assert_eq!(reader.read(&mut output), Ok(1));
+        assert_eq!(output[..6], bytes[..6]);
+        let stats = reader.stats();
+        assert_eq!((stats.captured_frames, stats.malformed_packets), (1, 1));
+    }
+
+    #[test]
     fn duplex_reader_contention_preserves_capacity_without_blocking_completion_or_finish() {
         for shared_implicit in [false, true] {
             let endpoint = capture_candidates(&configuration(0), 1, Speed::Full, 48_000, None)

@@ -771,7 +771,10 @@ capture.rate_verified() -> bool              // false in the rate-unverified tie
   `proof_suppressed_frames` counts valid frames withheld during startup and rate proof
   (a single failed or malformed packet once the rate is proven is only that packet,
   counted in `failed_packets` or `malformed_packets`; it does not withhold the frames
-  around it), and `device_position_frames()` includes those frames as a lower bound from configuration.
+  around it). A packet that ends in a partial frame is counted in `malformed_packets`
+  and its whole frames are still delivered and counted in `captured_frames`, as Linux
+  trims it; a packet with an error status is dropped whole. `device_position_frames()`
+  includes the suppressed frames as a lower bound from configuration.
   The presentation timeline begins after the suppressed region. Standalone capture drops
   oldest queued frames on overflow; duplex drops newly arriving frames when its bounded
   owned-frame pool is full. `contention_frames` is retained for compatibility.

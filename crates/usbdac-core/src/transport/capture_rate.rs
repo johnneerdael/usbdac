@@ -188,8 +188,9 @@ impl CaptureRateProof {
         // retire_capture_urb), so it never mutes capture for a window. The
         // proof leaves such a packet out (no frames and no service time, so
         // the measured rate is unbiased) instead of resetting, and the URB is
-        // still published: the capture buffer drops only that packet's frames
-        // and counts it in `failed_packets` or `malformed_packets`.
+        // still published: the capture buffer drops only an error packet's
+        // frames (`failed_packets`) and keeps the whole frames of a ragged one
+        // (`malformed_packets`, CAP-4, `CapturePacket::whole_frame_bytes`).
         // Empty service intervals are real elapsed USB time at low rates.
         let usable = |packet: &&CapturePacket| {
             packet.succeeded
