@@ -1866,10 +1866,9 @@ converter.clipped_samples() / delay_byte_frames() / min_output_bytes()
 
 ## 15. Passage Profiles
 
-> **Status:** implemented prototype, not part of the 0.1.25 release. The Rust
-> crate, JNI symbols, Kotlin `dev.passage.profiles` package and JVM tests are in
-> the working tree. The full design is
-> [Passage Profiles low-level design](design/passage-profiles-lld.md).
+> **Status:** available from **0.1.26** in the base `usbdac` AAR. The full
+> design is [Passage Profiles low-level design](design/passage-profiles-lld.md);
+> the app integration guide is [Passage Profiles](sdk/passage-profiles.md).
 
 Passage Profiles is the personalisation layer applied before the driver: an
 app-owned profile document, a shipped catalogue of AutoEq headphone corrections,
