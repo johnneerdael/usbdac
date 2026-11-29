@@ -731,6 +731,14 @@ sample frames. Playback primes the endpoint with silence in its wire
 format while keeping application audio queued. Capture retires the
 initial IN transfers without delivering their payload, and waits for
 its existing feedforward timing proof before counting the lock delay.
+The delay is read from the EP_GENERAL Linux finds for the endpoint
+(`stream.c` 595-610, as for the UAC1 rate control and Pitch Control):
+the first CS_ENDPOINT descriptor after the endpoint, else after the
+other endpoint, else among the interface's descriptors, at 7, 8 or 10
+bytes or more by protocol. An alternate with an unknown protocol byte
+is read as UAC1 (DESC-12). A short record, or one of another subtype,
+promises no delay; it no longer fails the open, and a later record no
+longer counts as a conflict.
 [USB-IF UAC1 §4.6.1.2](https://www.usb.org/sites/default/files/audio10.pdf),
 [USB-IF UAC2 §4.10.1.2](https://www.usb.org/sites/default/files/Audio2_with_Errata_and_ECN_through_Sep_14_2026.pdf),
 [USB-IF ADC3 §4.8.1.2 via IEC](https://webstore.iec.ch/en/publication/63921)
