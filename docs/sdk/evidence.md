@@ -6,15 +6,50 @@ The [generated status ledger](status.md) is checked against the compiled shipped
 
 ## Hardware status {#hardware-status}
 
-Four DACs have streamed audio through usbdac, all on a OnePlus 15 (CPH2747, Android 17): the iBasso DC04U, the Hidizs AP80 Pro-X, an SMSL USB AUDIO and a Schiit Unison Modius E. The first two also played in earlier builds. Direct USB PCM was played with the DC04U in Flick and with the AP80 Pro-X in a development build of the SDK sample. The parity build then played native DSD64, DSD128 and DSD256 followed by 16-, 24- and 32-bit PCM on the AP80 Pro-X, using universal feedback detection. The DC04U also played 44.1 kHz PCM through the SDK sample on an Android host. On 27 November 2026 the Android validator ran its playback matrix on all four ([validator runs](#validator-2026-11-27)). Nothing else has run on a DAC.
+Eight DACs have streamed audio through usbdac. Seven ran on a OnePlus 15
+(CPH2747, Android 17): the iBasso DC04U, the Hidizs AP80 Pro-X, an SMSL USB
+AUDIO, a Schiit Unison Modius E, a Topping D10 Balanced, a Soundcraft
+Notepad-8FX and an AYINO HD950 reported by Android as a C-Media USB Headphone
+Set. One ran on Apple Silicon macOS: the SMSL A50 Pro. The first two also played
+in earlier builds. Direct USB PCM was played with the DC04U in Flick and with
+the AP80 Pro-X in a development build of the SDK sample. The parity build then
+played native DSD64, DSD128 and DSD256 followed by 16-, 24- and 32-bit PCM on
+the AP80 Pro-X, using universal feedback detection. The DC04U also played
+44.1 kHz PCM through the SDK sample on an Android host.
 
-The earlier usbdac runs are recorded for commits `2f290a1` and `28dbb29` (AP80 Pro-X) and `97e614b` (DC04U). None of them contains the two queued feedback polls (`1b695de`, released in 0.1.3) or the packet recovery and transfer-period options of 0.1.5. The validator runs used a 0.1.10 build, described below. No physical result for 0.1.11 itself is recorded here.
+The validator record is split by date. On 27 November 2026 the Android validator
+ran its exact-format matrix on four DACs with app 0.1.10
+([27 November runs](#validator-2026-11-27)). On 28 November 2026 the Android
+validator ran three more devices with app 0.1.22 and 0.1.23, and the macOS
+validator ran the A50 Pro with app 0.1.23
+([28 November runs](#validator-2026-11-28)). Together they are 164 exact-format
+playback cases: 119 PCM, 26 DoP carrier and 19 native DSD. The structured matrix,
+the per-device notes and the A50 Pro diagnosis are on the
+[hardware validation page](hardware.md).
 
-The DC04U sample record at `97e614b` reports 297,672 delivered frames at 44.1 kHz, zero underruns and lost frames, and explicit feedback at approximately 44,099.3 Hz. The phone and volume readback were not recorded. Earlier Flick fault injection used the OnePlus 15 and DC04U on 8 x 16 transfer geometry; it was not repeated on 16 x 8, and audibility was not judged.
+The earlier usbdac runs are recorded for commits `2f290a1` and `28dbb29`
+(AP80 Pro-X) and `97e614b` (DC04U). None of them contains the two queued
+feedback polls (`1b695de`, released in 0.1.3) or the packet recovery and
+transfer-period options of 0.1.5. The 27 November validator runs used a 0.1.10
+build, described below. The 28 November runs used later validator builds. No
+physical result for 0.1.11 itself is recorded here.
+
+The DC04U sample record at `97e614b` reports 297,672 delivered frames at
+44.1 kHz, zero underruns and lost frames, and explicit feedback at approximately
+44,099.3 Hz. The phone and volume readback were not recorded. Earlier Flick
+fault injection used the OnePlus 15 and DC04U on 8 x 16 transfer geometry; it was
+not repeated on 16 x 8, and audibility was not judged.
 
 ### Validator runs, 27 November 2026 {#validator-2026-11-27}
 
-The Android [DAC validator](https://github.com/johnneerdael/android-usbdac/blob/main/docs/design/dac-validator.md) ran its exact-format playback matrix on four DACs between 18:22 and 19:17 UTC. All runs used a OnePlus 15 (CPH2747, Android 17, SDK 37) and `QuirkPolicy.SOURCE_BACKED`, with the hardware-volume requirement off and the startup volume kept. The app and driver report version 0.1.10, so the build includes `84197a2`, and with it the Direct feedback default from `e26dd2d`. It was a local build of the validator branch before that branch merged as `7047b6b`, and the exact commit was not recorded.
+The Android [DAC validator](https://github.com/johnneerdael/usbdac/blob/main/docs/design/dac-validator.md)
+ran its exact-format playback matrix on four DACs between 18:22 and 19:17 UTC.
+All runs used a OnePlus 15 (CPH2747, Android 17, SDK 37) and
+`QuirkPolicy.SOURCE_BACKED`, with the hardware-volume requirement off and the
+startup volume kept. The app and driver report version 0.1.10, so the build
+includes `84197a2`, and with it the Direct feedback default from `e26dd2d`. It
+was a local build of the validator branch before that branch merged as
+`7047b6b`, and the exact commit was not recorded.
 
 | DAC | VID:PID, bcdDevice | Passed | PCM | Native DSD | DoP carrier |
 |---|---|---|---|---|---|
@@ -23,18 +58,80 @@ The Android [DAC validator](https://github.com/johnneerdael/android-usbdac/blob/
 | Schiit Unison Modius E | `30be:101a`, `0x0100` | 20 of 20 | 16, 24, 32-bit, 44.1 to 192 kHz | No native alternate admitted | DSD64 |
 | Hidizs AP80 Pro-X | `c502:0072`, `0xffff` | 34 of 34 | 16, 24, 32-bit, 32 to 384 kHz | DSD64 to DSD256 | DSD64, DSD128 |
 
-Every leg reported `passed_usb`. Each was bit-perfect, with a verified clock and a payload that matched the written bytes, and each closed cleanly. No leg had an underrun, a lost frame, a short packet or a transfer timeout. All four DACs ran at high speed with explicit feedback: the DC04U, SMSL and Modius E at a 125 µs service interval, the AP80 Pro-X at 250 µs. Some AP80 Pro-X feedback polls returned empty reports, without loss.
+Every leg reported `passed_usb`. Each was bit-perfect, with a verified clock and
+a payload that matched the written bytes, and each closed cleanly. No leg had an
+underrun, a lost frame, a short packet or a transfer timeout. All four DACs ran
+at high speed with explicit feedback: the DC04U, SMSL and Modius E at a 125 µs
+service interval, the AP80 Pro-X at 250 µs. Some AP80 Pro-X feedback polls
+returned empty reports, without loss.
+
+### Validator runs, 28 November 2026 {#validator-2026-11-28}
+
+The 28 November Android runs used a OnePlus 15 (CPH2747, Android 17, SDK 37),
+`QuirkPolicy.SOURCE_BACKED`, the hardware-volume requirement off and the startup
+volume kept. The Topping run used validator app 0.1.22; the Notepad-8FX and
+AYINO runs used 0.1.23. The A50 Pro run used the Apple Silicon macOS validator
+0.1.23 with its administrator-authorized libusb worker.
+
+| DAC | VID:PID, bcdDevice | Host | Passed | PCM | DoP carrier | Native DSD |
+|---|---|---|---|---|---|---|
+| Topping D10 Balanced | `152a:8750`, `0x0110` | Android | 24 of 24 | 24/32-bit, 44.1 to 384 kHz | DSD64 to DSD128 | No native alternate admitted |
+| Soundcraft Notepad-8FX | `05fc:0031`, `0x0109` | Android | 4 of 4 | 16/24-bit, 44.1 and 48 kHz | Not advertised | Not advertised |
+| AYINO HD950 | `0d8c:000c`, `0x0100` | Android | 2 of 2 | 16-bit, 44.1 and 48 kHz | Not advertised | Not advertised |
+| SMSL A50 Pro | `8888:1719`, `0x0100` | macOS | 2 of 2 | 16-bit, 44.1 and 48 kHz | Not advertised | Not advertised |
+
+All 32 legs passed USB delivery bit-perfect with a verified clock and payload,
+and all closed cleanly. No leg had an underrun, a lost frame, a short packet or
+a transfer timeout.
+
+- **Topping D10 Balanced.** UAC2 high speed, asynchronous explicit feedback on
+  endpoint `0x81`, 125 µs service interval. It advertised 32-bit and
+  24-bit-in-32-bit alternates at 44.1, 48, 88.2, 96, 176.4, 192, 352.8 and
+  384 kHz. The 8 DoP legs covered DSD64 at 176.4/192 kHz and DSD128 at
+  352.8/384 kHz; decoder lock was not observed.
+- **Soundcraft Notepad-8FX.** UAC2 high speed, explicit feedback on endpoint
+  `0x81`, 125 µs. It advertised 16- and 24-bit stereo PCM at 44.1 and 48 kHz and
+  also has capture; capture was not exercised by this exact playback run.
+- **AYINO HD950.** UAC1 full speed, adaptive pacing, 1 ms service interval,
+  16-bit stereo PCM at 44.1 and 48 kHz. Android reported the product string as
+  `C-Media USB Headphone Set`.
+- **SMSL A50 Pro.** UAC1 full speed, adaptive pacing, 1 ms service interval,
+  16-bit stereo PCM at 44.1 and 48 kHz on playback interface 1, endpoint `0x05`.
+  This is the first macOS hardware run in the checked ledger. Three host-timing
+  stalls were recorded during converted-fallback probes, not on the two exact
+  legs. The same device was not detected by the Android validator in a separate
+  attempt; the [A50 Pro case](hardware.md#a50-pro) records the descriptor and
+  the checks.
 
 What these runs do not show:
 
-- **The analog output.** The evidence is the USB transport as the host sees it. No analog output, acoustic result or DAC display was observed.
-- **DoP decoding.** The DoP rows prove the carrier only. Decoder lock was not observed.
-- **Native DSD under the default policy.** On the DC04U and the SMSL, native DSD came from the source-backed `DSD_RAW` rule, which the default `VerifiedOnly` policy does not apply.
-- **Anything beyond exact playback.** Implicit feedback, capture, the admission probes, converted fallback and other host routes were not exercised.
+- **The analog output.** The evidence is the USB transport as the host sees it.
+  No analog output, acoustic result or DAC display was observed.
+- **DoP decoding.** The DoP rows prove the carrier only. Decoder lock was not
+  observed.
+- **Native DSD under the default policy.** On the DC04U and the SMSL USB AUDIO,
+  native DSD came from the source-backed `DSD_RAW` rule, which the default
+  `VerifiedOnly` policy does not apply.
+- **Anything beyond exact playback.** Implicit feedback, capture, the admission
+  probes, converted fallback, standard routing and other host routes were not
+  established as physical results by these exact legs. The A50 Pro macOS run
+  did exercise admission and fallback; its exact legs are counted here, the
+  fallback observations are not a source-bit-perfect claim.
 
-The ledger keeps one summary per run in `docs/evidence/history/validator-*-20261127.json`. Each is derived from the validator ZIP, records that ZIP's SHA-256, and is itself checked by digest (`validator-dc04u`, `validator-smsl`, `validator-modius-e` and `validator-ap80` in the [status ledger](status.md)). The ZIPs are not committed because they contain debug logs. The rows are `historical-pass`, not `passed`, because the source revision and Android build were not recorded.
+The ledger keeps one summary per run in
+`docs/evidence/history/validator-*-20261127.json` and
+`validator-*-20261128.json`. Each summary records the report digest and is itself
+checked by digest (`validator-dc04u`, `validator-smsl`, `validator-modius-e`,
+`validator-ap80`, `validator-topping-d10`, `validator-notepad-8fx`,
+`validator-ayino-hd950` and `validator-a50-pro-macos` in the
+[status ledger](status.md)). The ZIPs are not committed because they contain
+debug logs. The rows are `historical-pass`, not `passed`, because the source
+revision and Android build were not recorded.
 
-The [generated capability and evidence table](status.md#implementation-boundaries) is the current summary. It separates historical physical runs, virtual results and pending hardware validation. The narratives below retain the details of the recorded physical runs, including their limits.
+The [generated capability and evidence table](status.md#implementation-boundaries)
+is the current summary. It separates historical physical runs, virtual results
+and pending hardware validation. The narratives below retain the details of the
+recorded physical runs, including their limits.
 
 **Reporting a problem.** Set the native log level (`UsbDac.setLogLevel`) and send the logcat of the tag `usbdac`, with the Android version, the phone, the DAC, and the source format. [Troubleshooting](troubleshooting.md) has the error codes.
 
@@ -120,10 +217,12 @@ The [implementation ledger](https://github.com/johnneerdael/android-usbdac/blob/
 records the guest setup and validation scope. This was a virtual device on a Linux
 guest. It says nothing about a phone, a real DAC or any other transfer mode.
 
-The OnePlus 15, AP80 Pro-X and DC04U results above and the Flick results remain the only
-hardware evidence. UAC3 and BADD streaming, capture and duplex, standard routing
-controls, implicit feedback, DoP and broader device compatibility still need physical
-acceptance. Use the
+The seven OnePlus 15 runs, the A50 Pro macOS run, and the Flick results remain
+the hardware evidence in this ledger. UAC3 and BADD streaming,
+PCM capture and duplex, standard routing controls, implicit feedback, DoP
+decoder lock and broader device compatibility still need physical acceptance.
+The [hardware validation matrix](hardware.md#coverage-gaps) lists those gaps in
+one place. Use the
 [device compatibility candidates](https://github.com/johnneerdael/android-usbdac/blob/main/docs/design/device-compatibility-candidates.md)
 to choose that follow-up work.
 

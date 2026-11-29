@@ -633,6 +633,7 @@ pub(super) fn run_fallback(
             dropped_timing.load(Ordering::Relaxed),
         );
     }
+    let transport = (&stats).into();
     let conversion = stream.conversion_stats();
     let drained = stream.is_drained();
     let target_frame_bytes = if matches!(format.encoding, Encoding::DsdNative { .. }) {
@@ -648,9 +649,10 @@ pub(super) fn run_fallback(
             .target_bytes
             .is_multiple_of(target_frame_bytes as u64)
         && stats.frames_written == conversion.target_bytes / target_frame_bytes as u64
-        && stats.played_frames == stats.frames_written
         && stats.completed_transfers > 0
         && drained;
+    let count_ok_except_loss = count_ok;
+    let count_ok = count_ok && stats.played_frames == stats.frames_written;
     let pacing_ok = match format.pacing {
         usbdac_core::Pacing::ExplicitFeedback { .. }
         | usbdac_core::Pacing::ImplicitFeedback { .. } => stats.feedback_locked,
@@ -667,6 +669,29 @@ pub(super) fn run_fallback(
         && stats.short_packets == 0
         && stats.zero_packets == 0
         && stats.urb_timeouts == 0;
+    // One transfer the host put on the bus too late, with every other USB
+    // check intact, is recorded and not counted as a wire failure; the run
+    // accepts at most one (crate::required_fallbacks_verified).
+    let host_timing_loss = if !usb_pass
+        && failure.is_none()
+        && count_ok_except_loss
+        && stats.payload_verified
+        && stats.clock_verified
+        && pacing_ok
+    {
+        crate::host_timing::lone_host_timing_loss(
+            &transport,
+            format.encoding,
+            format.counter_rate_hz(),
+            format.service_interval_us,
+        )
+    } else {
+        None
+    };
+    let usb_pass = usb_pass || host_timing_loss.is_some();
+    if let Some(loss) = host_timing_loss {
+        evidence["host_timing_loss"] = loss;
+    }
     let verification = check
         .lock()
         .map(|check| check.result(frames, signal_rate))
@@ -692,7 +717,11 @@ pub(super) fn run_fallback(
         "underruns":stats.underruns, "short_packets":stats.short_packets,
         "zero_packets":stats.zero_packets, "urb_timeouts":stats.urb_timeouts,
         "max_turnaround_us":stats.max_turnaround_us, "max_submit_gap_us":stats.max_submit_gap_us,
-        "max_worker_gap_us":stats.max_worker_gap_us
+        "max_worker_gap_us":stats.max_worker_gap_us,
+        "adaptive_queue_us":stats.adaptive_queue_us,
+        "max_event_pump_elapsed_us":stats.max_event_pump_elapsed_us,
+        "max_event_pump_timeout_overrun_us":stats.max_event_pump_timeout_overrun_us,
+        "max_worker_loop_gap_us":stats.max_worker_loop_gap_us
     });
     evidence["conversion_verification"] = verification;
     evidence["conversion_verification"]["clipped_samples"] = json!(conversion.clipped_samples);
@@ -727,6 +756,11 @@ pub(super) fn run_fallback(
             evidence["status"] = json!("failed");
             evidence["termination_reason"] = json!("retirement_failed");
         }
+    } else {
+        crate::host_timing::annotate_passing_stall(&mut evidence, &transport);
+    }
+    if let Some(usb) = iso_submit_evidence(dac, timing_origin) {
+        evidence["iso_submit_evidence"] = usb;
     }
     evidence
 }

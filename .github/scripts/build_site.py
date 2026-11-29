@@ -33,6 +33,7 @@ SECTIONS = [
     ("Start", [
         ("index", "Overview"),
         ("getting-started", "Quickstart"),
+        ("validator", "DAC Validator"),
         ("improvements", "What usbdac improves"),
     ]),
     ("Integrate", [
@@ -66,6 +67,7 @@ SECTIONS = [
         ("decisions-library", "Outputs and library shape"),
     ]),
     ("Evidence", [
+        ("hardware", "Hardware validation"),
         ("evidence", "Evidence and status"),
         ("status", "Capability and result ledger"),
         ("source-backed-quirks", "Source-backed device compatibility"),
@@ -88,6 +90,7 @@ DEFAULT_DESCRIPTION = ("usbdac sends PCM, DoP or native DSD straight to a USB DA
 # Top navigation: (label, target, page name it marks as current or None).
 TOP_NAV = [
     ("Quickstart", "getting-started.html", "getting-started"),
+    ("Validator", "validator.html", "validator"),
     ("Kotlin", "guide-kotlin.html", "guide-kotlin"),
     ("Rust", "guide-rust.html", "guide-rust"),
     ("Decisions", "decisions.html", "decisions"),

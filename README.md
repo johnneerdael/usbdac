@@ -25,9 +25,11 @@ and permissions allow, and says which route it opened and what it could verify.
 
 <p align="center">
   <a href="https://johnneerdael.github.io/usbdac/getting-started.html"><b>Quickstart</b></a> &nbsp;·&nbsp;
+  <a href="https://johnneerdael.github.io/usbdac/validator.html"><b>DAC Validator</b></a> &nbsp;·&nbsp;
   <a href="https://johnneerdael.github.io/usbdac/"><b>SDK guide</b></a> &nbsp;·&nbsp;
-  <a href="https://github.com/johnneerdael/usbdac/releases/latest"><b>Download</b></a> &nbsp;·&nbsp;
+  <a href="https://johnneerdael.github.io/usbdac/hardware.html"><b>Hardware results</b></a> &nbsp;·&nbsp;
   <a href="https://johnneerdael.github.io/usbdac/evidence.html"><b>Evidence</b></a> &nbsp;·&nbsp;
+  <a href="https://github.com/johnneerdael/usbdac/releases/latest"><b>Download</b></a> &nbsp;·&nbsp;
   <a href="https://github.com/johnneerdael/usbdac/issues"><b>Report an issue</b></a>
 </p>
 
@@ -38,7 +40,7 @@ and permissions allow, and says which route it opened and what it could verify.
 | An Android player in Kotlin (Android 8.0+) | `dev.usbdac:usbdac` from GitHub Packages. The AAR bundles native code for all four Android ABIs. | [Android quickstart](https://johnneerdael.github.io/usbdac/getting-started.html) · [Kotlin guide](https://johnneerdael.github.io/usbdac/guide-kotlin.html) |
 | A Media3 / ExoPlayer app | `dev.usbdac:usbdac-media3`, at the same version as the base artifact | [Media3 integration](https://johnneerdael.github.io/usbdac/media3.html) |
 | A Rust engine on Android or Linux | [`usbdac-core` from crates.io](https://crates.io/crates/usbdac-core). Your app handles USB access and passes an open file descriptor. | [Rust guide](https://johnneerdael.github.io/usbdac/guide-rust.html) · [docs.rs](https://docs.rs/usbdac-core) |
-| A test of your own DAC | The Android or Apple Silicon macOS validator from the [latest release](https://github.com/johnneerdael/usbdac/releases/latest) | [Validator design](docs/design/dac-validator.md) · [macOS notes](macos/validator/README.md) |
+| A test of your own DAC | The Android or Apple Silicon macOS validator from the [latest release](https://github.com/johnneerdael/usbdac/releases/latest) | [Validator guide](https://johnneerdael.github.io/usbdac/validator.html) · [Hardware results](https://johnneerdael.github.io/usbdac/hardware.html) · [macOS notes](macos/validator/README.md) |
 
 ## Why usbdac
 
@@ -52,24 +54,39 @@ and permissions allow, and says which route it opened and what it could verify.
 
 ## Measured on real hardware
 
-On 27 November 2026 the Android validator ran its exact-format playback matrix on
-four DACs with a OnePlus 15. Every case passed USB delivery bit-perfect, with no
-underrun, lost frame, short packet or transfer timeout.
+Between 27 and 28 November 2026 the Android and macOS validators ran **164
+exact-format playback cases on eight DACs** (119 PCM, 26 DoP carrier, 19 native
+DSD). Every case passed USB delivery bit-perfect, with no underrun, lost frame,
+short packet or transfer timeout. The Android runs used a OnePlus 15
+(CPH2747, Android 17); the macOS run used an Apple Silicon Mac.
 
-| DAC | VID:PID | Passed | PCM | Native DSD |
-|---|---|---|---|---|
-| iBasso DC04U | `0661:0883` | 44 of 44 | 44.1 to 768 kHz | DSD64 to DSD512 |
-| SMSL USB AUDIO | `152a:85dd` | 34 of 34 | 44.1 to 768 kHz | DSD64 to DSD512 |
-| Hidizs AP80 Pro-X | `c502:0072` | 34 of 34 | 32 to 384 kHz | DSD64 to DSD256 |
-| Schiit Unison Modius E | `30be:101a` | 20 of 20 | 44.1 to 192 kHz | Not admitted |
+| DAC | Host | VID:PID · bcdDevice | Passed | PCM | DSD |
+|---|---|---|---|---|---|
+| iBasso DC04U | Android | `0661:0883` · `0x0001` | 44 of 44 | 16/24/32-bit, 44.1–768 kHz | Native DSD64–DSD512; DoP DSD64–DSD256 |
+| SMSL USB AUDIO | Android | `152a:85dd` · `0x0315` | 34 of 34 | 24/32-bit, 44.1–768 kHz | Native DSD64–DSD512; DoP DSD64–DSD256 |
+| Hidizs AP80 Pro-X | Android | `c502:0072` · `0xffff` | 34 of 34 | 16/24/32-bit, 32–384 kHz | Native DSD64–DSD256; DoP DSD64–DSD128 |
+| Schiit Unison Modius E | Android | `30be:101a` · `0x0100` | 20 of 20 | 16/24/32-bit, 44.1–192 kHz | No native; DoP DSD64 |
+| Topping D10 Balanced | Android | `152a:8750` · `0x0110` | 24 of 24 | 24/32-bit, 44.1–384 kHz | No native; DoP DSD64–DSD128 |
+| Soundcraft Notepad-8FX | Android | `05fc:0031` · `0x0109` | 4 of 4 | 16/24-bit, 44.1/48 kHz | None advertised |
+| AYINO HD950 (C-Media) | Android | `0d8c:000c` · `0x0100` | 2 of 2 | 16-bit, 44.1/48 kHz | None advertised |
+| SMSL A50 Pro | macOS | `8888:1719` · `0x0100` | 2 of 2 | 16-bit, 44.1/48 kHz | None advertised |
 
-These are USB transport results. No analog output or DoP decoder lock was
-observed, and native DSD on the DC04U and SMSL used the source-backed quirk
-policy. Earlier builds also played PCM through Flick and the SDK sample. The
-[hardware status](docs/sdk/evidence.md#hardware-status) has the formats and paths,
-the [release validation scope](docs/sdk/evidence.md#release-validation-scope) what
-each release checks, and the [implementation ledger](docs/design/alsa-parity.md)
-what is implemented but not yet run on a device.
+These are USB transport results as the host sees them. No analog output or
+acoustic result was observed, and the DoP rows prove the carrier only: decoder
+lock was not observed. Native DSD on the DC04U and SMSL used the source-backed
+quirk policy, not the default `VerifiedOnly` policy. Earlier builds also played
+PCM through Flick and the SDK sample. The [hardware validation
+matrix](https://johnneerdael.github.io/usbdac/hardware.html) has the per-run
+detail and the gaps; the [hardware status](docs/sdk/evidence.md#hardware-status)
+has the narrative and limits; the [implementation ledger](docs/design/alsa-parity.md)
+records what is implemented but not yet run on a device.
+
+The same A50 Pro that passes on macOS was not detected by Android in a separate
+attempt. Its descriptor does contain a valid playback alternate, so the
+library's device filter is not the cause; the [A50 Pro
+case](https://johnneerdael.github.io/usbdac/hardware.html#a50-pro) records the
+evidence and the checks that separate a cable or enumeration problem from an
+Android descriptor problem.
 
 **Status: 0.1.** Release preparation adds software validation and PCM playback
 to a virtual QEMU USB audio device, not physical streaming checks. Additional
@@ -79,11 +96,17 @@ For in-app support captures, see [collecting a USB playback support report](docs
 ## Validators
 
 Each release from 0.1.11 on includes an **Android validator APK** and an
-**Apple Silicon macOS validator ZIP**, built from the same commit as the
+**Apple Silicon macOS validator disk image**, built from the same commit as the
 library. Start a capture, connect one DAC, and the app runs the direct USB
 format tests and saves a report ZIP with device details, test outcomes and
-debug logs. The APK is signed with the CI debug key; the macOS app is ad hoc
-signed and not notarized. Remove headphones and mute the amplifier first.
+debug logs. The APK is signed with the project's pinned validator key, the
+same for every release after 0.1.20, so a new APK installs over the previous
+one (an APK from 0.1.20 or earlier must be uninstalled once). From 0.1.22 the
+macOS app comes as a DMG, signed with a Developer ID and notarized by Apple, so
+it opens without a Gatekeeper override; earlier releases shipped an ad hoc
+signed ZIP. Remove headphones and mute the amplifier first. The
+[validator guide](https://johnneerdael.github.io/usbdac/validator.html) covers
+the run, the report and what to do when a DAC is not detected.
 
 <table>
   <tr>
@@ -101,6 +124,10 @@ public references), the [architecture](https://johnneerdael.github.io/usbdac/arc
 an [integration guide](https://johnneerdael.github.io/usbdac/integration.html),
 [troubleshooting](https://johnneerdael.github.io/usbdac/troubleshooting.html) and the
 [evidence and status](https://johnneerdael.github.io/usbdac/evidence.html) page.
+The [hardware validation matrix](https://johnneerdael.github.io/usbdac/hardware.html)
+keeps the on-device results in one place, and the
+[validator guide](https://johnneerdael.github.io/usbdac/validator.html) shows how
+to reproduce them on your own DAC.
 The Rust API, JNI contract, JSON schemas and sample layouts are in [docs/API.md](docs/API.md).
 
 ## Where it came from, and what changed
@@ -217,9 +244,11 @@ mode, and an AAudio exclusive-mode stream for devices with an internal DAC.
 - One owner per physical attachment; distinct attachments can have independent owners. A second owner for the same attachment is refused.
 - `Dac::open` takes a usbfs file descriptor and works on Linux and Android
   only. On macOS, `Dac::open_darwin` drives a libusb attachment found by
-  `darwin_discovery`. The Apple Silicon validator uses this path, and no
-  macOS hardware result is recorded yet. On other hosts everything compiles
-  and the logic tests run, but opening a DAC returns `Error::PlatformUnsupported`.
+  `darwin_discovery`. The Apple Silicon validator uses this path; the recorded
+  macOS result is a UAC1 16-bit/48 kHz device (SMSL A50 Pro, 2 of 2 exact legs).
+  No macOS high-rate, UAC2 or DSD result is recorded yet. On other hosts
+  everything compiles and the logic tests run, but opening a DAC returns
+  `Error::PlatformUnsupported`.
 - UAC 1.0/2.0/3.0 playback and PCM capture, including BADD profiles.
   Capture and duplex require explicit input APIs and USB claims.
 - Standard routing and supported vendor controls depend on the active
@@ -232,7 +261,7 @@ mode, and an AAudio exclusive-mode stream for devices with an internal DAC.
 <details>
 <summary><b>Minimal Rust example</b></summary>
 
-Add the core crate with `cargo add usbdac-core@0.1.20`. The example logs
+Add the core crate with `cargo add usbdac-core@0.1.24`. The example logs
 through the `log` crate.
 
 ```rust
@@ -342,9 +371,13 @@ patch version, builds and tests a versioned commit, publishes the Rust crate
 and the `usbdac` and `usbdac-media3` AARs, and creates the GitHub Release with its downloads. A merge
 that declares a higher version can select the next minor or major release.
 For releases from sources containing the validator, the downloads also include
-a versioned Android validator APK and Apple Silicon macOS validator ZIP built
-from that same commit. The APK uses the CI debug signing key; the macOS app is
-ad hoc signed and not notarized. Both are included in `SHA256SUMS.txt`.
+a versioned Android validator APK and Apple Silicon macOS validator DMG built
+from that same commit. The APK is signed with the pinned validator key from the
+repository secrets, and the release checks its certificate digest. The macOS
+app and DMG are signed with the Developer ID identity and the DMG is notarized
+and stapled, using the certificate and App Store Connect API key from the
+repository secrets; the release checks the team identifier and Gatekeeper's
+assessment. Both are included in `SHA256SUMS.txt`.
 Documentation-only changes deploy through the Docs workflow.
 
 Use **Actions → Release → Run workflow** to build an explicit version, or

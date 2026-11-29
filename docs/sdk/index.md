@@ -28,7 +28,8 @@ For support captures, use the [USB playback report guide](support-diagnostics.md
 | Use the Rust driver directly, on Android or Linux | [The Rust guide](guide-rust.md) |
 | Add bit-perfect USB output to a player | [The integration guide](integration.md), then [getting started](getting-started.md) |
 | Understand why it behaves as it does, and what the other open-source drivers do differently | [Design decisions](decisions.md), [the drivers studied](drivers.md) |
-| See what is proven and what is not | [Evidence and status](evidence.md) |
+| See what is proven and what is not | [Hardware validation](hardware.md), [evidence and status](evidence.md) |
+| Test a DAC yourself | [DAC Validator](validator.md) |
 | Learn how the code is organised | [Architecture](architecture.md), and [USB audio in a page](usb-audio-primer.md) if the terms are new |
 | Find a setting or an error code | [Controls and configuration](controls.md), [troubleshooting](troubleshooting.md) |
 | Add an in-app report flow for USB playback problems | [Collect a USB playback support report](support-diagnostics.md) |
@@ -41,11 +42,11 @@ For support captures, use the [USB playback report guide](support-diagnostics.md
 
 ## Status
 
-This guide covers usbdac 0.1.20.
+This guide covers usbdac 0.1.24.
 
 - **Software coverage is recorded by revision.** Rust and Kotlin tests cover protocol and control behavior without a DAC; Android checks and builds cover the library and sample for four processor types. See the [release validation scope](evidence.md#release-validation-scope) for the limits of those checks and for the QEMU playback check, which ran in a virtual machine and not on a DAC.
-- **Hardware testing is still limited.** On a OnePlus 15, the Android validator played its exact-format matrix on four DACs with explicit feedback, and every format passed USB delivery bit-perfect: the iBasso DC04U and an SMSL USB AUDIO (PCM to 768 kHz, native DSD to DSD512 under the source-backed quirk policy), a Schiit Unison Modius E (PCM to 192 kHz), and the Hidizs AP80 Pro-X (PCM to 384 kHz, native DSD to DSD256). The DoP rows prove the carrier only; nothing on the analog side was observed. Earlier builds played the AP80 Pro-X and the DC04U in the SDK sample and in Flick. Those are the only physical streaming results. Implicit feedback, UAC3 and BADD, capture and duplex, routing controls, DoP decoding by the DAC, the Android-managed output, AAudio and the macOS playback path have not been run on a device. [Hardware status](evidence.md#hardware-status)
-- **Validators.** Each release from 0.1.11 on includes an Android validator APK and an Apple Silicon macOS validator ZIP, built from the same commit as the library. They run the direct USB format tests on one attached DAC and save a report ZIP. The APK is signed with the CI debug key, and the macOS app is ad hoc signed and not notarized. See the [validator design](https://github.com/johnneerdael/android-usbdac/blob/main/docs/design/dac-validator.md).
+- **Hardware testing is still limited.** On a OnePlus 15, the Android validator played its exact-format matrix on seven DACs, and every format passed USB delivery bit-perfect: the iBasso DC04U and an SMSL USB AUDIO (PCM to 768 kHz, native DSD to DSD512 under the source-backed quirk policy), a Schiit Unison Modius E (PCM to 192 kHz), the Hidizs AP80 Pro-X (PCM to 384 kHz, native DSD to DSD256), a Topping D10 Balanced (PCM to 384 kHz, DoP DSD64–DSD128), a Soundcraft Notepad-8FX (PCM at 44.1/48 kHz) and an AYINO HD950 (UAC1, 16-bit/48 kHz). On Apple Silicon macOS the validator also passed 2 of 2 exact legs on an SMSL A50 Pro (UAC1, 16-bit/48 kHz). The total is 164 exact-format cases: 119 PCM, 26 DoP carrier and 19 native DSD. The DoP rows prove the carrier only; nothing on the analog side was observed. Earlier builds played the AP80 Pro-X and the DC04U in the SDK sample and in Flick. Implicit feedback, UAC3 and BADD, capture and duplex, routing controls, DoP decoding by the DAC, the Android-managed output, AAudio and macOS high-rate playback have not been run on a device. [Hardware validation](hardware.md), [hardware status](evidence.md#hardware-status)
+- **Validators.** Each release from 0.1.11 on includes an Android validator APK and an Apple Silicon macOS validator (a DMG from 0.1.22, a ZIP before), built from the same commit as the library. They run the direct USB format tests on one attached DAC and save a report ZIP. The APK is signed with the pinned validator key, so releases after 0.1.20 install over each other, and from 0.1.22 the macOS app is Developer ID signed and notarized (earlier ZIPs were ad hoc signed). See the [validator guide](validator.md) and the [validator design](https://github.com/johnneerdael/android-usbdac/blob/main/docs/design/dac-validator.md).
 
 ## Which transport to use
 
@@ -94,7 +95,7 @@ The API reference is generated from the KDoc. The Rust API, the JNI contract and
 
 The pages come in six groups, in the navigation order.
 
-**Start.** [What usbdac improves](improvements.md): every change from the driver it started from, in technical and in plain terms.
+**Start.** [What usbdac improves](improvements.md): every change from the driver it started from, in technical and in plain terms. [DAC Validator](validator.md): the Android and macOS apps, how to run one and what the report contains.
 
 **Integrate.**
 
@@ -113,6 +114,6 @@ The pages come in six groups, in the navigation order.
 
 **Use.** [Controls and configuration](controls.md) (every option and control, with its default, its effect and its effect on bit-perfect output), [bit-perfect output](bit-perfect.md) (what the flag means, when it turns false, DSD, MQA), [transports](transports.md) (direct USB, the Android-managed output and exclusive AAudio, side by side) and [troubleshooting](troubleshooting.md) (error codes and a checklist for "nothing plays").
 
-**Evidence.** [The three drivers studied](drivers.md), [evidence and status](evidence.md) and [public references](references.md).
+**Evidence.** [Hardware validation](hardware.md) (the structured matrix and the A50 Pro case), [the three drivers studied](drivers.md), [evidence and status](evidence.md) and [public references](references.md).
 
 The sample app in `android/sample` is the worked example for all of it. The code in this guide is taken from it, except where a block says it is not.
