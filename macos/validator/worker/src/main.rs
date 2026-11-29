@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 use usbdac_core::{darwin_discovery, Dac, DacConfig, HandBack, QuirkPolicy, StartupVolume};
-use usbdac_validator::{Capture, RunOptions};
+use usbdac_validator::{Capture, Reconnect, RunOptions};
 
 static CAPTURE: OnceLock<Arc<Capture>> = OnceLock::new();
 static OUTPUT: OnceLock<Mutex<Box<dyn Write + Send>>> = OnceLock::new();
@@ -220,13 +220,26 @@ fn main() {
     let log_start = local_time();
     let result = run(&capture, &cancel, allow_capture, policy, &device_lost);
     emit(json!({"type":"status", "message":"Saving macOS USB diagnostics"}));
-    host_snapshot(&capture, "macos-ioreg-end.txt", "/usr/sbin/ioreg", &["-p", "IOUSB", "-l", "-w0"]);
+    host_snapshot(
+        &capture,
+        "macos-ioreg-end.txt",
+        "/usr/sbin/ioreg",
+        &["-p", "IOUSB", "-l", "-w0"],
+    );
     if let Some(start) = log_start {
         host_snapshot(
             &capture,
             "macos-usb-log.txt",
             "/usr/bin/log",
-            &["show", "--style", "compact", "--start", &start, "--predicate", USB_LOG_PREDICATE],
+            &[
+                "show",
+                "--style",
+                "compact",
+                "--start",
+                &start,
+                "--predicate",
+                USB_LOG_PREDICATE,
+            ],
         );
     }
     capture.record("terminal", json!({"scope": if result.is_ok() {"run"} else {"host_or_driver"}, "result":match &result { Ok(()) => "completed".to_string(), Err(e) => e.clone() }, "cancelled":cancel.load(Ordering::Relaxed), "termination_reason":if device_lost.load(Ordering::Acquire) { Some("device_lost") } else if cancel.load(Ordering::Relaxed) { Some("cancelled") } else { None }}));
@@ -262,7 +275,10 @@ const USB_LOG_PREDICATE: &str = "(senderImagePath CONTAINS[c] \"IOUSBHost\") \
 
 /// Local time as `log show --start` takes it.
 fn local_time() -> Option<String> {
-    let output = Command::new("/bin/date").arg("+%Y-%m-%d %H:%M:%S").output().ok()?;
+    let output = Command::new("/bin/date")
+        .arg("+%Y-%m-%d %H:%M:%S")
+        .output()
+        .ok()?;
     output
         .status
         .success()
@@ -281,7 +297,10 @@ fn host_snapshot(c: &Capture, name: &str, program: &str, args: &[&str]) {
     let mut child = match child {
         Ok(child) => child,
         Err(error) => {
-            c.record("host_snapshot", json!({"name": name, "error": error.to_string()}));
+            c.record(
+                "host_snapshot",
+                json!({"name": name, "error": error.to_string()}),
+            );
             return;
         }
     };
@@ -315,25 +334,93 @@ fn host_snapshot(c: &Capture, name: &str, program: &str, args: &[&str]) {
     );
 }
 
-fn run(
-    c: &Capture,
-    cancel: &AtomicBool,
+/// How long to wait for the user to replug a DAC that stopped responding.
+const REPLUG_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Asks the user to replug a DAC that stopped answering USB, then opens the
+/// same device again so the run can continue.
+struct Replug<'a> {
+    c: &'a Capture,
+    context: &'a rusb::Context,
+    config: DacConfig,
     allow_capture: bool,
-    policy: QuirkPolicy,
-    device_lost: &AtomicBool,
-) -> Result<(), String> {
-    let context = rusb::Context::new().map_err(|e| format!("USB initialization: {e}"))?;
-    let baseline =
-        darwin_discovery::snapshot(&context).map_err(|e| format!("USB baseline: {e}"))?;
-    let mut keys: HashSet<_> = baseline.iter().map(|a| a.evidence.key.clone()).collect();
-    c.record(
-        "baseline",
-        json!({"device_count":keys.len(), "selection":"new USB audio playback attachment only"}),
-    );
-    emit(json!({"type":"waiting", "message":"Attach one USB DAC now"}));
-    let deadline = Instant::now() + Duration::from_secs(120);
+    cancel: &'a AtomicBool,
+    vendor_id: u16,
+    product_id: u16,
+}
+
+impl Reconnect for Replug<'_> {
+    fn reconnect(&self, unresponsive: Dac, reason: &str) -> Option<Dac> {
+        let c = self.c;
+        let fail = |stage: &str, detail: String| {
+            c.record("replug_failed", json!({"stage": stage, "detail": detail}));
+            None
+        };
+        // Taken while the wedged DAC is still enumerated: it must leave and
+        // come back before it counts as attached again.
+        let mut keys: HashSet<_> = match darwin_discovery::snapshot(self.context) {
+            Ok(devices) => devices.iter().map(|a| a.evidence.key.clone()).collect(),
+            Err(e) => return fail("snapshot", e.to_string()),
+        };
+        c.record("replug_requested", json!({"reason": reason}));
+        emit(
+            json!({"type":"waiting", "message":"The DAC stopped responding. Unplug it and plug it back in; the run continues where it stopped."}),
+        );
+        let close = unresponsive.close();
+        c.record("replug_close", json!({"result": format!("{close:?}")}));
+        let attachment =
+            match wait_for_attachment(c, self.context, &mut keys, REPLUG_TIMEOUT, self.cancel) {
+                Ok(attachment) => attachment,
+                Err(e) => return fail("wait", e),
+            };
+        c.record("attachment", json!(attachment.evidence));
+        let found = (
+            attachment.evidence.vendor_id,
+            attachment.evidence.product_id,
+        );
+        if found != (self.vendor_id, self.product_id) {
+            emit(
+                json!({"type":"status", "message":"A different USB device was attached; the run stops."}),
+            );
+            return fail(
+                "identity",
+                format!(
+                    "expected {:04x}:{:04x}, found {:04x}:{:04x}",
+                    self.vendor_id, self.product_id, found.0, found.1
+                ),
+            );
+        }
+        match Dac::open_darwin_with_capture_probe(
+            attachment,
+            self.config.clone(),
+            self.allow_capture,
+            true,
+        ) {
+            Ok(dac) => {
+                c.record(
+                    "replug_reopened",
+                    json!({"info": format!("{:?}", dac.info())}),
+                );
+                emit(json!({"type":"status", "message":"DAC reconnected; continuing the run"}));
+                Some(dac)
+            }
+            Err(e) => fail("open", format!("[{}] {e}", e.code())),
+        }
+    }
+}
+
+/// Waits for a USB audio playback device that is not in `keys`. A device
+/// that disappears leaves `keys`, so the same DAC replugged counts as new.
+fn wait_for_attachment(
+    c: &Capture,
+    context: &rusb::Context,
+    keys: &mut HashSet<darwin_discovery::AttachmentKey>,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<darwin_discovery::Attachment, String> {
+    let deadline = Instant::now() + timeout;
     let mut noted = HashSet::new();
-    let attachment = loop {
+    loop {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled while waiting for a DAC".into());
         }
@@ -341,7 +428,7 @@ fn run(
             return Err("Timed out waiting for a DAC".into());
         }
         let devices =
-            darwin_discovery::snapshot(&context).map_err(|e| format!("USB discovery: {e}"))?;
+            darwin_discovery::snapshot(context).map_err(|e| format!("USB discovery: {e}"))?;
         let present: HashSet<_> = devices.iter().map(|a| a.evidence.key.clone()).collect();
         keys.retain(|key| present.contains(key));
         for device in &devices {
@@ -372,12 +459,36 @@ fn run(
             );
         }
         if let Some(a) = candidates.pop() {
-            break a;
+            return Ok(a);
         }
         thread::sleep(Duration::from_millis(300));
-    };
+    }
+}
+
+fn run(
+    c: &Capture,
+    cancel: &AtomicBool,
+    allow_capture: bool,
+    policy: QuirkPolicy,
+    device_lost: &AtomicBool,
+) -> Result<(), String> {
+    let context = rusb::Context::new().map_err(|e| format!("USB initialization: {e}"))?;
+    let baseline =
+        darwin_discovery::snapshot(&context).map_err(|e| format!("USB baseline: {e}"))?;
+    let mut keys: HashSet<_> = baseline.iter().map(|a| a.evidence.key.clone()).collect();
+    c.record(
+        "baseline",
+        json!({"device_count":keys.len(), "selection":"new USB audio playback attachment only"}),
+    );
+    emit(json!({"type":"waiting", "message":"Attach one USB DAC now"}));
+    let attachment = wait_for_attachment(c, &context, &mut keys, Duration::from_secs(120), cancel)?;
     c.record("attachment", json!(attachment.evidence));
-    host_snapshot(c, "macos-ioreg-start.txt", "/usr/sbin/ioreg", &["-p", "IOUSB", "-l", "-w0"]);
+    host_snapshot(
+        c,
+        "macos-ioreg-start.txt",
+        "/usr/sbin/ioreg",
+        &["-p", "IOUSB", "-l", "-w0"],
+    );
     emit(json!({"type":"status", "message":"Reading USB descriptors"}));
     for record in darwin_discovery::descriptor_evidence(&attachment) {
         c.record(record.kind, record.value);
@@ -395,7 +506,7 @@ fn run(
         ..DacConfig::default()
     };
     c.record("open_options", json!({"probe_capture_inputs":true,"startup_volume":"keep", "hand_back":"keep", "require_hardware_volume":false, "allow_device_capture":allow_capture, "quirk_policy":format!("{policy:?}")}));
-    let dac = Dac::open_darwin_with_capture_probe(attachment, config, allow_capture, true).map_err(|e| {
+    let dac = Dac::open_darwin_with_capture_probe(attachment, config.clone(), allow_capture, true).map_err(|e| {
         if matches!(&e, usbdac_core::Error::DeviceLost | usbdac_core::Error::HostUsb { kind: usbdac_core::HostUsbFailureKind::DeviceLost, .. }) { device_lost.store(true, Ordering::Release); }
         let host_usb = match &e {
             usbdac_core::Error::HostUsb { operation, kind, detail } => json!({"operation":operation, "kind":format!("{kind:?}"), "detail":detail}),
@@ -404,9 +515,23 @@ fn run(
         c.record("open_error", json!({"scope":"driver", "error":format!("{e:?}"), "code":e.code(), "host_usb":host_usb}));
         format!("USB driver open or claim failed: {e}")
     })?;
-    let report = c.run(&dac, RunOptions::default(), cancel, |p| {
-        emit(json!({"type":"progress", "progress":p}))
-    });
+    let replug = Replug {
+        c,
+        context: &context,
+        config,
+        allow_capture,
+        cancel,
+        vendor_id: dac.info().vendor_id,
+        product_id: dac.info().product_id,
+    };
+    let (report, dac) = c.run_reconnecting(
+        dac,
+        RunOptions::default(),
+        cancel,
+        device_lost,
+        &replug,
+        |p| emit(json!({"type":"progress", "progress":p})),
+    );
     // Keep the GUI and ZIP aligned with the shared suite's coverage accounting.
     // A mode with no admitted cases is distinct from one that was planned but
     // never exercised; neither is evidence of an audible result.
@@ -480,8 +605,21 @@ fn run(
     emit(
         json!({"type":"status", "message":format!("Admission checks: {} attempted, {unexpected} unexpectedly admitted, {inconclusive} inconclusive.", report.admission_results.len())}),
     );
-    let close = dac.close();
+    let close = match dac {
+        Some(dac) => dac.close(),
+        None => Ok(()),
+    };
     c.record("dac_close", json!({"result":format!("{close:?}")}));
+    if !report.recoveries.is_empty() {
+        let replugs = report
+            .recoveries
+            .iter()
+            .filter(|r| r["outcome"] == "reconnected")
+            .count();
+        emit(
+            json!({"type":"status", "message":format!("Device recoveries: {} ({} after a replug). The DAC stopped responding after these cases; see the report.", report.recoveries.len(), replugs)}),
+        );
+    }
     if report.termination_reason.as_deref() == Some("device_lost") {
         device_lost.store(true, Ordering::Release);
         c.record(
@@ -495,6 +633,11 @@ fn run(
     }
     if report.termination_reason.as_deref() == Some("retirement_failed") {
         return Err("USB retirement failed during testing. Inspect diagnostics.".into());
+    }
+    if report.termination_reason.as_deref() == Some("device_unresponsive") {
+        return Err(
+            "The DAC stopped responding and was not reconnected. Inspect diagnostics.".into(),
+        );
     }
     if report.cancelled {
         return Err("Cancelled during testing".into());

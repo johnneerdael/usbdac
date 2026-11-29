@@ -110,6 +110,31 @@ it shows up as an underrun. A failed case makes the run "completed with
 findings"; it does not hide the matrix results. These checks prove what the
 host sent and what USB delivered, not what the DAC's analogue output did.
 
+## If the DAC stops responding {#recovery}
+
+Some DACs stop answering USB after a stream ends. The HiBy-based Hidizs AP80
+Pro-X, for one, sometimes leaves the request that ends a stream
+(SET_INTERFACE) unanswered; the driver then cannot retire the stream, and
+every later case would fail until the DAC is replugged. The validator does not
+let that end the run or fail the rest of the matrix:
+
+1. After a case whose stream did not close, or after any failed case where the
+   DAC does not answer, it waits up to 30 seconds for the driver to retire the
+   stream and asks the DAC directly whether it answers, a few times.
+2. If the DAC answers, the case is retried once and the run carries on.
+3. If it does not, the macOS app asks you to **unplug the DAC and plug it back
+   in**. It waits up to five minutes for the same device (same VID:PID),
+   opens it again, retries the case and continues where it stopped. The
+   Android app cannot reopen a device by itself, so there the run ends as
+   `device_unresponsive`; replug the DAC and start again.
+
+A case is retried once at most; its first attempt stays in the report. Every
+recovery is listed under **Device recoveries** with what was stuck, how long
+retirement took, the device probes and the outcome (`recovered_in_place`,
+`reconnected` or `device_unresponsive`). A run that needed a recovery is never
+a clean pass: the DAC stopping is a finding even when the retry passed. After
+six recoveries the run stops.
+
 ## What is in the ZIP {#report}
 
 The archive is written locally. A typical report contains:
@@ -122,6 +147,7 @@ The archive is written locally. A typical report contains:
 | Passage Profiles | Each profile case: format, stages, measured and designed gain, hand-overs, click windows, DSP load, checks and transport counters |
 | Failure probes | After a failed case (up to eight per run): whether the DAC still answers USB (GET_STATUS, device descriptor) and its clock's current rate and validity, each timed, with the format that was playing |
 | Settle times | For every stream, the milliseconds since the previous one closed |
+| Device recoveries | Each time the DAC stopped responding: the case, whether its stream closed and retired, the probes, the outcome and, for a retried case, its first attempt ([recovery](#recovery)) |
 | macOS host files | `attachments/macos-ioreg-start.txt` and `-end.txt` (the USB IORegistry when the DAC attached and after the run, which shows a re-enumeration) and `attachments/macos-usb-log.txt` (the kernel's USB host log, and coreaudiod's USB messages, for the run window: resets, timeouts, transaction errors, disconnects). Android does not let an app read the kernel log, so Android reports have the probes and settle times but not these files |
 | Legs | Request, negotiated format, interface and alternate, subslot, valid bits, endpoint, pacing, service interval, frames, counters, payload SHA-256, close outcome |
 | Diagnostics | Driver log, feedback trace, host timing samples, conversion evidence and any bounded truncation |
