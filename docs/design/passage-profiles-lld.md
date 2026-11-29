@@ -986,7 +986,7 @@ Android/JNI (implemented in this change):
 BUILD SUCCESSFUL
 
 ./gradlew :usbdac:testDebugUnitTest --offline --tests 'dev.passage.profiles.*'
-14 tests, 0 failures (8 PassageProfiles + 6 SignalPath), including partial
+15 tests, 0 failures (9 PassageProfiles + 6 SignalPath), including partial
 target writes that leave pending audio and deferred target drain.
 
 USBDAC_TEST_HOST_JNI=target/debug/libusbdac.dylib \

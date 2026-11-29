@@ -19,11 +19,13 @@ import org.junit.Test
 
 class PassageProfilesTest {
     private lateinit var previous: ProfilesBackend
+    private lateinit var fake: FakeBackend
 
     @Before
     fun installFake() {
         previous = PassageProfiles.backend
-        PassageProfiles.backend = FakeBackend()
+        fake = FakeBackend()
+        PassageProfiles.backend = fake
     }
 
     @After
@@ -119,6 +121,7 @@ class PassageProfilesTest {
         input.flip()
         assertEquals(8, output.write(input)) // all source consumed; five bytes wait
         assertEquals(3, target.received)
+        assertEquals(1L, output.latencyFrames) // five pending bytes = one whole frame
         assertEquals(0, output.writableBytes) // the target still accepts only three at a time
 
         target.room = 100
@@ -149,6 +152,22 @@ class PassageProfilesTest {
         assertTrue(output.isDrained)
         assertEquals(1, target.drainCalls)
         assertEquals(8, target.received)
+    }
+
+    @Test
+    fun processorDefaultsToTheBuffersCurrentPosition() {
+        val format = WriteFormat(48_000, 2, 2, 16, 48_000, StreamEncoding.PCM)
+        val processor = PassageProfiles.processor(format, enabledProfile())
+        try {
+            val buffer = ByteBuffer.allocateDirect(8)
+            buffer.put(ByteArray(8))
+            buffer.position(4)
+            assertEquals(4, processor.process(buffer))
+            assertEquals(4, fake.lastOffset)
+            assertEquals(4, fake.lastCount)
+        } finally {
+            processor.close()
+        }
     }
 
     @Test
@@ -183,6 +202,9 @@ class PassageProfilesTest {
 }
 
 private class FakeBackend : ProfilesBackend {
+    var lastOffset: Int = -1
+    var lastCount: Int = -1
+
     override fun catalogVersion(): String = "test-1"
     override fun catalogCount(): Int = 1
 
@@ -198,7 +220,11 @@ private class FakeBackend : ProfilesBackend {
     override fun curve(profileJson: String, sampleRate: Int, points: Int): String = curveJson(points)
 
     override fun processorCreate(formatJson: String, profileJson: String): Long = 7L
-    override fun processorProcess(handle: Long, buffer: ByteBuffer, offset: Int, count: Int): Int = count
+    override fun processorProcess(handle: Long, buffer: ByteBuffer, offset: Int, count: Int): Int {
+        lastOffset = offset
+        lastCount = count
+        return count
+    }
     override fun processorReset(handle: Long): Unit = Unit
     override fun processorStats(handle: Long): String = statsJson()
     override fun processorCurve(handle: Long, points: Int): String = curveJson(points)

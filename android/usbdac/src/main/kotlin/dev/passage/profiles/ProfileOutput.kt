@@ -157,7 +157,10 @@ public class ProfileOutput internal constructor(
         }
 
     override val playedFrames: Long get() = target.playedFrames
-    override val latencyFrames: Long get() = target.latencyFrames
+    override val latencyFrames: Long
+        get() = synchronized(lock) {
+            target.latencyFrames + pending.remaining() / frameBytes
+        }
 
     override fun close(): Unit {
         if (!closed.compareAndSet(false, true)) return

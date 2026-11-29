@@ -138,7 +138,7 @@ public class ProfileProcessor internal constructor(
     private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** Processes whole frames in place and returns the bytes processed. */
-    public fun process(buffer: java.nio.ByteBuffer, offset: Int = 0, count: Int = buffer.remaining()): Int {
+    public fun process(buffer: java.nio.ByteBuffer, offset: Int = buffer.position(), count: Int = buffer.remaining()): Int {
         checkOpen()
         return profileCall { PassageProfiles.backend.processorProcess(handle, buffer, offset, count) }
     }
