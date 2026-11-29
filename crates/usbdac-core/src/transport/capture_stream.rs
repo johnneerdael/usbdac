@@ -2065,13 +2065,25 @@ pub(super) fn configure_capture_endpoint_guarded(
                     "ADC3 capture clock differs from the proven playback source".into(),
                 ));
             }
-            // A shared playback source is already proven and active. Verify it
-            // read-only before IN activation instead of programming its rate.
-            adc3::verify_adc3_capture_activation(&claimed.handle, &actual, rate)
-                .map_err(Error::Control)?;
-        } else {
-            adc3::configure_adc3(&claimed.handle, route, rate).map_err(Error::Control)?;
         }
+        // UAC3 capture takes the gate UAC2 capture takes (CAP2-2): Linux runs
+        // UAC3 through UAC2's set_sample_rate_v2v3
+        // (references/linux/sound/usb/clock.c:709-718), so the read-back and
+        // a Clock Validity FALSE reading, before and after the switch, admit
+        // rate-unverified under the host's opt-outs, with the owner's
+        // acknowledged SET as the attempt.
+        let mut programmed = owner_programmed;
+        let verified_before = if expected_source.is_some() {
+            // A shared playback source is already programmed and active.
+            // Verify it read-only before IN activation instead of programming
+            // its rate.
+            adc3::adc3_capture_clock(&claimed.handle, &actual, rate, false, programmed)?.verified
+        } else {
+            let admission =
+                adc3::adc3_capture_clock(&claimed.handle, route, rate, true, programmed)?;
+            programmed |= admission.reading.programmed;
+            admission.verified
+        };
         // Full ADC3 owns an explicit clock choice; BADD retains its existing
         // activation/error contract and must not authorize a retry.
         if route.choice.is_some() {
@@ -2106,8 +2118,9 @@ pub(super) fn configure_capture_endpoint_guarded(
             ));
         }
         adc3::verify_adc3_active_formats(&claimed.handle, &actual).or_control()?;
-        adc3::verify_adc3_capture_activation(&claimed.handle, &actual, rate)
-            .map_err(Error::Control)?;
+        let verified_after =
+            adc3::adc3_capture_clock(&claimed.handle, &actual, rate, false, programmed)?.verified;
+        rate_verified = verified_before && verified_after;
     } else {
         let config = claimed
             .handle
@@ -2273,7 +2286,7 @@ pub(super) fn configure_capture_endpoint_guarded(
         // failed read refuses (clock.c:279-287); a FALSE reading goes to the
         // gate with the read-back, as on playback (ruling 7).
         let valid = capture_validity_evidence(claimed, candidate, &choice, source, rate, reported)?;
-        let verified_before = uac2_capture_rate_admission(
+        let verified_before = v2v3_capture_rate_admission(
             rate,
             reported,
             attempted,
@@ -2313,7 +2326,7 @@ pub(super) fn configure_capture_endpoint_guarded(
         let reported = usable(get_wire_frequency(&claimed.handle, clock, Some(&choice)).ok());
         // The same rules after the switch (CLK2-1, CAP2-2).
         let valid = capture_validity_evidence(claimed, candidate, &choice, source, rate, reported)?;
-        let verified_after = uac2_capture_rate_admission(
+        let verified_after = v2v3_capture_rate_admission(
             rate,
             reported,
             attempted,
@@ -2624,9 +2637,11 @@ pub(super) fn uac1_capture_rate_admission(
     }
 }
 
-/// CAP2-2: a UAC2 capture clock's evidence through the playback open's
-/// admission gate (`stream_open::clock_admission`, `rate_gate`), so capture
-/// and duplex input admit exactly what playback admits.
+/// CAP2-2: a UAC2 or full UAC3 capture clock's evidence through the
+/// playback open's admission gate (`stream_open::source_reading_gate`,
+/// `clock_admission`, `rate_gate`), so capture and duplex input admit
+/// exactly what playback admits. Linux runs UAC3 through UAC2's
+/// `set_sample_rate_v2v3` (references/linux/sound/usb/clock.c:709-718).
 ///
 /// `requested` and `reported` are in the same units (the wire rate, or the
 /// raw source rate of a route transaction); a failed or zero read is
@@ -2644,7 +2659,7 @@ pub(super) fn uac1_capture_rate_admission(
 /// `SkipClockValidation`, ruling 7); a positive mismatch, a multiplied clock
 /// without exact evidence and `Quirk::RequireVerifiedRate` refuse.
 /// `Ok(true)` is verified, `Ok(false)` the unverified tier.
-pub(super) fn uac2_capture_rate_admission(
+pub(super) fn v2v3_capture_rate_admission(
     requested: u32,
     reported: Option<u32>,
     attempted: bool,
@@ -2652,31 +2667,17 @@ pub(super) fn uac2_capture_rate_admission(
     multiplied: bool,
     pass_through: bool,
 ) -> Result<bool, Error> {
-    let reported = reported.filter(|rate| *rate > 0);
-    let evidence = stream_open::ClockEvidence {
-        is_uac1: false,
-        clock_present: true,
-        attempted,
-        succeeded: attempted,
-        verified: requested > 0 && reported == Some(requested),
-        reported,
-        requested,
-        post_alt_mismatch: false,
+    let path = stream_open::SourcePath {
         multiplied,
         pass_through,
         dsd: false,
     };
-    let validity = if invalid {
-        clock::ProgrammedClockValidity::Invalid
-    } else {
-        clock::ProgrammedClockValidity::Valid
-    };
-    match stream_open::clock_admission(evidence, Some(&validity)).0 {
+    match stream_open::source_reading_gate(requested, reported, attempted, invalid, path) {
         stream_open::ClockGate::Verified => Ok(true),
         stream_open::ClockGate::Unverified => Ok(false),
         stream_open::ClockGate::Refused => Err(Error::ClockUnverified {
             requested_hz: requested,
-            reported_hz: reported,
+            reported_hz: reported.filter(|rate| *rate > 0),
         }),
     }
 }
@@ -7368,22 +7369,22 @@ mod uac1_capture_rate_tests {
     fn uac2_capture_follows_the_playback_rate_gate() {
         with_device(DacConfig::default(), 0x1209, 0x0001, || {
             assert_eq!(
-                uac2_capture_rate_admission(48_000, Some(48_000), true, false, false, false),
+                v2v3_capture_rate_admission(48_000, Some(48_000), true, false, false, false),
                 Ok(true)
             );
             assert_eq!(
-                uac2_capture_rate_admission(48_000, Some(48_000), false, false, true, false),
+                v2v3_capture_rate_admission(48_000, Some(48_000), false, false, true, false),
                 Ok(true)
             );
             for reported in [None, Some(0)] {
                 assert_eq!(
-                    unverified(uac2_capture_rate_admission(
+                    unverified(v2v3_capture_rate_admission(
                         48_000, reported, true, false, false, false
                     )),
                     Some(None)
                 );
             }
-            assert!(unverified(uac2_capture_rate_admission(
+            assert!(unverified(v2v3_capture_rate_admission(
                 48_000,
                 Some(48_000),
                 true,
@@ -7394,13 +7395,13 @@ mod uac1_capture_rate_tests {
             .is_some());
             // A 48 kHz root under a 2:1 path is not 96 kHz wire timing.
             assert!(
-                uac2_capture_rate_admission(96_000, Some(48_000), true, false, true, false)
+                v2v3_capture_rate_admission(96_000, Some(48_000), true, false, true, false)
                     .is_err()
             );
             // CLK-7: behind a pass-through multiplier even an exact read-back
             // is not verification, and the default refuses it.
             assert!(
-                uac2_capture_rate_admission(48_000, Some(48_000), true, false, true, true).is_err()
+                v2v3_capture_rate_admission(48_000, Some(48_000), true, false, true, true).is_err()
             );
         });
         let relaxed = DacConfig {
@@ -7409,11 +7410,11 @@ mod uac1_capture_rate_tests {
         };
         with_device(relaxed.clone(), 0x1209, 0x0001, || {
             assert_eq!(
-                uac2_capture_rate_admission(48_000, Some(48_000), true, false, true, true),
+                v2v3_capture_rate_admission(48_000, Some(48_000), true, false, true, true),
                 Ok(false)
             );
             assert!(
-                uac2_capture_rate_admission(48_000, Some(44_100), true, false, true, true).is_err()
+                v2v3_capture_rate_admission(48_000, Some(44_100), true, false, true, true).is_err()
             );
         });
         let policy = DacConfig {
@@ -7425,12 +7426,12 @@ mod uac1_capture_rate_tests {
             with_device(config, 0x1209, 0x0001, || {
                 for reported in [None, Some(0)] {
                     assert_eq!(
-                        uac2_capture_rate_admission(48_000, reported, true, false, false, false),
+                        v2v3_capture_rate_admission(48_000, reported, true, false, false, false),
                         Ok(false)
                     );
                 }
                 assert_eq!(
-                    unverified(uac2_capture_rate_admission(
+                    unverified(v2v3_capture_rate_admission(
                         48_000,
                         Some(44_100),
                         true,
@@ -7440,11 +7441,11 @@ mod uac1_capture_rate_tests {
                     )),
                     Some(Some(44_100))
                 );
-                assert!(unverified(uac2_capture_rate_admission(
+                assert!(unverified(v2v3_capture_rate_admission(
                     48_000, None, false, false, false, false
                 ))
                 .is_some());
-                assert!(unverified(uac2_capture_rate_admission(
+                assert!(unverified(v2v3_capture_rate_admission(
                     48_000, None, true, false, true, false
                 ))
                 .is_some());
@@ -7456,11 +7457,11 @@ mod uac1_capture_rate_tests {
         // false or SkipClockValidation admit it unverified (ruling 7).
         with_device(relaxed, 0x1209, 0x0001, || {
             assert_eq!(
-                uac2_capture_rate_admission(48_000, Some(48_000), true, true, false, false),
+                v2v3_capture_rate_admission(48_000, Some(48_000), true, true, false, false),
                 Ok(false)
             );
             assert!(
-                uac2_capture_rate_admission(48_000, Some(48_000), true, true, true, false).is_err()
+                v2v3_capture_rate_admission(48_000, Some(48_000), true, true, true, false).is_err()
             );
         });
         let skip = DacConfig {
@@ -7474,11 +7475,11 @@ mod uac1_capture_rate_tests {
         };
         with_device(skip, 0x1209, 0x0001, || {
             assert_eq!(
-                uac2_capture_rate_admission(48_000, Some(48_000), false, true, false, false),
+                v2v3_capture_rate_admission(48_000, Some(48_000), false, true, false, false),
                 Ok(false)
             );
             assert_eq!(
-                uac2_capture_rate_admission(48_000, None, true, false, false, false),
+                v2v3_capture_rate_admission(48_000, None, true, false, false, false),
                 Ok(false)
             );
         });
@@ -7493,12 +7494,12 @@ mod uac1_capture_rate_tests {
             ..DacConfig::default()
         };
         with_device(strict, 0x1209, 0x0001, || {
-            assert!(unverified(uac2_capture_rate_admission(
+            assert!(unverified(v2v3_capture_rate_admission(
                 48_000, None, true, false, false, false
             ))
             .is_some());
             assert!(
-                uac2_capture_rate_admission(48_000, Some(48_000), true, true, false, false)
+                v2v3_capture_rate_admission(48_000, Some(48_000), true, true, false, false)
                     .is_err()
             );
             assert!(!clock::capture_unverified_rate_admitted(false));

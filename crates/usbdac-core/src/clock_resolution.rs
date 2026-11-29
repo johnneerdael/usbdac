@@ -311,6 +311,12 @@ impl ClockGraph {
                     {
                         graph.readable_multipliers.insert(c.id);
                     }
+                    // CLK-7 on UAC3: neither a Numerator nor a Denominator
+                    // Control (bmControls D3..0 = 0, uac3_audio30.txt:4235-4236)
+                    // is a pass-through, as on UAC2 (clock.c:434-439).
+                    if c.controls.0 & 0x0f == 0 {
+                        graph.pass_through_multipliers.insert(c.id);
+                    }
                     graph
                         .entities
                         .insert(c.id, ClockEntity::Multiplier(c.source_id));
@@ -1055,16 +1061,20 @@ mod adc3_multiplier_graph_tests {
         terminal
     }
 
+    // CLK-7 on UAC3: a multiplier with neither control (0x00) is a
+    // pass-through (uac3_audio30.txt:4235-4236; clock.c:434-439), so its path
+    // enumerates; one control without the other, or a reserved encoding, does
+    // not.
     #[test]
     fn adc3_enumerates_only_multipliers_with_both_controls_readable() {
-        for controls in [0x05, 0x07, 0x0d, 0x0f] {
+        for controls in [0x00, 0x05, 0x07, 0x0d, 0x0f] {
             let graph = ClockGraph::parse_adc3(&descriptors(controls)).unwrap();
             let plans = graph.enumerate_plans(1, |_| unreachable!()).unwrap();
             assert_eq!(plans.len(), 1);
             assert_eq!(plans[0].path, vec![11, 10]);
             assert_eq!(plans[0].source_id, 10);
         }
-        for controls in [0x00, 0x01, 0x04, 0x06, 0x09, 0x0a] {
+        for controls in [0x01, 0x04, 0x06, 0x09, 0x0a] {
             let graph = ClockGraph::parse_adc3(&descriptors(controls)).unwrap();
             assert!(graph.enumerate_plans(1, |_| unreachable!()).is_err());
         }

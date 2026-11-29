@@ -251,6 +251,60 @@ pub(super) fn clock_admission(
     (gate, reason)
 }
 
+/// One reading of a UAC 2.0 or UAC 3.0 Clock Source through
+/// [`clock_admission`]. Linux programs both through one path:
+/// `snd_usb_init_sample_rate` sends UAC3 (all but BADD) on to UAC2's
+/// `set_sample_rate_v2v3` (references/linux/sound/usb/clock.c:698-720),
+/// which only logs a failed or zero GET_CUR and a mismatch
+/// (clock.c:662-678) and refuses a Clock Validity FALSE after programming
+/// (clock.c:691-694). Capture, duplex input and full ADC3 playback therefore
+/// admit exactly what UAC2 playback admits.
+///
+/// `requested` and `reported` share units (the wire rate); a failed or zero
+/// read is `None`. `attempted` is whether a SAM_FREQ SET_CUR for this rate
+/// was sent and acknowledged on this source, by this step or by the owner
+/// that programmed it (a refused SET never reaches here). `invalid` is a
+/// Clock Validity FALSE reading that the caller sends to the gate (ruling 7).
+pub(super) fn source_reading_gate(
+    requested: u32,
+    reported: Option<u32>,
+    attempted: bool,
+    invalid: bool,
+    path: SourcePath,
+) -> ClockGate {
+    let reported = reported.filter(|rate| *rate > 0);
+    let evidence = ClockEvidence {
+        is_uac1: false,
+        clock_present: true,
+        attempted,
+        succeeded: attempted,
+        verified: requested > 0 && reported == Some(requested),
+        reported,
+        requested,
+        post_alt_mismatch: false,
+        multiplied: path.multiplied || path.pass_through,
+        pass_through: path.pass_through,
+        dsd: path.dsd,
+    };
+    let validity = if invalid {
+        ProgrammedClockValidity::Invalid
+    } else {
+        ProgrammedClockValidity::Valid
+    };
+    clock_admission(evidence, Some(&validity)).0
+}
+
+/// What a clock path adds to a source reading's admission.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct SourcePath {
+    /// The path passes a Clock Multiplier whose ratio was read.
+    pub(super) multiplied: bool,
+    /// CLK-7: the path passes a Clock Multiplier with no ratio controls.
+    pub(super) pass_through: bool,
+    /// The stream carries DSD (native or DoP).
+    pub(super) dsd: bool,
+}
+
 /// Keep alternate ownership with the handle, including spawn failure and
 /// unwinding. Declared before the transfer pools so their Drops retire USB
 /// callbacks before this owner resets interfaces or releases the handle.
@@ -773,6 +827,8 @@ fn start_stream_inner_with_capture(
         return Err(Error::InvalidState(error));
     }
 
+    // Whether this open's full ADC3 steps sent the source an acknowledged SET.
+    let mut adc3_programmed = false;
     let mut clock_control_attempted = if clock.is_some() {
         false
     } else {
@@ -947,17 +1003,37 @@ fn start_stream_inner_with_capture(
             }
         }
     } else if let Some(route) = adc3_route.as_ref() {
-        if let Err(error) =
-            configure_adc3(&claimed_handle.handle, route, playback_format.sample_rate)
-        {
-            duplex::cleanup_claimed(claimed_handle, attachment.as_ref(), None, lock_requested);
-            return Err(Error::Transfer(error));
-        }
+        // UAC3 goes through UAC2's rate path in Linux
+        // (references/linux/sound/usb/clock.c:709-718); its read-back after
+        // programming goes through the same gate (`adc3_reading_admission`).
+        let admission = match adc3::configure_adc3_playback(
+            &claimed_handle.handle,
+            route,
+            playback_format.sample_rate,
+            playback_format.dsd_transport != DsdTransportMode::None,
+        ) {
+            Ok(admission) => admission,
+            Err(error) => {
+                set_clock_verification(
+                    route.clock.is_some(),
+                    false,
+                    false,
+                    match &error {
+                        Error::ClockUnverified { reported_hz, .. } => *reported_hz,
+                        _ => None,
+                    },
+                );
+                duplex::cleanup_claimed(claimed_handle, attachment.as_ref(), None, lock_requested);
+                return Err(error);
+            }
+        };
+        // BADD's fixed rate has no Clock Source; it keeps its descriptor proof.
         clock_control_attempted = true;
         clock_control_succeeded = true;
-        clock_verification_passed = true;
-        reported_sample_rate = Some(playback_format.sample_rate);
-        set_clock_verification(true, true, true, reported_sample_rate);
+        adc3_programmed = admission.reading.programmed;
+        clock_verification_passed = admission.verified;
+        reported_sample_rate = admission.reading.reported;
+        set_clock_verification(true, true, clock_verification_passed, reported_sample_rate);
     } else if let Some(profile) = vendor_profile.as_ref() {
         clock_control_attempted = false;
         clock_control_succeeded = false;
@@ -1226,13 +1302,31 @@ fn start_stream_inner_with_capture(
     thread::sleep(Duration::from_millis(50));
 
     let mut adc3_status_clock_proven = false;
+    let mut adc3_post_switch_validity = None;
     let mut uac1_status_rate = None;
     if let Some(route) = adc3_route.as_ref() {
-        if let Err(error) = adc3::configure_adc3_post_activation(
+        let admission = adc3::configure_adc3_post_activation(
             &claimed_handle.handle,
             route,
             playback_format.sample_rate,
-        ) {
+            adc3_programmed,
+            playback_format.dsd_transport != DsdTransportMode::None,
+        );
+        if let Ok(admission) = admission {
+            // The post-switch reading is the live evidence, as a UAC2
+            // post-alternate read-back is; the gate below decides on it.
+            adc3_programmed |= admission.reading.programmed;
+            clock_verification_passed = admission.verified;
+            reported_sample_rate = admission.reading.reported;
+            if route.clock.is_some() {
+                adc3_post_switch_validity = Some(if admission.reading.invalid {
+                    ProgrammedClockValidity::Invalid
+                } else {
+                    ProgrammedClockValidity::Valid
+                });
+            }
+        }
+        if let Err(error) = admission {
             set_clock_verification(
                 clock_control_attempted,
                 clock_control_succeeded,
@@ -1544,7 +1638,10 @@ fn start_stream_inner_with_capture(
                 route,
                 playback_format.sample_rate,
             ) {
-                Ok(()) => post_alt_readback_hz = Some(playback_format.sample_rate),
+                Ok(true) => post_alt_readback_hz = Some(playback_format.sample_rate),
+                Ok(false) => log_warn!(
+                    "[USB] ADC3 post-alt clock read-back is rate-unverified; no feedback inference"
+                ),
                 Err(error) => log_warn!(
                     "[USB] ADC3 post-alt clock readback unavailable for feedback inference: {}",
                     error
@@ -1596,21 +1693,46 @@ fn start_stream_inner_with_capture(
     if clock.is_some() && (swap_base_rates() || pass_through_clock) {
         clock_verification_passed = false;
     }
+    // A full ADC3 route's evidence (its read-back after programming, after
+    // the switch, and Clock Validity after the switch) goes through the same
+    // gate; BADD has no Clock Source and keeps its descriptor proof.
+    let adc3_clock = adc3_route.as_ref().filter(|route| route.clock.is_some());
     let (gate, downgrade_reason) = clock_admission(
-        ClockEvidence {
-            is_uac1: candidate.is_uac1,
-            clock_present: clock.is_some(),
-            attempted: clock_control_attempted,
-            succeeded: clock_control_succeeded,
-            verified: clock_verification_passed,
-            reported: reported_sample_rate,
-            requested: playback_format.sample_rate,
-            post_alt_mismatch,
-            multiplied: multiplied_clock,
-            pass_through: pass_through_clock,
-            dsd: playback_format.dsd_transport != DsdTransportMode::None,
+        match adc3_clock {
+            Some(route) => {
+                let pass_through = adc3::adc3_has_pass_through(route);
+                ClockEvidence {
+                    is_uac1: false,
+                    clock_present: true,
+                    attempted: adc3_programmed,
+                    succeeded: adc3_programmed,
+                    verified: clock_verification_passed && !pass_through,
+                    reported: reported_sample_rate,
+                    requested: playback_format.sample_rate,
+                    post_alt_mismatch: false,
+                    multiplied: has_multiplier(route.choice.as_ref()),
+                    pass_through,
+                    dsd: playback_format.dsd_transport != DsdTransportMode::None
+                        || route.native_dsd_profile().is_some(),
+                }
+            }
+            None => ClockEvidence {
+                is_uac1: candidate.is_uac1,
+                clock_present: clock.is_some(),
+                attempted: clock_control_attempted,
+                succeeded: clock_control_succeeded,
+                verified: clock_verification_passed,
+                reported: reported_sample_rate,
+                requested: playback_format.sample_rate,
+                post_alt_mismatch,
+                multiplied: multiplied_clock,
+                pass_through: pass_through_clock,
+                dsd: playback_format.dsd_transport != DsdTransportMode::None,
+            },
         },
-        post_switch_validity.as_ref(),
+        post_switch_validity
+            .as_ref()
+            .or(adc3_post_switch_validity.as_ref()),
     );
     if let Some(reason) = downgrade_reason {
         post_alt_readback_hz = None;

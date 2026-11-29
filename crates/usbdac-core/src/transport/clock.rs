@@ -1847,7 +1847,7 @@ pub(super) fn active_clock_validity(
 ///
 /// `Ok(true)` is valid (or unreported, or assumed valid); `Ok(false)` is a
 /// FALSE reading, which the caller takes to the rate gate
-/// (`capture_stream::uac2_capture_rate_admission`, CAP2-2): it refuses
+/// (`capture_stream::v2v3_capture_rate_admission`, CAP2-2): it refuses
 /// unless the host's opt-outs admit it rate-unverified, as on playback
 /// (ruling 7).
 pub(super) fn capture_clock_validity(
@@ -3245,7 +3245,7 @@ impl CaptureSourceIo for CaptureClockIo<'_> {
 /// (clock.c:542-546), then sends the SET (clock.c:654-660).
 ///
 /// The read-back and the Clock Validity reading then go through the rate
-/// gate (`capture_stream::uac2_capture_rate_admission`), as on playback: an
+/// gate (`capture_stream::v2v3_capture_rate_admission`), as on playback: an
 /// exact read-back is verified; an acknowledged SET with an unusable
 /// read-back, or a FALSE validity, is rate-unverified only under the
 /// host's opt-outs; a positive mismatch refuses. `Ok(true)` is verified.
@@ -3293,7 +3293,7 @@ fn capture_source_step(
     let reported = io.read_frequency(source).ok().filter(|rate| *rate > 0);
     let valid = io.validity(source, controls, programmed)?;
     let verified =
-        super::capture_stream::uac2_capture_rate_admission(rate, reported, programmed, !valid, multiplied, pass_through)
+        super::capture_stream::v2v3_capture_rate_admission(rate, reported, programmed, !valid, multiplied, pass_through)
             .map_err(|_| match reported {
                 Some(reported) if reported != rate => {
                     format!("capture clock frequency readback {reported} Hz did not match {rate} Hz")
@@ -3486,7 +3486,7 @@ pub(super) fn capture_source_original(
         return Ok(None);
     }
     Err(format!(
-        "capture clock source {source} rate {why}; UAC 2.0 capture needs it read back exactly unless the host opts out (requireVerifiedRate = false, AllowUnusableAfterSuccessfulSet or SkipClockValidation)"
+        "capture clock source {source} rate {why}; UAC 2.0 and 3.0 capture need it read back exactly unless the host opts out (requireVerifiedRate = false, AllowUnusableAfterSuccessfulSet or SkipClockValidation)"
     ))
 }
 

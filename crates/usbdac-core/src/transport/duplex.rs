@@ -1125,6 +1125,8 @@ impl Attachment {
             let choice = input_clock(claimed, &self.endpoint);
             let multiplied = clock::has_multiplier(choice.as_ref());
             let pass_through = clock::has_pass_through_multiplier(choice.as_ref());
+            // BADD has no Clock Source: its fixed 48 kHz keeps the exact check.
+            let badd = self.endpoint.adc3_route.is_some() && choice.is_none();
             let reported = if let Some(route) = self.endpoint.adc3_route.as_ref() {
                 adc3::verify_adc3_rate_route(&claimed.handle, route).map_err(Error::Control)?;
                 if let Some(clock) = choice.as_ref() {
@@ -1161,13 +1163,15 @@ impl Attachment {
                 );
                 capture_stream::swap_capture_gate(self.endpoint.format.sample_rate(), false)?;
                 self.rate_verified.store(false, Ordering::Release);
-            } else if self.endpoint.adc3_route.is_none() {
+            } else if !badd {
                 // CAP2-2: the read-back of the source playback programmed goes
                 // through the playback gate, with playback's acknowledged SET
                 // as the attempt, so the host's opt-outs admit an unusable
-                // read-back here as they did for playback. UAC3 stays exact,
-                // as its playback does (`adc3::configure_adc3_post_activation`).
-                let verified = capture_stream::uac2_capture_rate_admission(
+                // read-back here as they did for playback. A full UAC3 source
+                // takes the same gate, as its playback now does (Linux runs
+                // UAC3 through UAC2's set_sample_rate_v2v3,
+                // references/linux/sound/usb/clock.c:709-718).
+                let verified = capture_stream::v2v3_capture_rate_admission(
                     self.endpoint.format.sample_rate(),
                     reported,
                     session::playback_clock_set_acknowledged(),
@@ -1177,6 +1181,7 @@ impl Attachment {
                 )?;
                 self.rate_verified.store(verified, Ordering::Release);
             } else if reported != Some(self.endpoint.format.sample_rate()) {
+                // BADD: the profile's fixed 48 kHz.
                 return Err(Error::ClockUnverified {
                     requested_hz: self.endpoint.format.sample_rate(),
                     reported_hz: reported,
@@ -1207,22 +1212,16 @@ impl Attachment {
                     clock.control_interface,
                     clock.source_id,
                 );
-                let original = if self.endpoint.adc3_route.is_some() {
-                    // UAC3 keeps its exact read-back, as its playback does.
-                    Some(reading.map_err(Error::Control)?)
-                } else {
-                    // CAP2-2: an unreadable or zero original is admitted only
-                    // under the host's read-back opt-outs; there is then no
-                    // original to hand back or drift-check.
-                    clock::capture_source_original(
-                        clock.source_id,
-                        reading,
-                        clock::capture_unverified_rate_admitted(clock::has_multiplier(Some(
-                            &clock,
-                        ))),
-                    )
-                    .map_err(Error::Control)?
-                };
+                // CAP2-2: an unreadable or zero original is admitted only
+                // under the host's read-back opt-outs; there is then no
+                // original to hand back or drift-check. UAC3 alike, as Linux
+                // runs it through the same path (clock.c:709-718).
+                let original = clock::capture_source_original(
+                    clock.source_id,
+                    reading,
+                    clock::capture_unverified_rate_admitted(clock::has_multiplier(Some(&clock))),
+                )
+                .map_err(Error::Control)?;
                 let target = capture_source_rate(&self.endpoint, Some(&clock))?;
                 let shared_root = expected.clock.as_ref().is_some_and(|output| {
                     (output.control_interface, output.source_id)

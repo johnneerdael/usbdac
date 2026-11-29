@@ -838,10 +838,22 @@ pub(super) fn negotiate_playback_format(
             set_clock_status(route.choice.as_ref().map(|_| ClockStatus {
                 reported_sample_rate: None,
             }));
+            // The route was admitted through the shared gate; report it
+            // verified only on an exact read now (honest reporting).
+            let verified = super::adc3::adc3_rate_verified(
+                &claimed_handle.handle,
+                &route,
+                requested_format.sample_rate,
+            );
             remember_adc3_route(route);
             set_effective_playback_format(requested_format);
             set_dac_mode(DacMode::FixedClock);
-            set_clock_verification(true, true, true, Some(requested_format.sample_rate));
+            set_clock_verification(
+                true,
+                true,
+                verified,
+                verified.then_some(requested_format.sample_rate),
+            );
             return Ok(requested_format);
         }
         // UAC1 owns endpoint rate controls, even in a configuration that also
