@@ -83,10 +83,19 @@ pub(super) trait PitchIo {
     fn set_pitch(&mut self, endpoint: u8, request: PitchRequest) -> Result<(), String>;
 }
 
-/// Enable the advertised Pitch Control. A refusal is logged and the stream
-/// continues: the control is an advertised capability, not a precondition of
-/// playback, and Linux continues after a probe-time failure (`stream.c:1264`
-/// ignores the result). A gone device is `Error::DeviceLost`.
+/// Enable the advertised Pitch Control, as `snd_usb_init_pitch` does at every
+/// endpoint prepare (`references/linux/sound/usb/endpoint.c:1521-1523`,
+/// `pcm.c:237-262`). There Linux fails the prepare when the request fails;
+/// only the probe-time call (`stream.c:1264`) ignores the result.
+///
+/// - UAC1: the request is Linux's own (`pcm.c:206-217`), so a refusal fails
+///   the open with `Error::Control`, as Linux fails the prepare.
+/// - UAC2: Linux sends wIndex 0 (`pcm.c:219-230`) and this sends the
+///   endpoint, as UAC2 §5.2.2 addresses it, so a device that refuses this
+///   request may be one Linux plays. A refusal is logged and the stream
+///   continues (`Ok(false)`): a recorded deviation (whole-Low-wave review).
+///
+/// A gone device is `Error::DeviceLost`. `Ok(true)`: the control is enabled.
 pub(super) fn enable(
     io: &mut impl PitchIo,
     endpoint: u8,
@@ -102,6 +111,15 @@ pub(super) fn enable(
             Ok(true)
         }
         Err(error) if crate::error::is_device_gone(&error) => Err(Error::DeviceLost),
+        Err(error) if request == PitchRequest::Uac1 => {
+            log_warn!(
+                "[USB] Pitch Control SET_CUR on endpoint 0x{:02x} failed: {error}",
+                endpoint
+            );
+            Err(Error::Control(format!(
+                "failed to enable the Pitch Control of endpoint 0x{endpoint:02x}: {error}"
+            )))
+        }
         Err(error) => {
             log_warn!(
                 "[USB] Pitch Control SET_CUR on endpoint 0x{:02x} failed, continuing: {error}",
@@ -268,11 +286,23 @@ mod tests {
         }
     }
 
+    // Whole-Low-wave review: Linux fails the endpoint prepare when the
+    // Pitch Control SET fails (endpoint.c:1521-1523 -> pcm.c:255-259); only
+    // the probe-time call ignores it (stream.c:1264). The UAC1 request is
+    // Linux's own, so its refusal fails the open as on Linux. The UAC2
+    // request is not (wIndex is the endpoint here, 0 in Linux, pcm.c:219-230),
+    // so a device that refuses it may still be one Linux plays: logged, and
+    // the stream continues (a recorded deviation).
     #[test]
-    fn a_refused_pitch_continues_and_a_gone_device_does_not() {
+    fn a_refused_uac1_pitch_fails_as_on_linux_and_a_refused_uac2_pitch_continues() {
         let mut io = Io(vec![], None);
         assert_eq!(enable(&mut io, 0x01, PitchRequest::Uac1), Ok(true));
         assert_eq!(io.0, [(0x01, PitchRequest::Uac1)]);
+        let mut stalled = Io(vec![], Some("Pipe error"));
+        assert!(matches!(
+            enable(&mut stalled, 0x01, PitchRequest::Uac1),
+            Err(Error::Control(_))
+        ));
         let mut stalled = Io(vec![], Some("Pipe error"));
         assert_eq!(enable(&mut stalled, 0x02, PitchRequest::Uac2), Ok(false));
         let mut gone = Io(vec![], Some("pitch SET_CUR: no device"));

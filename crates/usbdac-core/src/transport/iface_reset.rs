@@ -209,12 +209,16 @@ pub(super) fn reset_interface(
             )
         })?;
     if let Some(pitch) = plan.pitch {
-        // As at open, a refusal is logged and the reset continues.
-        super::endpoint_pitch::enable(bus, pitch.endpoint, pitch.request).map_err(|_| {
-            format!(
-                "interface reset: Pitch Control on endpoint 0x{:02x}: no device",
-                pitch.endpoint
-            )
+        // As at open: a refused UAC1 request fails the reset, as Linux fails
+        // the prepare (endpoint.c:1521-1523); a refused UAC2 one is logged.
+        super::endpoint_pitch::enable(bus, pitch.endpoint, pitch.request).map_err(|error| {
+            match error {
+                crate::error::Error::DeviceLost => format!(
+                    "interface reset: Pitch Control on endpoint 0x{:02x}: no device",
+                    pitch.endpoint
+                ),
+                other => format!("interface reset: {}", other.message()),
+            }
         })?;
     }
     let Some(replay) = plan.uac1_rate else {
@@ -415,7 +419,19 @@ mod tests {
                 Request::GetRate(0x01),
             ]
         );
-        // A refusal is logged and the reset continues, as at open.
+        // A refused UAC1 request fails the reset, as at open.
+        let mut refused = FakeDevice {
+            pitch_error: Some("pitch SET_CUR: Pipe error".into()),
+            ..Default::default()
+        };
+        let error = reset_interface(&plan, &mut refused).unwrap_err();
+        assert!(error.contains("Pitch Control"), "{error}");
+        assert!(!crate::error::is_device_gone(&error));
+        assert_eq!(
+            refused.requests.last(),
+            Some(&Request::Pitch(0x01, PitchRequest::Uac1))
+        );
+        // A refused UAC2 request is logged and the reset continues.
         let mut stalled = FakeDevice {
             pitch_error: Some("pitch SET_CUR: Pipe error".into()),
             ..Default::default()

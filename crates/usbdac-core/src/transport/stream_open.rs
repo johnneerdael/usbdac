@@ -1170,8 +1170,10 @@ fn start_stream_inner_with_capture(
     }
     // CLK-8: enable an advertised endpoint Pitch Control once the endpoint
     // exists, before a UAC1 rate, as snd_usb_endpoint_prepare does
-    // (references/linux/sound/usb/endpoint.c:1521, pcm.c:237-262). Vendor PCM
-    // profiles keep their own activation sequence.
+    // (references/linux/sound/usb/endpoint.c:1521-1523, pcm.c:237-262); a
+    // refused UAC1 request fails the open, as it fails Linux's prepare
+    // (`endpoint_pitch::enable`). Vendor PCM profiles keep their own
+    // activation sequence.
     let pitch_replay = if vendor_profile.is_some() {
         None
     } else {

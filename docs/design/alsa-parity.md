@@ -825,9 +825,13 @@ the first CS_ENDPOINT descriptor after the data endpoint, else after the
 alternate's other endpoint, else among the interface's descriptors
 (`stream.c` 595-610), and an alternate with an unknown protocol byte is
 read as UAC1 (DESC-12, `stream.c` 1178-1184). UAC3 sends nothing, as in Linux
-(`pcm.c` 251-253). A refused request is logged and the stream
-continues: Linux ignores the result at probe (`stream.c` 1264) but
-fails its prepare. Capture and duplex input do not enable pitch, so
+(`pcm.c` 251-253). Linux ignores the result only at probe (`stream.c`
+1264); its prepare fails when the request fails (`endpoint.c` 1521-1523,
+`pcm.c` 255-259). A refused UAC1 request, which is Linux's own, fails the
+open (and a `FORCE_IFACE_RESET` reset) with a control error, as there.
+A refused UAC2 request is logged and the stream continues: Linux sends a
+different request (wIndex 0), so a device that refuses this one may be
+one Linux plays (a recorded deviation). Capture and duplex input do not enable pitch, so
 the Opencomm2 dongle (`3511:2b1e`), whose microphone works only with
 pitch off (`quirks.c` 2413-2416), needs no rule.
 
