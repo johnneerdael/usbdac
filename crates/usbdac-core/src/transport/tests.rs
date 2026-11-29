@@ -7778,3 +7778,73 @@ mod volume_descriptor_tolerance_tests {
         assert!(parse_audio_control_topology(0, 0x20, &device(&[speaker])).is_err());
     }
 }
+
+/// VOL-10 of the 2026-11-28 grounding review: a Feature Unit change notice on
+/// the AudioControl interrupt endpoint (a knob or button on the DAC) makes the
+/// library read the unit again and publish what it reads, as ALSA invalidates
+/// its cache and notifies (mixer.c:3737-3802 for UAC2/3, 3813-3828 for UAC1;
+/// UAC2 §6.1, uac2_audio20.txt:7092-7097: "It is then the responsibility of
+/// the Host to query the audio function").
+#[cfg(test)]
+mod volume_notification_tests {
+    use super::fake_dac::{Registered, INTERFACE, UNIT};
+    use super::*;
+
+    const DB: i16 = 256;
+
+    #[test]
+    fn a_notice_for_the_installed_unit_reads_and_publishes_its_level() {
+        let dac = Registered::new(false, true);
+        // The knob: the DAC is louder than the cached level.
+        dac.set_levels(-30 * DB, -30 * DB);
+        let state = refresh_notified_volume().expect("the level changed");
+        assert_eq!(state.db, -30.0);
+        assert_eq!(cached_volume_state(), Some(state));
+        // Nothing changed since: no event.
+        assert_eq!(refresh_notified_volume(), None);
+    }
+
+    #[test]
+    fn a_notice_whose_read_fails_forgets_the_cached_level() {
+        let dac = Registered::new(false, true);
+        assert!(cached_volume_state().is_some());
+        dac.dac.lock().unwrap().unreachable = true;
+        assert_eq!(refresh_notified_volume(), None);
+        assert_eq!(
+            cached_volume_state(),
+            None,
+            "a level the DAC may have left is not kept"
+        );
+    }
+
+    #[test]
+    fn only_a_notice_for_a_unit_of_the_route_is_acted_on() {
+        let _dac = Registered::new(false, true);
+        assert!(route_drives_any(&[(INTERFACE, UNIT)]));
+        assert!(!route_drives_any(&[(INTERFACE, UNIT + 1)]));
+        assert!(!route_drives_any(&[(INTERFACE + 1, UNIT)]));
+    }
+
+    #[test]
+    fn a_notice_is_published_as_a_volume_change_event() {
+        let dac = Registered::new(false, true);
+        let hub = crate::events::EventHub::start();
+        let (sender, receiver) = crossbeam_channel::unbounded();
+        let listener: Arc<dyn crate::events::DacListener> =
+            Arc::new(move |event: crate::events::DacEvent| {
+                let _ = sender.send(event);
+            });
+        hub.set_dac_listener(Some(listener));
+        dac.set_levels(-25 * DB, -25 * DB);
+        let notifications = VolumeNotifications::default();
+        // Another unit: nothing is read.
+        notifications.notify(&[(INTERFACE, UNIT + 1)], &hub);
+        assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
+        notifications.notify(&[(INTERFACE, UNIT)], &hub);
+        match receiver.recv_timeout(Duration::from_secs(5)) {
+            Ok(crate::events::DacEvent::VolumeChanged(state)) => assert_eq!(state.db, -25.0),
+            other => panic!("expected a volume change, got {other:?}"),
+        }
+        hub.shutdown();
+    }
+}

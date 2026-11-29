@@ -36,7 +36,11 @@ public sealed interface DacEvent {
     /** The library's bit-perfect verdict changed. */
     public data class BitPerfectChanged(val bitPerfect: Boolean) : DacEvent
 
-    /** The hardware volume or mute changed through this library. A physical knob does not send this. */
+    /**
+     * The hardware volume or mute changed: through this library, or, while a stream is open, on the
+     * DAC itself (a knob or button) when the DAC reports it on its status interrupt endpoint and a
+     * new read shows another level. A knob on a DAC that reports nothing does not send this.
+     */
     public data class VolumeChanged(val state: VolumeState) : DacEvent
 
     /** The explicit feedback endpoint stopped producing valid reports. */

@@ -997,6 +997,14 @@ fn poll_playback_status(
     shared: &StreamShared,
 ) -> Result<(), Error> {
     let result = status.poll(claimed);
+    // VOL-10: a Feature Unit of the volume route changed on the DAC (a knob,
+    // a button); it is read again off this thread.
+    let notified = status.take_control_notifications();
+    if !notified.is_empty() {
+        shared
+            .volume_notifications
+            .notify(&notified, &shared.events);
+    }
     let degraded = status.is_degraded();
     if shared
         .stats

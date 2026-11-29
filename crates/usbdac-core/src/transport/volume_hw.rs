@@ -2130,3 +2130,133 @@ pub(crate) fn ensure_volume_if_required(required: bool) -> Result<(), crate::Err
     log_warn!("[USB] No usable hardware volume and one is required: {reason}");
     Err(crate::Error::VolumeUnavailable)
 }
+
+/// Whether the installed volume route drives one of `units`, each an
+/// (AudioControl interface, Feature Unit) pair.
+pub(super) fn route_drives_any(units: &[(u8, u8)]) -> bool {
+    SESSION_STATE
+        .lock()
+        .as_ref()
+        .and_then(|state| state.hardware_volume_control.as_ref())
+        .is_some_and(|route| {
+            route
+                .units()
+                .iter()
+                .any(|unit| units.contains(&(unit.interface_number, unit.feature_unit_id)))
+        })
+}
+
+/// VOL-10 of the 2026-11-28 grounding review: after a change notice for a
+/// unit of the route, reads the route again, as ALSA reads the control again
+/// after invalidating its cache (mixer.c:3770-3779), and publishes what it
+/// reads: the loudest unit's level, as every read does. Returns the new state
+/// when it differs from the cached one. A read that fails forgets the cached
+/// state, which the knob may have made wrong (quieter, or muted), rather than
+/// keep reporting it.
+pub(super) fn refresh_notified_volume() -> Option<VolumeState> {
+    let _hold = HARDWARE_VOLUME_MUTEX.lock();
+    let (state, route) = volume_route().ok()?;
+    match refresh_route_snapshot(&state.device, &route) {
+        Ok((snapshot, _)) => {
+            let volume = volume_state_of(&snapshot);
+            publish_hardware_volume_snapshot(state.hardware_volume_generation, volume).ok()?;
+            (state.hardware_volume_state != Some(volume)).then_some(volume)
+        }
+        Err(error) => {
+            log_warn!("[USB] Reading the volume after a change notice failed: {error}");
+            if !crate::error::is_device_gone(&error) {
+                publish_or_forget(state.hardware_volume_generation, None);
+            }
+            None
+        }
+    }
+}
+
+const NOTICE_IDLE: u8 = 0;
+const NOTICE_RUNNING: u8 = 1;
+const NOTICE_AGAIN: u8 = 2;
+
+/// VOL-10: the re-reads a stream's Feature Unit change notices ask for. The
+/// notices arrive on the USB event thread, which must not wait on volume I/O
+/// (a host write can hold the volume lock for a while), so the read runs on a
+/// short-lived thread. Notices that arrive while it reads are folded into one
+/// more read.
+#[derive(Default)]
+pub(crate) struct VolumeNotifications {
+    state: Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl VolumeNotifications {
+    /// A notice for `units`: read the route again if it drives one of them,
+    /// and send `VolumeChanged` when the level differs.
+    pub(super) fn notify(&self, units: &[(u8, u8)], events: &EventSink) {
+        if !route_drives_any(units) {
+            return;
+        }
+        loop {
+            match self.state.load(Ordering::Acquire) {
+                NOTICE_IDLE => {
+                    if self
+                        .state
+                        .compare_exchange(
+                            NOTICE_IDLE,
+                            NOTICE_RUNNING,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        self.spawn(events.clone());
+                        return;
+                    }
+                }
+                NOTICE_RUNNING => {
+                    if self
+                        .state
+                        .compare_exchange(
+                            NOTICE_RUNNING,
+                            NOTICE_AGAIN,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+        }
+    }
+
+    fn spawn(&self, events: EventSink) {
+        let state = Arc::clone(&self.state);
+        let context = context::current();
+        let spawned = thread::Builder::new()
+            .name("usbdac-volume-notice".to_string())
+            .spawn(move || {
+                let _scope = context.enter();
+                loop {
+                    if let Some(volume) = refresh_notified_volume() {
+                        events.emit_dac(crate::events::DacEvent::VolumeChanged(volume));
+                    }
+                    if state
+                        .compare_exchange(
+                            NOTICE_RUNNING,
+                            NOTICE_IDLE,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        break;
+                    }
+                    state.store(NOTICE_RUNNING, Ordering::Release);
+                }
+            });
+        if let Err(error) = spawned {
+            log_warn!("[USB] Could not start the volume notice reader: {error}");
+            self.state.store(NOTICE_IDLE, Ordering::Release);
+        }
+    }
+}

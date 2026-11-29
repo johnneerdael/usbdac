@@ -100,6 +100,21 @@ pub(super) fn collection_owner(config: &rusb::ConfigDescriptor, stream: u8) -> O
     owner
 }
 
+/// VOL-10 of the 2026-11-28 grounding review: the units a UAC1 status packet
+/// names. ALSA takes every status word whose originator is the AudioControl
+/// interface (bStatusType D3..0 = 0) and, unless D6 says memory changed,
+/// notifies the controls of the unit bOriginator names (mixer.c:3813-3828,
+/// snd_usb_mixer_notify_id; UAC1 §3.7.1.2 Table 3-1, uac1_audio10.txt:1313-1341:
+/// "If the originator is the AudioControl interface, the bOriginator field
+/// contains the TerminalID or UnitID of the Entity that caused the interrupt").
+pub(super) fn uac1_entity_notifications(packet: &[u8]) -> Vec<u8> {
+    packet
+        .chunks_exact(2)
+        .filter(|word| word[0] & 0x0f == 0 && word[0] & 0x40 == 0 && word[1] != 0)
+        .map(|word| word[1])
+        .collect()
+}
+
 pub(super) struct Uac1Status {
     control: u8,
     entities: HashSet<u8>,

@@ -255,6 +255,16 @@ class DacVolumeTest {
     }
 
     @Test
+    fun aVolumeChangeTheDacReportedUpdatesTheState() {
+        val volume = volume()
+        volume.observe(VolumeState(-12.0, 0.85, true))
+        assertEquals(VolumeState(-12.0, 0.85, true), volume.state.value)
+        volume.close()
+        volume.observe(VolumeState(-1.0, 0.99, false))
+        assertEquals("a closed handle keeps its last state", -12.0, volume.state.value.db, 0.0)
+    }
+
+    @Test
     fun aClosedHandleNoLongerFollows() {
         val volume = volume()
         volume.close()

@@ -135,8 +135,10 @@ public class DacVolume internal constructor(
     }
 
     /**
-     * The last level read back from the DAC. It follows this library's writes and [refresh]; a
-     * physical knob on the DAC is only noticed by [refresh].
+     * The last level read back from the DAC. It follows this library's writes, [refresh], and,
+     * while a stream is open, a change the DAC reports on its status interrupt endpoint (a knob or
+     * button, see [DacEvent.VolumeChanged]). A knob on a DAC that reports nothing is only noticed
+     * by [refresh].
      */
     public val state: StateFlow<VolumeState> get() = mutableState
 
@@ -190,6 +192,11 @@ public class DacVolume internal constructor(
     internal fun close() {
         closed = true
         queue.clear()
+    }
+
+    /** VOL-10: a [DacEvent.VolumeChanged] the native side sent (a write, or a change the DAC reported). */
+    internal fun observe(state: VolumeState) {
+        if (!closed) mutableState.value = state
     }
 
     /**
