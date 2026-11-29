@@ -477,7 +477,7 @@ pub(super) fn class_control_delay() {
     let delay = settings().control_delay_us();
     if delay > 0 {
         // The stream's status monitor keeps the same gap (class_gap).
-        super::class_gap::DEVICE_CLASS_GAP.note(Instant::now(), Duration::from_micros(delay));
+        super::class_gap::device_class_gap().note(Instant::now(), Duration::from_micros(delay));
         thread::sleep(Duration::from_micros(delay));
     }
 }

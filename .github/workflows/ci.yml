@@ -87,6 +87,11 @@ jobs:
           cargo run --quiet --locked -p usbdac-core --example support_manifest > target/shipped-support.json
           python3 -I .github/scripts/generate_evidence.py --check --capabilities target/shipped-support.json
 
+      # docs/alsa-descriptor-quirks-<commit>.json must match the pinned quirks-table.h.
+      - name: Verify generated descriptor quirk facts
+        if: inputs.recheck == ''
+        run: python3 -I .github/scripts/generate_descriptor_quirks.py --check
+
       - name: Test (host)
         if: inputs.recheck == ''
         run: cargo test --workspace --locked

@@ -180,6 +180,8 @@ pub(crate) struct IsoPacketScheduler {
     feedback_smoothing: FeedbackSmoothing,
     feedback_remainder: f64,
     packet_pattern: Option<Vec<usize>>,
+    /// MaxPacketsOnly (ISO-6): every packet carries these bytes of audio.
+    fill_max_bytes: Option<usize>,
 }
 
 impl IsoPacketScheduler {
@@ -210,7 +212,20 @@ impl IsoPacketScheduler {
             feedback_smoothing: FeedbackSmoothing::Direct,
             feedback_remainder: 0.0,
             packet_pattern: None,
+            fill_max_bytes: None,
         }
+    }
+
+    /// ISO-6 / DESC-10: an endpoint whose UAC1 EP_GENERAL sets MaxPacketsOnly
+    /// gets `frames` audio frames (wMaxPacketSize / frame bytes) in every
+    /// packet, whatever the nominal rate or feedback says, as Linux's
+    /// `fill_max` returns `maxframesize` from `next_packet_size` and
+    /// `synced_next_packet_size` (`references/linux/sound/usb/endpoint.c`
+    /// 163-200). A committed implicit vector still wins (`endpoint.c`
+    /// 216-228).
+    pub(crate) fn with_fill_max_frames(mut self, frames: usize) -> Self {
+        self.fill_max_bytes = Some(frames.saturating_mul(self.bytes_per_frame));
+        self
     }
 
     pub(crate) fn with_verified_clock(mut self, verified: bool) -> Self {
@@ -298,6 +313,9 @@ impl IsoPacketScheduler {
     }
 
     fn next_packet_bytes(&mut self) -> usize {
+        if let Some(bytes) = self.fill_max_bytes {
+            return bytes;
+        }
         let frames = if let Some(feedback_frames_per_packet) = self.feedback_frames_per_packet {
             self.feedback_remainder += feedback_frames_per_packet;
             let frames = self.feedback_remainder.floor() as usize;

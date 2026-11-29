@@ -30,7 +30,7 @@ pub(super) fn descriptor_revision(raw: &libusb1_sys::libusb_device_descriptor) -
 
 /// The raw bcdDevice of `device` (LIFE-7), read through libusb's cached
 /// device descriptor rather than rusb's decimal `Version`.
-pub(super) fn device_revision<T: rusb::UsbContext>(device: &rusb::Device<T>) -> u16 {
+pub(crate) fn device_revision<T: rusb::UsbContext>(device: &rusb::Device<T>) -> u16 {
     let mut raw = std::mem::MaybeUninit::<libusb1_sys::libusb_device_descriptor>::uninit();
     // SAFETY: `device` keeps its libusb_device referenced for this borrow, and
     // libusb_get_device_descriptor only copies the cached descriptor into
@@ -489,20 +489,18 @@ impl UsbDevice {
         } else {
             Duration::ZERO
         };
-        let turn = if class_delay.is_zero() {
-            None
-        } else {
+        // This attachment's record: another device's requests do not hold it.
+        let gap = (!class_delay.is_zero()).then(super::class_gap::device_class_gap);
+        let turn = if let Some(gap) = &gap {
             let limit = bounded_delay.then(|| started + timeout);
-            Some(
-                super::class_gap::DEVICE_CLASS_GAP
-                    .acquire(class_delay, limit)
-                    .ok_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "routing deadline while waiting for the control delay",
-                        )
-                    })?,
-            )
+            Some(gap.acquire(class_delay, limit).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "routing deadline while waiting for the control delay",
+                )
+            })?)
+        } else {
+            None
         };
         #[cfg(test)]
         {

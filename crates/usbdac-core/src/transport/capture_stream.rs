@@ -2351,38 +2351,6 @@ pub(super) fn configure_capture_endpoint_guarded(
 /// rate by raw read-back, which is not honest on such a device. UAC1
 /// endpoints (no clock entity, no swap in clock.c set_sample_rate_v1) and
 /// vendor PCM are unaffected.
-/// A standalone capture on a device whose capture Linux synchronises to a
-/// playback endpoint ([`Settings::capture_sync_output`], CAP2-3). Linux runs
-/// that OUT with silence whenever capture runs (`pcm.c:298-305`); this
-/// library starts a silent companion OUT only for a proven vendor PCM
-/// profile, so it cannot. Under `QuirkPolicy::SourceBacked` the source fact
-/// applies and the capture is refused before any write, pointing at duplex,
-/// whose real OUT stream runs. Under the default policy, where the fact is
-/// not hardware-verified, the capture opens as before and the gap is logged.
-pub(super) fn capture_sync_output_preflight(
-    settings: &crate::settings::Settings,
-    endpoint: &CaptureEndpoint,
-) -> Result<(), Error> {
-    let Some(output) = settings.capture_sync_output() else {
-        return Ok(());
-    };
-    if endpoint.vendor_pcm.is_some() {
-        return Ok(());
-    }
-    if settings.config.quirk_policy != crate::quirk::QuirkPolicy::SourceBacked {
-        log_warn!(
-            "[USB] this device's capture is synchronised to its playback endpoint {output:#04x} on Linux (implicit.c:77-81); standalone capture runs without that stream and may deliver no frames or drift"
-        );
-        return Ok(());
-    }
-    Err(Error::Unsupported {
-        reason: format!(
-            "this device synchronises capture to its playback endpoint {output:#04x}, which standalone capture cannot run; open duplex instead"
-        ),
-        offered: vec![],
-    })
-}
-
 pub(super) fn swap_rates_capture_preflight(endpoint: &CaptureEndpoint) -> Result<(), Error> {
     if endpoint.protocol == 0 || endpoint.vendor_pcm.is_some() || !clock::swap_base_rates() {
         return Ok(());
@@ -3126,7 +3094,14 @@ pub(crate) fn open_capture(
     // terminal, interface or protocol because its first alternate is invalid.
     // Before any clock or alternate write.
     swap_rates_capture_preflight(&endpoint)?;
-    capture_sync_output_preflight(&settings(), &endpoint)?;
+    // CAP2-3: the silent companion OUT Linux runs with this capture, chosen
+    // from the descriptors before any write; refused here if it cannot run.
+    let mut class_companion = capture_sync::plan(
+        owner.claimed(),
+        &config,
+        &endpoint,
+        &device.claimed_interfaces,
+    )?;
     let standard_uac2 =
         endpoint.protocol == 0x20 && endpoint.vendor_pcm.is_none() && endpoint.adc3_route.is_none();
     let input = (
@@ -3181,6 +3156,19 @@ pub(crate) fn open_capture(
         }
         break (buffer, geometry);
     };
+    if class_companion.is_some() {
+        // A sibling alternate may carry another sample format.
+        class_companion = capture_sync::plan(
+            owner.claimed(),
+            &config,
+            &endpoint,
+            &device.claimed_interfaces,
+        )?;
+    }
+    if let Some(output) = class_companion.as_ref() {
+        // Linux prepares the sync endpoint before the capture's (pcm.c:690-695).
+        capture_sync::activate(owner.claimed(), output)?;
+    }
     let CaptureActivation::Active { rate_verified } = configure_capture_endpoint_guarded(
         owner.claimed(),
         &endpoint,
@@ -3223,6 +3211,7 @@ pub(crate) fn open_capture(
                 run_capture(
                     &owner,
                     &worker_endpoint,
+                    class_companion,
                     rate_verified,
                     geometry,
                     &worker_buffer,
@@ -3752,12 +3741,14 @@ fn validate_feedforward_packets(
     Ok(planned.iter().any(|&length| length != 0))
 }
 
-/// Roland capture has no application playback provider. Service the proven
-/// companion OUT with nominal digital silence under this same event owner.
-/// Duplex never constructs this pool: its real OUT already owns the endpoint.
+/// Roland capture, and a class capture Linux synchronises to an OUT endpoint
+/// (CAP2-3, [`capture_sync`]), have no application playback provider.
+/// Service the companion OUT with nominal digital silence under this same
+/// event owner. Duplex never constructs this pool: its real OUT already owns
+/// the endpoint.
 struct NominalCapturePool {
     slots: Vec<IsoTransferSlot>,
-    profile: vendor_pcm::VendorPcm,
+    output: capture_sync::CompanionOutput,
     scheduler: IsoPacketScheduler,
     acceptance: PacketAcceptance,
     first_valid: Option<Instant>,
@@ -3765,21 +3756,30 @@ struct NominalCapturePool {
     deadline: Duration,
 }
 impl NominalCapturePool {
-    fn for_endpoint(endpoint: &CaptureEndpoint) -> Result<Option<Self>, String> {
-        let Some(profile) = endpoint
-            .vendor_pcm
-            .filter(|profile| profile.requires_output_for_capture && !profile.rate_control)
-        else {
-            return Ok(None);
+    /// The vendor profile's companion, else the class companion
+    /// [`capture_sync::plan`] chose for this capture.
+    fn for_capture(
+        endpoint: &CaptureEndpoint,
+        class_companion: Option<capture_sync::CompanionOutput>,
+    ) -> Result<Option<Self>, String> {
+        let output = match endpoint.vendor_pcm {
+            Some(profile) => {
+                if !profile.requires_output_for_capture || profile.rate_control {
+                    return Ok(None);
+                }
+                capture_sync::CompanionOutput::vendor(&profile)
+            }
+            None => match class_companion {
+                Some(output) => output,
+                None => return Ok(None),
+            },
         };
-        let geometry = IsoQueueGeometry::for_config(profile.output.service_us, &settings().config);
-        let stride =
-            usize::from(profile.output.channels) * usize::from(profile.output.subslot_bytes);
-        let transfer_bytes = profile
-            .output
+        let geometry = IsoQueueGeometry::for_config(output.service_us, &settings().config);
+        let stride = output.stride();
+        let transfer_bytes = output
             .max_packet_bytes
             .checked_mul(geometry.packets_per_transfer)
-            .ok_or("vendor capture companion allocation overflow")?;
+            .ok_or("capture companion allocation overflow")?;
         let mut slots = Vec::with_capacity(geometry.transfer_slots);
         for index in 0..geometry.transfer_slots {
             slots.push(IsoTransferSlot::new(
@@ -3790,41 +3790,40 @@ impl NominalCapturePool {
         }
         Ok(Some(Self {
             slots,
-            profile,
+            output,
             scheduler: IsoPacketScheduler::with_geometry(
                 endpoint.format.sample_rate(),
                 stride,
-                profile.output.service_us,
+                output.service_us,
                 geometry,
             ),
             acceptance: PacketAcceptance::new(
                 endpoint.format.sample_rate(),
-                profile.output.service_us,
+                output.service_us,
                 stride,
             ),
             first_valid: None,
             latest_valid: None,
             deadline: Duration::from_millis(100).max(Duration::from_micros(
-                u64::from(profile.output.service_us) * geometry.packets_in_flight() as u64 * 4,
+                u64::from(output.service_us) * geometry.packets_in_flight() as u64 * 4,
             )),
         }))
     }
     fn submit(&mut self, index: usize, handle: &DeviceHandle<Context>) -> Result<(), Error> {
-        let stride = usize::from(self.profile.output.channels)
-            * usize::from(self.profile.output.subslot_bytes);
         let payload = output::nominal_pcm_silence(
             &mut self.scheduler,
-            self.profile.output.max_packet_bytes,
-            stride,
+            self.output.max_packet_bytes,
+            self.output.stride(),
             0,
-            // Vendor PCM companions are signed PCM: silence is zero bytes.
+            // Companions are signed PCM (vendor profiles, and the class
+            // companion's FORMAT_TAG_PCM): silence is zero bytes.
             0,
         )
         .map_err(Error::Transfer)?;
         self.slots[index]
             .submit_with_timeout(
                 handle,
-                self.profile.output.address,
+                self.output.address,
                 payload,
                 self.deadline.as_millis().min(u128::from(u32::MAX)) as u32,
             )
@@ -3863,7 +3862,7 @@ impl NominalCapturePool {
                     .is_some_and(|start| start.elapsed() >= self.deadline)
             {
                 return Err(Error::Transfer(
-                    "vendor capture companion OUT deadline missed".into(),
+                    "capture companion OUT deadline missed".into(),
                 ));
             }
             if let Some(completed) =
@@ -3885,7 +3884,7 @@ impl NominalCapturePool {
             .is_some_and(|latest| latest.elapsed() >= self.deadline)
         {
             return Err(Error::Transfer(
-                "vendor capture companion OUT cadence expired".into(),
+                "capture companion OUT cadence expired".into(),
             ));
         }
         Ok(())
@@ -4059,6 +4058,7 @@ impl VendorCaptureRateGate {
 fn run_capture(
     owner: &CaptureUsbOwner,
     endpoint: &CaptureEndpoint,
+    class_companion: Option<capture_sync::CompanionOutput>,
     rate_verified: bool,
     geometry: IsoQueueGeometry,
     buffer: &Mutex<CaptureBuffer>,
@@ -4103,7 +4103,8 @@ fn run_capture(
                 .map_err(Error::Transfer)?,
         );
     }
-    let companion = NominalCapturePool::for_endpoint(endpoint).map_err(Error::Transfer)?;
+    let companion =
+        NominalCapturePool::for_capture(endpoint, class_companion).map_err(Error::Transfer)?;
     let feedforward = FeedforwardPool::for_endpoint(endpoint).map_err(Error::Transfer)?;
     let mut batch = CaptureTransferBatch {
         context: &owner.claimed().context,
@@ -4431,7 +4432,7 @@ pub(super) mod tests {
         }
     }
 
-    fn roland_capture_profile() -> vendor_pcm::VendorPcm {
+    pub(super) fn roland_capture_profile() -> vendor_pcm::VendorPcm {
         let output = vendor_pcm::VendorEndpoint {
             address: 0x05,
             interval: 1,
@@ -4586,7 +4587,7 @@ pub(super) mod tests {
         let endpoint = programmed_capture_endpoint();
         assert_eq!(endpoint.format.sample_rate(), 48_000);
         assert!(!endpoint.fixed_rate);
-        assert!(NominalCapturePool::for_endpoint(&endpoint)
+        assert!(NominalCapturePool::for_capture(&endpoint, None)
             .unwrap()
             .is_none());
         let profile = endpoint.vendor_pcm.unwrap();
@@ -4765,7 +4766,7 @@ pub(super) mod tests {
         let geometry = IsoQueueGeometry::for_stream(125, 8, 4);
         let mut pool = NominalCapturePool {
             slots: vec![],
-            profile,
+            output: capture_sync::CompanionOutput::vendor(&profile),
             scheduler: IsoPacketScheduler::with_geometry(44_100, 16, 125, geometry),
             acceptance: PacketAcceptance::new(44_100, 125, 16),
             first_valid: None,
@@ -7090,31 +7091,82 @@ mod uac1_capture_rate_tests {
     }
 
     // CAP2-3: Linux synchronises the Behringer FCA1616's capture to OUT 0x01
-    // and runs it whenever capture runs (implicit.c:77-81, 362-371;
-    // pcm.c:298-305). Standalone capture cannot, so the source-backed tier
-    // refuses it before any write; the default tier opens it as before.
+    // and runs it with silence whenever capture runs (implicit.c:77-81,
+    // 362-371; pcm.c:298-305). Under the source-backed tier standalone
+    // capture now plans that companion before any write and the worker runs
+    // it with digital silence; the default tier opens as before, without it.
     #[test]
-    fn fca1616_standalone_capture_needs_its_output_stream() {
+    fn fca1616_standalone_capture_runs_a_silent_companion_out() {
+        let endpoint = uac2_endpoint();
+        let out = |interface| capture_sync::CompanionAlternate {
+            interface,
+            alternate: 1,
+            protocol: 0x20,
+            isochronous_out: true,
+            interval: 1,
+            service_us: 1_000,
+            max_packet_bytes: 512,
+            format: Some(StreamingInterfaceFormat {
+                format_tag: FORMAT_TAG_PCM,
+                uac2_formats: Some(1),
+                native_dsd: None,
+                channels: endpoint.format.channels(),
+                subslot_size: endpoint.format.subslot_bytes(),
+                bit_resolution: endpoint.format.valid_bits(),
+                terminal_link: Some(4),
+                is_uac1: false,
+                sample_rate_ranges: vec![],
+            }),
+        };
+        let same_clock: &dyn Fn(&capture_sync::CompanionAlternate) -> bool = &|_| true;
+        let shape = capture_sync::CaptureShape::of(&endpoint);
         with_device(swap_policy(), 0x1397, 0x0004, || {
             assert_eq!(settings().capture_sync_output(), Some(0x01));
-            assert!(matches!(
-                capture_sync_output_preflight(&settings(), &uac2_endpoint()),
-                Err(Error::Unsupported { reason, .. }) if reason.contains("duplex")
-            ));
-        });
-        with_device(DacConfig::default(), 0x1397, 0x0004, || {
+            let address = capture_sync::sync_output_for(&settings(), &endpoint).unwrap();
+            let companion =
+                capture_sync::plan_from(address, &[out(2)], shape, same_clock, &[0, 1, 2]).unwrap();
             assert_eq!(
-                capture_sync_output_preflight(&settings(), &uac2_endpoint()),
-                Ok(())
+                (companion.interface, companion.alternate, companion.address),
+                (2, 1, 0x01)
             );
+            // The worker services it with nominal silence before capture.
+            let mut pool = NominalCapturePool::for_capture(&endpoint, Some(companion))
+                .unwrap()
+                .expect("a companion pool");
+            assert_eq!(pool.output, companion);
+            let payload = output::nominal_pcm_silence(
+                &mut pool.scheduler,
+                companion.max_packet_bytes,
+                companion.stride(),
+                0,
+                0,
+            )
+            .unwrap();
+            assert!(payload.transfer_buffer.iter().all(|&byte| byte == 0));
+            assert!(!pool.primed());
+            // Its interface must be claimed with the capture's function.
+            assert!(matches!(
+                capture_sync::plan_from(address, &[out(2)], shape, same_clock, &[0, 1]),
+                Err(Error::Unsupported { reason, .. }) if reason.contains("not claimed")
+            ));
+            // A vendor PCM capture keeps its own companion.
+            let vendor = CaptureEndpoint {
+                vendor_pcm: Some(super::tests::roland_capture_profile()),
+                ..endpoint.clone()
+            };
+            assert_eq!(capture_sync::sync_output_for(&settings(), &vendor), None);
+        });
+        // The default tier applies no source-backed fact: no companion.
+        with_device(DacConfig::default(), 0x1397, 0x0004, || {
+            assert_eq!(capture_sync::sync_output_for(&settings(), &endpoint), None);
+            assert!(NominalCapturePool::for_capture(&endpoint, None)
+                .unwrap()
+                .is_none());
         });
         // Exact identity: the other Behringer rows are unaffected.
         with_device(swap_policy(), 0x1397, 0x0507, || {
             assert_eq!(settings().capture_sync_output(), None);
-            assert_eq!(
-                capture_sync_output_preflight(&settings(), &uac2_endpoint()),
-                Ok(())
-            );
+            assert_eq!(capture_sync::sync_output_for(&settings(), &endpoint), None);
         });
     }
 

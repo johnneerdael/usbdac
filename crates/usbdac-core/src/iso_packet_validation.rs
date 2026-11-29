@@ -64,6 +64,14 @@ impl PacketAcceptance {
             .map(|size| size.saturating_add(prefix_bytes));
         self
     }
+    /// ISO-6: a MaxPacketsOnly endpoint gets `audio_bytes` in every packet
+    /// (`IsoPacketScheduler::with_fill_max_frames`), so that, plus any
+    /// prefix, is the only legal completed size besides the request itself.
+    /// Call after [`Self::with_packet_prefix`].
+    pub(crate) fn with_fill_max(mut self, audio_bytes: usize) -> Self {
+        self.legal_sizes = [audio_bytes.saturating_add(self.prefix_bytes); 2];
+        self
+    }
     fn audio_bytes(&self, wire_bytes: usize) -> usize {
         wire_bytes.saturating_sub(self.prefix_bytes)
     }

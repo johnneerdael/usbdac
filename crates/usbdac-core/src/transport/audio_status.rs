@@ -1,7 +1,7 @@
 //! In-stream audio status notifications, scoped to the owning AC endpoint.
 
 use super::alternate_controls::advisory_controls;
-use super::class_gap::{ClassGap, DEVICE_CLASS_GAP};
+use super::class_gap::{device_class_gap, ClassGap};
 use super::iso::InterruptTransferSlot;
 use super::uac1_status::{StreamWatch, Uac1Status};
 use super::usbfs::{source_control, ClaimedHandle, UsbfsControlTransfer};
@@ -11,6 +11,7 @@ use crate::descriptors::DescriptorIter;
 use libusb1_sys::constants::{LIBUSB_TRANSFER_COMPLETED, LIBUSB_TRANSFER_NO_DEVICE};
 use log::{info as log_info, warn as log_warn};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // ADC3 Appendix A.22 (Table A-22): CUR = 0x01. The interrupt source
@@ -353,7 +354,7 @@ impl Revalidation {
 struct ClassPacer {
     delay: Duration,
     next: Option<Instant>,
-    shared: Option<&'static ClassGap>,
+    shared: Option<Arc<ClassGap>>,
 }
 
 impl ClassPacer {
@@ -365,12 +366,16 @@ impl ClassPacer {
             shared: None,
         }
     }
-    /// A stream's pacer: its gap is also kept against the device's other
-    /// class requests.
+    /// A stream's pacer: its gap is also kept against the same device's
+    /// other class requests, through the record of the session that owns
+    /// it (`class_gap::device_class_gap`), never another device's.
     fn device(delay: Duration) -> Self {
-        Self::shared_with(delay, &DEVICE_CLASS_GAP)
+        if delay.is_zero() {
+            return Self::new(delay);
+        }
+        Self::shared_with(delay, device_class_gap())
     }
-    fn shared_with(delay: Duration, gap: &'static ClassGap) -> Self {
+    fn shared_with(delay: Duration, gap: Arc<ClassGap>) -> Self {
         Self {
             shared: (!delay.is_zero()).then_some(gap),
             ..Self::new(delay)
@@ -384,7 +389,7 @@ impl ClassPacer {
     /// caller sends exactly one request after a `true`.
     fn ready(&self, now: Instant) -> bool {
         let own = self.next.map_or(true, |next| now >= next);
-        match self.shared {
+        match &self.shared {
             Some(gap) if own => gap.monitor_claim(now),
             Some(gap) => {
                 // The monitor has a request to send: no blocking request
@@ -400,7 +405,7 @@ impl ClassPacer {
         if self.paced() {
             self.next = Some(at + self.delay);
         }
-        if let Some(gap) = self.shared {
+        if let Some(gap) = &self.shared {
             gap.monitor_release(at, self.delay);
         }
     }
@@ -413,7 +418,7 @@ impl ClassPacer {
         {
             std::thread::sleep(remaining);
         }
-        if let Some(gap) = self.shared {
+        if let Some(gap) = &self.shared {
             while !gap.monitor_claim(Instant::now()) {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -2025,6 +2030,40 @@ mod tests {
         assert_eq!(outcome, Some(Err(Error::DeviceLost)));
     }
 
+    // The CTL_MSG_DELAY gap is one device's (quirks.c:2221-2236 sleeps after
+    // a request to that device only): two attachments on delay rows, each with
+    // its own session context, never pace each other.
+    #[test]
+    fn two_attachments_keep_their_own_class_gap() {
+        let delay = Duration::from_millis(20);
+        let first = super::super::context::SessionContext::unregistered();
+        let second = super::super::context::SessionContext::unregistered();
+        let mut first_pacer = {
+            let _scope = first.enter();
+            ClassPacer::device(delay)
+        };
+        let mut second_pacer = {
+            let _scope = second.enter();
+            ClassPacer::device(delay)
+        };
+        let now = Instant::now();
+        assert!(first_pacer.ready(now), "the first device's turn is free");
+        // The first device's request is in flight; the second's is not held.
+        assert!(
+            second_pacer.ready(now),
+            "one device's class request held another device's"
+        );
+        let replied = Instant::now();
+        first_pacer.sent(replied);
+        second_pacer.sent(replied);
+        // Within one device the gap still holds.
+        let again = {
+            let _scope = first.enter();
+            ClassPacer::device(delay)
+        };
+        assert!(!again.ready(replied));
+    }
+
     // LIFE2-3 with VOL-10: a Feature Unit change notice starts the volume
     // re-read on another thread while the monitor checks the same notice
     // (for UAC1, its GET_STAT). Linux's gap follows every class request to the
@@ -2032,9 +2071,9 @@ mod tests {
     // re-read's blocking requests too, in both directions.
     #[test]
     fn a_stream_pacer_keeps_the_gap_against_a_volume_re_read() {
-        let gap: &'static ClassGap = Box::leak(Box::new(ClassGap::new()));
+        let gap = Arc::new(ClassGap::new());
         let delay = Duration::from_millis(20);
-        let mut pacer = ClassPacer::shared_with(delay, gap);
+        let mut pacer = ClassPacer::shared_with(delay, Arc::clone(&gap));
         // The re-read's GET_CUR is in flight: the monitor's check waits.
         let turn = gap.acquire(delay, None).expect("free");
         assert!(!pacer.ready(Instant::now()));

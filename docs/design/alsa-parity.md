@@ -792,6 +792,21 @@ tests, and the four-ABI AAR and sample builds passed. Both Android
 packages contain identical native libraries for each ABI. The AAR
 SHA-256 is `e3a11ce4b524cb82a9c3cc3d81b0cc86162665bbcf24d961621c7ca6fbc3bcf3`.
 
+### AudioStreaming alternates with an unknown protocol byte
+
+An AudioStreaming alternate whose `bInterfaceProtocol` is neither 0
+(UAC1), 0x20 (UAC2) nor 0x30 (UAC3) used to be dropped. Linux logs
+"unknown interface protocol %#02x, assuming v1" and parses it as UAC1
+(`snd_usb_parse_audio_interface`, `references/linux/sound/usb/stream.c`
+1178-1184), so `scan::alsa_as_protocol` maps such a byte to UAC1
+(DESC-12). Every reader of the protocol takes the mapped value: the
+playback descriptor parser and channel map, the UAC1 sampling-frequency
+control and its EP_GENERAL (CLK2-3), the endpoint Pitch Control, the
+UAC1 AudioControl status target, and capture discovery. Roland's
+vendor-class override (`stream.c` 1170-1176) is not involved: the class
+parser reads only Audio-class (`bInterfaceClass` 1) streaming
+interfaces.
+
 ### Endpoint attributes on playback: Pitch Control and MaxPacketsOnly
 
 When the playback data endpoint's EP_GENERAL descriptor advertises a
@@ -816,23 +831,34 @@ fails its prepare. Capture and duplex input do not enable pitch, so
 the Opencomm2 dongle (`3511:2b1e`), whose microphone works only with
 pitch off (`quirks.c` 2413-2416), needs no rule.
 
-MaxPacketsOnly (bmAttributes D7) is still not honoured on playback;
-packets keep their nominal or feedback-paced size. For UAC2 the bit
-"can only be used for Type II formatted data", whose header separates
-data from padding (`uac2_audio20.txt` 4655-4664), so on the Type I PCM
-and DoP alternates usbdac plays, ignoring it follows the specification.
-Linux itself clears the bit on two playback devices that set it
-wrongly and break when it is honoured, the MOTU MicroBook IIc
-(`07fd:0004`) and the Shanling UP4 (`0a12:1244`) (`quirks.c`
-2393-2407). For UAC1 the specification asks the host to pad
-short packets with zero bytes to wMaxPacketSize (`uac1_audio10.txt`
-3151-3157), while Linux's `fill_max` instead sends wMaxPacketSize worth
-of audio frames in every packet (`endpoint.c` 169-170, 191-192,
-1182-1187), which changes the rate the device is fed. The two disagree,
-no UAC1 playback device that needs either is known, and zero padding
-would need each OUT packet's audio length tracked apart from its wire
-length in completion validation and loss accounting. The decision
-waits for such a device.
+MaxPacketsOnly (bmAttributes D7) on UAC1 playback follows Linux's
+`fill_max` under `QuirkPolicy::SourceBacked` (ISO-6 / DESC-10,
+`transport/max_packets_only.rs`). When the EP_GENERAL Linux finds for the
+data endpoint (the same search as the Pitch Control above, `stream.c`
+595-621) sets the bit, every packet carries wMaxPacketSize / frame bytes
+audio frames (`endpoint.c` 163-200, 1382, 1424), whatever the nominal rate
+or explicit feedback says, and its length is those frames times the stride
+(`pcm.c` 1573-1585): every byte on the wire is audio, so a completed
+packet's audio length is its wire length less any TX length prefix, and
+completion validation, loss accounting and the macOS submit retry count it
+as such (`PacketAcceptance::with_fill_max`). The device is fed faster than
+its nominal rate and the ring and the reported position follow the frames
+sent, which is what Linux accepts. An implicit-feedback sink keeps the IN
+packet sizes (`endpoint.c` 216-228). The specification asks instead for
+short packets padded with zero bytes (`uac1_audio10.txt` 3151-3157); this
+follows Linux. Linux clears the bit on two playback devices that set it
+wrongly and break when it is honoured, the MOTU MicroBook IIc (`07fd:0004`)
+and the Shanling UP4 (`0a12:1244`) (`quirks.c` 2393-2407), and so does
+`Settings::clears_max_packets_only`. Linux's Jieli `1224:2a25` rule, which
+sets the bit for a microphone (`quirks.c` 2409-2412), and the fixed-format
+table entries that set it (`quirks-table.h` 501, 2951, 3048) are not
+modelled. The default policy keeps nominal or feedback-sized packets: no
+device that needs the bit has been tested, and the two Linux clears show
+that a set bit can be wrong. For UAC2 the bit "can only be used for Type II
+formatted data", whose header separates data from padding
+(`uac2_audio20.txt` 4655-4664), so on the Type I PCM and DoP alternates
+usbdac plays it stays ignored under every policy; Linux honours it there too
+(`stream.c` 621), a deliberate deviation.
 
 ## Channel layout and hardware routing
 
@@ -1442,6 +1468,9 @@ checks the same notice, waits until no request is in flight, the gap after
 the last one has passed and the monitor is not waiting for its own turn, and
 the monitor waits for the gap after the volume request's reply. The monitor
 goes first, since it has a verification budget and the volume paths do not.
+The record is per attachment (each session context holds its own), as
+Linux sleeps after a request to that device only (`quirks.c` 2221-2236), so
+two delay-row devices open at once never pace each other.
 Linux sends no request at all on these notifications, so the monitor still
 sends more than Linux does.
 
