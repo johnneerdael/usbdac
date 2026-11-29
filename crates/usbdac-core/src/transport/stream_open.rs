@@ -40,6 +40,9 @@ pub(super) const SWAP_RATES_UNVERIFIED_REASON: &str =
 pub(super) const PASS_THROUGH_UNVERIFIED_REASON: &str =
     "clock path passes a multiplier without ratio controls; the read-back is not rate proof and the clock remains unverified";
 
+pub(super) const NO_EP_GENERAL_UNVERIFIED_REASON: &str =
+    "UAC1 endpoint has no EP_GENERAL record, so no rate control and no proof of its rate; clock remains unverified";
+
 pub(super) const INVALID_AFTER_SWITCH_REASON: &str =
     "clock reports Clock Validity FALSE after the alternate switch; clock remains unverified";
 
@@ -1307,6 +1310,8 @@ fn start_stream_inner_with_capture(
     let mut adc3_status_clock_proven = false;
     let mut adc3_post_switch_validity = None;
     let mut uac1_status_rate = None;
+    // CLK2-3: a UAC1 endpoint without EP_GENERAL admitted rate-unverified.
+    let mut uac1_without_ep_general = false;
     if let Some(route) = adc3_route.as_ref() {
         let admission = adc3::configure_adc3_post_activation(
             &claimed_handle.handle,
@@ -1495,6 +1500,7 @@ fn start_stream_inner_with_capture(
             profile,
             playback_format.dsd_transport == DsdTransportMode::None,
         );
+        uac1_without_ep_general = !profile.ep_general && !clock_verification_passed;
         // Tag only this activation's exact readback from an explicitly
         // controllable endpoint. Descriptor and host-paced admission never
         // authorize a later sampling-frequency CUR claim.
@@ -2138,14 +2144,19 @@ fn start_stream_inner_with_capture(
         reported_sample_rate,
     )
     .with_unverified_clock_reason(unverified_clock_reason.or_else(|| {
-        (swap_base_rates() && clock.is_some() && !clock_verification_passed)
-            .then_some(SWAP_RATES_UNVERIFIED_REASON)
+        // CLK2-3: no SET was sent, so the acknowledged-SET tier does not name it.
+        (uac1_without_ep_general && !clock_control_attempted)
+            .then_some(NO_EP_GENERAL_UNVERIFIED_REASON)
             .or_else(|| {
-                // CLK-7: an exact read-back behind a pass-through multiplier
-                // (UAC2 or ADC3) is admitted unverified; say so.
-                ((clock.is_some() && pass_through_clock)
-                    || adc3_route.as_ref().is_some_and(adc3::adc3_has_pass_through))
-                .then_some(PASS_THROUGH_UNVERIFIED_REASON)
+                (swap_base_rates() && clock.is_some() && !clock_verification_passed)
+                    .then_some(SWAP_RATES_UNVERIFIED_REASON)
+                    .or_else(|| {
+                        // CLK-7: an exact read-back behind a pass-through multiplier
+                        // (UAC2 or ADC3) is admitted unverified; say so.
+                        ((clock.is_some() && pass_through_clock)
+                            || adc3_route.as_ref().is_some_and(adc3::adc3_has_pass_through))
+                        .then_some(PASS_THROUGH_UNVERIFIED_REASON)
+                    })
             })
     }));
     let runtime_stats = Arc::new(
@@ -2659,6 +2670,43 @@ mod get_sample_rate_default_tests {
         }
     }
 
+    // CLK2-3 (whole-Low-wave review, Minor 2): a UAC1 endpoint without an
+    // EP_GENERAL record gets no rate SET (Linux, clock.c:479-480) and is
+    // never verified without a read-back (`uac1_playback_rate_verified`).
+    // Its evidence (nothing attempted, nothing read) goes through the gate:
+    // refused under the default require_verified_rate, rate-unverified with
+    // the host's opt-out, never Verified.
+    #[test]
+    fn a_uac1_endpoint_without_ep_general_is_rate_unverified() {
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        let evidence = ClockEvidence {
+            is_uac1: true,
+            clock_present: false,
+            attempted: false,
+            succeeded: false,
+            verified: false,
+            reported: None,
+            requested: 48_000,
+            post_alt_mismatch: false,
+            multiplied: false,
+            pass_through: false,
+            dsd: false,
+        };
+        for (require_verified_rate, gate) in
+            [(true, ClockGate::Refused), (false, ClockGate::Unverified)]
+        {
+            crate::settings::install(crate::settings::Settings::for_device(
+                DacConfig {
+                    require_verified_rate,
+                    ..DacConfig::default()
+                },
+                &DeviceInfo::new(0x1234, 0x5678, "UAC1 DAC"),
+            ));
+            assert_eq!(rate_gate(&evidence, false), gate);
+        }
+    }
+
     /// The endpoint the fake device answers for: SET_CUR is acknowledged,
     /// every GET_CUR is recorded (and would report the request).
     struct FakeUac1Endpoint {
@@ -2700,6 +2748,7 @@ mod get_sample_rate_default_tests {
             sampling_control: Some(true),
             fixed_at_request: false,
             host_paced_at_request: false,
+            ep_general: true,
         };
 
         let mut endpoint = FakeUac1Endpoint {

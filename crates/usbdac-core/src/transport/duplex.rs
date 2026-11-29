@@ -2675,6 +2675,7 @@ mod tests {
         sampling_control: Some(true),
         fixed_at_request: false,
         host_paced_at_request: false,
+        ep_general: true,
     };
     const ACKED: Uac1SetEvidence = Uac1SetEvidence {
         attempted: true,

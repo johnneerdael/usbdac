@@ -751,6 +751,12 @@ pub(super) struct Uac1PlaybackRateProfile {
     pub(super) sampling_control: Option<bool>,
     pub(super) fixed_at_request: bool,
     pub(super) host_paced_at_request: bool,
+    /// The endpoint has an explicit EP_GENERAL record (the first CS_ENDPOINT
+    /// descriptor Linux finds is at least 7 bytes and of subtype EP_GENERAL).
+    /// Without one, "no rate control" is Linux's reading (no SET is sent),
+    /// not evidence of the rate: such a stream is never verified without a
+    /// read-back (CLK2-3, whole-Low-wave review Minor 2).
+    pub(super) ep_general: bool,
 }
 
 pub(super) fn uac1_playback_rate_profile(
@@ -958,10 +964,17 @@ pub(super) fn first_cs_endpoint_descriptor(extra: &[u8]) -> Option<&[u8]> {
 /// shorter than 7 bytes, of another subtype, or none at all means no rate
 /// control, so Linux sends no rate SET (clock.c:479-480) and plays (CLK2-3).
 fn uac1_sampling_control(places: &[&[u8]]) -> bool {
+    uac1_ep_general(places).is_some_and(|d| d[3] & 1 != 0)
+}
+
+/// The EP_GENERAL record `parse_uac_endpoint_attributes` reads, if any: the
+/// first CS_ENDPOINT descriptor of `places` when it is at least 7 bytes and
+/// of subtype EP_GENERAL (references/linux/sound/usb/stream.c:595-610).
+fn uac1_ep_general<'a>(places: &[&'a [u8]]) -> Option<&'a [u8]> {
     places
         .iter()
         .find_map(|place| first_cs_endpoint_descriptor(place))
-        .is_some_and(|d| d.len() >= 7 && d[2] == 1 && d[3] & 1 != 0)
+        .filter(|d| d.len() >= 7 && d[2] == 1)
 }
 
 fn uac1_rate_profile(
@@ -971,6 +984,7 @@ fn uac1_rate_profile(
     rate: u32,
 ) -> Uac1PlaybackRateProfile {
     let sampling_control = Some(uac1_sampling_control(places));
+    let ep_general = uac1_ep_general(places).is_some();
     // UAC1 continuous descriptors describe inclusive integer-Hz intervals.
     // Accept historical res=0 and the parser's canonical res=1 locally;
     // do not change UAC2 RANGE singleton semantics.
@@ -985,6 +999,7 @@ fn uac1_rate_profile(
         fixed_at_request: supported && ranges.iter().all(|r| r.min == rate && r.max == rate),
         host_paced_at_request: supported
             && matches!(sync, SyncType::Adaptive | SyncType::Synchronous),
+        ep_general,
     }
 }
 
@@ -999,8 +1014,13 @@ pub(super) fn uac1_playback_rate_verified(
     }
     match reported {
         Some(rate) => valid_uac1_rate(rate) && rate == requested,
+        // Descriptor evidence needs an explicit EP_GENERAL with D0 = 0 (Audio
+        // 1.0 4.6.1.2, uac1_audio10.txt:3151-3190). A missing, short or
+        // other-subtype record leaves the stream without rate control (Linux
+        // sends no SET, clock.c:479-480) and without proof of its rate (CLK2-3).
         None => {
-            pcm && profile.sampling_control == Some(false)
+            pcm && profile.ep_general
+                && profile.sampling_control == Some(false)
                 && (profile.fixed_at_request || profile.host_paced_at_request)
         }
     }
@@ -4942,8 +4962,43 @@ mod uac1_playback_rate_tests {
         assert_eq!(control(&[&[6, 0x25, 1, 1, 0, 0], &set, &[]]), Some(false));
         // A malformed chain hides what follows it, as snd_usb_find_desc stops.
         assert_eq!(control(&[&[7, 0x25, 1, 1], &[], &set]), Some(true));
-        let host_paced = uac1_rate_profile(&[&[], &[], &[]], SyncType::Adaptive, &fixed(), 48_000);
-        assert!(uac1_playback_rate_verified(48_000, None, host_paced, true));
+        // CLK2-3 (whole-Low-wave review, Minor 2): no EP_GENERAL at all, or a
+        // short or other-subtype record, is "no rate control" (no SET is
+        // sent), but nothing describes the endpoint's rate: a fixed or
+        // host-paced alternate is never verified without a read-back, and the
+        // stream goes through the rate-unverified gate. Only an explicit
+        // EP_GENERAL with D0 = 0 keeps the descriptor-based verification.
+        for places in [
+            [&[][..], &[][..], &[][..]],
+            [&[6, 0x25, 1, 0, 0, 0][..], &[][..], &[][..]],
+            [&[7, 0x25, 2, 0, 0, 0, 0][..], &[][..], &[][..]],
+        ] {
+            for sync in [SyncType::Adaptive, SyncType::Asynchronous] {
+                let profile = uac1_rate_profile(&places, sync, &fixed(), 48_000);
+                assert_eq!(profile.sampling_control, Some(false));
+                assert!(!profile.ep_general, "{places:?}");
+                assert!(
+                    !uac1_playback_rate_verified(48_000, None, profile, true),
+                    "{places:?} {sync:?}"
+                );
+                // An exact read-back still proves the rate.
+                assert!(uac1_playback_rate_verified(
+                    48_000,
+                    Some(48_000),
+                    profile,
+                    true
+                ));
+            }
+        }
+        for places in [
+            [&endpoint(0)[..], &[][..], &[][..]],
+            [&[][..], &endpoint(0)[..], &[][..]],
+            [&[][..], &[][..], &endpoint(0)[..]],
+        ] {
+            let host_paced = uac1_rate_profile(&places, SyncType::Adaptive, &fixed(), 48_000);
+            assert!(host_paced.ep_general);
+            assert!(uac1_playback_rate_verified(48_000, None, host_paced, true));
+        }
     }
 
     #[test]
@@ -5070,6 +5125,7 @@ mod source_uac1_attribute_tests {
             sampling_control: Some(true),
             fixed_at_request: false,
             host_paced_at_request: false,
+            ep_general: true,
         };
         assert!(!uac1_playback_rate_verified(48_000, None, profile, true));
         assert!(!uac1_playback_rate_verified(
