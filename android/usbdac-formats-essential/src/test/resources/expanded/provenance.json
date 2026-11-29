@@ -1,0 +1,31 @@
+{
+  "description": "Synthetic stereo 48000 Hz analytical integer vectors; 896 frames per expanded profile.",
+  "samples": "For depth b, repeat 128 times [-2^(b-1), -2, -1, 0, 1, 2, 2^(b-1)-1], duplicated into both channels.",
+  "reference": "ref{b}.pcm is exact signed32 little-endian with each source value left shifted 32-b; no float conversion.",
+  "flac_encoder": "Xiph FLAC 1.5.0, raw PCM for 8/16/24 and 32-bit WAV for 32; 12/20-bit WAVE_FORMAT_EXTENSIBLE input with valid-bit metadata.",
+  "flac_independent_check": "Xiph FLAC 1.5.0 decoding reproduced input raw PCM, and WAVE decoded data matched the aligned 12/20-bit source bytes.",
+  "alac_encoder": "macOS 27.2.1 Core Audio afconvert -f m4af|caff -d alac from analytical 16/24/32-bit WAV.",
+  "alac_independent_check": "Core Audio afconvert -f WAVE -d LEI32 produced exact reference signed32 bytes for all six encoded files.",
+  "pending": "ALAC 20-bit: afconvert emitted 24-bit for a 20-valid-bit WAV, so no 20-bit claim or fixture.",
+  "sha256": {
+    "alac16.caff": "6971e0bae3e7f8ace960a4e7626ec861ae452d322e30e92f3a08a43500404f54",
+    "alac16.m4af": "cea36b88638d0c30a803a05b39899b90de3c5836925f5b5873bd95c52ea8de60",
+    "alac24.caff": "5060efbce531e734c01e645d92c910d98102bfdef7755866128f04cd0394e958",
+    "alac24.m4af": "21ffd275699b83c90513c9b728e6e958e3bde8a41123bcdfaed37bee8d137c25",
+    "alac32.caff": "31245c182d35bc35483db2319518af853a2dd8e74ebae0a8b57700d7b3566b48",
+    "alac32.m4af": "2d3dd4cb7f96e49c51d50eb3b204e606e911a5574df5ea8e6ebbfc5a26987e19",
+    "flac12.flac": "51df67ccff06ac11c3905c1e5ec4fb86aae168f8608d9bf4e03e25ce70c3eedb",
+    "flac16.flac": "03b0632b839e519dc523a3840fa90549936398e59919784fb3d7e548f60666e2",
+    "flac20.flac": "52c538c04bd35509d167723bfcecb002d498c9ed3d0cb761b019df8721a656fa",
+    "flac24.flac": "1e3b2a7565d4bd4400fe8f34e6fceb55acd9c65590b47c365e1bb0618718e071",
+    "flac32.flac": "a6564075875b0ea71dafec06401c74d03292d36a3bf0e499380cbac8fd0ed9b8",
+    "flac8.flac": "82049e20d2e9165be74cf81431218f78a1965a40615fd9647b85a360130fcbc1",
+    "ref12.pcm": "73e9c99b370a2488e04028273c4864895221672b43583709e2f0eadd3991f4ba",
+    "ref16.pcm": "758337d24e11363f078ab67584f87d1927da7667fe4eb8261c36d6d2d4e080ac",
+    "ref20.pcm": "94434c0a1e1b03a86ab720e0130772a3e625e5ea42c2673827ee2cd217af800e",
+    "ref24.pcm": "ad0332d948dc9a070af3a769afd0e1be716f746ba825de4bc5e24842695d6096",
+    "ref32.pcm": "84ed21f38f28de660ce89906a4ba38e11a5b47c849c57d13614ad838e79f3aa7",
+    "ref8.pcm": "c8b0d0fa8530daf67e779e44787085962346a3a09ba9a0818ba216c490db0819"
+  },
+  "caf_packet_table": "Each Apple CAF vector: one 4096-frame packet; 896 valid frames, zero priming and 3200 remainder; Audio Data mEditCount=1 is a revision counter. FFmpeg skip_manual decoded 896 actual samples, so remainder must not be subtracted twice."
+}

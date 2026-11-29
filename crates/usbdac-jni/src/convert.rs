@@ -25,7 +25,13 @@ use usbdac_core::convert::{
 /// What went wrong inside a native call.
 pub(crate) enum Failure {
     Convert(ConvertError),
+    Dac(usbdac_core::Error),
     Jni(jni::errors::Error),
+}
+impl From<usbdac_core::Error> for Failure {
+    fn from(error: usbdac_core::Error) -> Self {
+        Self::Dac(error)
+    }
 }
 
 impl From<ConvertError> for Failure {
@@ -54,6 +60,10 @@ pub(crate) fn run<'l, T: Default>(
                 Err(jni::errors::Error::JavaException)
             }
             Err(Failure::Jni(error)) => Err(error),
+            Err(Failure::Dac(error)) => {
+                crate::throw(env, error.code(), &error.message())?;
+                Err(jni::errors::Error::JavaException)
+            }
         }
     })
     .resolve::<ThrowRuntimeExAndDefault>()
@@ -336,8 +346,9 @@ pub fn convert_create<'l>(
             return Err(bad("the request is null").into());
         }
         let plan = plan_from_json(&request_json.try_to_string(env)?)?;
+        let [id] = crate::registry::reserve_ids()?;
         let converter = Converter::new(&plan)?;
-        let id = crate::registry::next_id();
+        let id = id.value();
         CONVERTERS
             .lock()
             .insert(id, Arc::new(Mutex::new(converter)));

@@ -1,0 +1,20 @@
+{
+  "engine": "Game_Music_Emu",
+  "version": "0.6.5",
+  "commit": "9e23d10f9fd2a6a2f33b10912dd8dc7153258995",
+  "release_archive": "libgme-0.6.5-src.tar.gz",
+  "release_sha256": "a133f19278222136ba0d8c27b64a07987ba05fec9d2e6d293ccd8cabdd97ddbb",
+  "upstream_receipt_sha256": "e56c669d4b8e46b52f31cd8178e1064db3b0459c71546f746b43604d5df4f166",
+  "upstream_receipt": "https://github.com/libgme/game-music-emu/releases/tag/0.6.5",
+  "signature": "Upstream marks the pinned commit verified; no local archive signature verification was performed.",
+  "staging_exclusions": ["test.nsf", "test.vgz", "test.m3u"],
+  "private_patch": {
+    "path": "gme/Nsfe_Emu.cpp",
+    "purpose": "Initialize all four derived NSFE auth arrays before partial auth parsing, after valid magic is checked.",
+    "original_sha256": "194abdfe6db44fae07bde7cbaf6066c56712c131acc2a36d7d1a497108053b65",
+    "patched_sha256": "afb6a5d206569d3baacdc5d2550e9c638328b80dfbf364645a5747e49ffbf393",
+    "anchor": "single occurrence of tab-indented // free previous info"
+  },
+  "ym2612": "Nuked LGPL-2.1-or-later; preserve upstream author notices",
+  "scope": "Source identity only; full per-file inventory, relinking and distribution evidence remain required."
+}

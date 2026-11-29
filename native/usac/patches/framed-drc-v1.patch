@@ -1,0 +1,343 @@
+--- a/decoder/drc_src/impd_drc_api_struct_def.h
++++ b/decoder/drc_src/impd_drc_api_struct_def.h
+@@ -94,6 +94,10 @@
+   WORD32 cpy_over_il;
+   WORD32 cpy_over_in;
+   WORD32 gain_stream_flag;
++#ifdef USBDAC_DRC_FRAMED_INPUT
++  WORD32 usbdac_gain_present;
++  WORD32 usbdac_exact_gain_bits;
++#endif
+ } ia_drc_bits_handler_struct;
+ 
+ typedef struct {
+--- a/decoder/drc_src/impd_drc_bitbuffer.c
++++ b/decoder/drc_src/impd_drc_bitbuffer.c
+@@ -30,6 +30,25 @@
+ #include "impd_drc_struct.h"
+ #include "impd_drc_parser.h"
+ 
++#ifdef USBDAC_DRC_FRAMED_INPUT
++WORD32 impd_read_bits_buf(ia_bit_buf_struct* b, WORD bits) {
++  UWORD32 result = 0;
++  if (bits == 0) return 0;
++  if (bits < 0 || bits > 32 || !b->ptr_bit_buf_base || b->cnt_bits < bits) {
++    b->error = UNEXPECTED_ERROR;
++    return -1;
++  }
++  for (WORD i = 0; i < bits; ++i) {
++    result = (result << 1) | ((*b->ptr_read_next >> b->bit_pos) & 1U);
++    --b->cnt_bits;
++    if (--b->bit_pos < 0) {
++      b->bit_pos = 7;
++      ++b->ptr_read_next;
++    }
++  }
++  return (WORD32)result;
++}
++#else
+ WORD32 impd_read_bits_buf(ia_bit_buf_struct* it_bit_buff, WORD no_of_bits) {
+   UWORD32 ret_val;
+   UWORD8* ptr_read_next = it_bit_buff->ptr_read_next;
+@@ -67,14 +86,22 @@
+   return ret_val;
+ }
+ 
++#endif
+ WORD32 impd_skip_bits_buf(ia_bit_buf_struct* it_bit_buff, WORD no_of_bits) {
+   UWORD8* ptr_read_next = it_bit_buff->ptr_read_next;
+   WORD bit_pos = it_bit_buff->bit_pos;
+ 
++#ifdef USBDAC_DRC_FRAMED_INPUT
++  if (no_of_bits < 0 || (no_of_bits && !it_bit_buff->ptr_bit_buf_base) || it_bit_buff->cnt_bits < no_of_bits) {
++    it_bit_buff->error = UNEXPECTED_ERROR;
++    return -1;
++  }
++#else
+   if (it_bit_buff->cnt_bits < no_of_bits) {
+     it_bit_buff->error = 1;
+     return -1;
+   }
++#endif
+ 
+   it_bit_buff->cnt_bits -= no_of_bits;
+ 
+@@ -90,7 +117,11 @@
+ VOID impd_create_bit_buf(ia_bit_buf_struct* it_bit_buff,
+                          UWORD8* ptr_bit_buf_base, WORD32 bit_buf_size) {
+   it_bit_buff->ptr_bit_buf_base = ptr_bit_buf_base;
++#ifdef USBDAC_DRC_FRAMED_INPUT
++  it_bit_buff->ptr_bit_buf_end = ptr_bit_buf_base && bit_buf_size > 0 ? ptr_bit_buf_base + bit_buf_size - 1 : NULL;
++#else
+   it_bit_buff->ptr_bit_buf_end = ptr_bit_buf_base + bit_buf_size - 1;
++#endif
+ 
+   it_bit_buff->ptr_read_next = ptr_bit_buf_base;
+   it_bit_buff->bit_pos = 7;
+--- a/decoder/drc_src/impd_drc_dynamic_payload.c
++++ b/decoder/drc_src/impd_drc_dynamic_payload.c
+@@ -293,7 +293,11 @@
+                               ia_drc_gain_struct* pstr_uni_drc_gain) {
+   WORD32 err = 0;
+   WORD32 seq;
++#ifdef USBDAC_DRC_FRAMED_INPUT
++#define pkt_loss_frame_cnt (pstr_drc_uni_bs_dec->usbdac_pkt_loss_frame_cnt)
++#else
+   static WORD32 pkt_loss_frame_cnt = 0;
++#endif
+   ia_spline_nodes_struct* str_spline_nodes = {0};
+ 
+   {
+@@ -329,7 +333,11 @@
+   }
+ 
+   if (it_bit_buff->ptr_bit_buf_base == NULL) {
++#ifdef USBDAC_DRC_FRAMED_INPUT
++    if (pkt_loss_frame_cnt < 0x7fffffff) pkt_loss_frame_cnt++;
++#else
+     pkt_loss_frame_cnt++;
++#endif
+ 
+     if (pkt_loss_frame_cnt *
+             (FLOAT32)pstr_drc_uni_bs_dec->ia_drc_params_struct.drc_frame_size /
+@@ -352,6 +360,9 @@
+ 
+   return (0);
+ }
++#ifdef USBDAC_DRC_FRAMED_INPUT
++#undef pkt_loss_frame_cnt
++#endif
+ 
+ WORD32 impd_parse_uni_drc_gain_ext(
+     ia_bit_buf_struct* it_bit_buff,
+--- a/decoder/drc_src/impd_drc_main_td_process.c
++++ b/decoder/drc_src/impd_drc_main_td_process.c
+@@ -80,15 +80,20 @@
+   FLOAT32 *audio_buff[10];
+   WORD32 last_frame = 0;
+   WORD32 num_sample_to_process;
++#ifdef USBDAC_DRC_FRAMED_INPUT
++  WORD32 nominal_frame_size = p_obj_drc->str_config.frame_size;
++#endif
+ 
+   if (p_obj_drc->p_state->ui_in_bytes <= 0) {
+     p_obj_drc->p_state->ui_out_bytes = 0;
+     return IA_NO_ERROR;
+   }
+ 
++#ifndef USBDAC_DRC_FRAMED_INPUT
+   p_obj_drc->str_payload.pstr_loudness_info->loudness_info_album_count = 0;
+   p_obj_drc->str_payload.pstr_loudness_info->loudness_info_count = 0;
+   p_obj_drc->str_payload.pstr_loudness_info->loudness_info_set_ext_present = 0;
++#endif
+   p_obj_drc->str_payload.pstr_drc_config->is_config_changed =
+       p_obj_drc->str_config.is_config_changed;
+ 
+@@ -140,12 +145,20 @@
+       p_obj_drc->str_payload.pstr_bitstream_dec, p_obj_drc->pstr_bit_buf,
+       p_obj_drc->str_payload.pstr_drc_config,
+       p_obj_drc->str_payload.pstr_drc_gain,
++#ifdef USBDAC_DRC_FRAMED_INPUT
++      p_obj_drc->str_bit_handler.usbdac_gain_present ? p_obj_drc->str_bit_handler.it_bit_buf : NULL,
++#else
+       p_obj_drc->str_bit_handler.it_bit_buf,
++#endif
+       p_obj_drc->str_bit_handler.num_bytes_bs,
+       p_obj_drc->str_bit_handler.num_bits_offset_bs,
+       &p_obj_drc->str_bit_handler.num_bits_read_bs);
+ 
+   if (err_code > PROC_COMPLETE) return -1;
++#ifdef USBDAC_DRC_FRAMED_INPUT
++  p_obj_drc->str_bit_handler.usbdac_exact_gain_bits =
++      p_obj_drc->str_bit_handler.num_bits_read_bs;
++#endif
+ 
+   p_obj_drc->str_bit_handler.num_bytes_read_bs =
+       (p_obj_drc->str_bit_handler.num_bits_read_bs >> 3);
+@@ -171,7 +184,11 @@
+ 
+   p_obj_drc->str_config.frame_size = num_sample_to_process;
+ 
++#ifdef USBDAC_DRC_FRAMED_INPUT
++  if (num_sample_to_process < nominal_frame_size) last_frame = 1;
++#else
+   if (num_sample_to_process < p_obj_drc->str_config.frame_size) last_frame = 1;
++#endif
+ 
+   if (p_obj_drc->str_config.pcm_size == 16) {
+     FLOAT32 *scratch_buffer = (FLOAT32 *)p_obj_drc->pp_mem[1];
+@@ -349,6 +366,14 @@
+                                        (p_obj_drc->str_config.frame_size -
+                                         p_obj_drc->p_state->delay_in_output) *
+                                        (p_obj_drc->str_config.pcm_size >> 3);
++#ifdef USBDAC_DRC_FRAMED_INPUT
++    if (p_obj_drc->str_config.pcm_size == 24) {
++      UWORD8 *packed = (UWORD8 *)p_obj_drc->pp_mem[3];
++      size_t offset = (size_t)p_obj_drc->p_state->delay_in_output *
++                      (size_t)p_obj_drc->str_config.num_ch_out * 3U;
++      memmove(packed, packed + offset, (size_t)p_obj_drc->p_state->ui_out_bytes);
++    } else
++#endif
+     if (p_obj_drc->str_config.pcm_size == 16)
+       memcpy(output_buffer16,
+              (output_buffer16 + (p_obj_drc->p_state->delay_in_output *
+--- a/decoder/drc_src/impd_drc_struct.h
++++ b/decoder/drc_src/impd_drc_struct.h
+@@ -679,6 +679,9 @@
+ typedef struct ia_drc_bits_dec_struct {
+   ia_tables_struct tables_default;
+   ia_drc_params_bs_dec_struct ia_drc_params_struct;
++#ifdef USBDAC_DRC_FRAMED_INPUT
++  WORD32 usbdac_pkt_loss_frame_cnt;
++#endif
+ 
+ } ia_drc_bits_dec_struct;
+ 
+--- a/decoder/ixheaacd_api.c
++++ b/decoder/ixheaacd_api.c
+@@ -2714,6 +2714,12 @@
+               0;  // reinitilize the payload len buff
+           ptr_audio_specific_config->str_usac_config.str_usac_dec_config
+               .preroll_bytes[iii] = 0;
++#ifdef USBDAC_DRC_FRAMED_INPUT
++          ((ia_dec_data_struct *)(p_obj_exhaacplus_dec->p_state_aac->pstr_dec_data))
++              ->str_frame_data.str_audio_specific_config.str_usac_config
++              .str_usac_dec_config.usbdac_gain_state[iii] = 0;
++          ptr_audio_specific_config->str_usac_config.str_usac_dec_config.usbdac_gain_state[iii] = 0;
++#endif
+         }
+       }
+ 
+@@ -3786,3 +3792,34 @@
+     return error_code;
+   }
+ }
++
++#ifdef USBDAC_DRC_FRAMED_INPUT
++/* Private same-call metadata view; callers must copy before the next execute. */
++WORD32 usbdac_xaac_slice_metadata(pVOID object, WORD32 slice,
++    WORD32 *state, WORD32 *element, const UWORD8 **config, WORD32 *config_size,
++    const UWORD8 **loudness, WORD32 *loudness_size, const UWORD8 **gain, WORD32 *gain_size,
++    WORD32 *rate, WORD32 *channels, WORD32 *layout) {
++  ia_exhaacplus_dec_api_struct *d = (ia_exhaacplus_dec_api_struct *)object;
++  if (!d || !d->p_state_aac || !d->p_state_aac->ia_audio_specific_config ||
++      slice < 0 || slice >= MAX_AUDIO_PREROLLS + 2 || !state || !element ||
++      !config || !config_size || !loudness || !loudness_size || !gain || !gain_size ||
++      !rate || !channels || !layout) return -1;
++  ia_audio_specific_config_struct *asc = (ia_audio_specific_config_struct *)d->p_state_aac->ia_audio_specific_config;
++  ia_usac_decoder_config_struct *c = &asc->str_usac_config.str_usac_dec_config;
++  size_t offset = 0;
++  for (WORD32 i = 0; i < slice; ++i) {
++    WORD32 size = c->usac_ext_gain_payload_len[i];
++    if (size < 0 || (size_t)size > sizeof(c->usac_ext_gain_payload_buf) - offset) return -1;
++    offset += (size_t)size;
++  }
++  WORD32 size = c->usac_ext_gain_payload_len[slice];
++  if (size < 0 || (size_t)size > sizeof(c->usac_ext_gain_payload_buf) - offset) return -1;
++  *gain = c->usac_ext_gain_payload_buf + offset; *gain_size = size;
++  *rate = c->usbdac_slice_rate[slice]; *channels = c->usbdac_slice_channels[slice];
++  *layout = c->usbdac_slice_layout[slice];
++  *state = c->usbdac_gain_state[slice]; *element = c->usbdac_gain_element[slice];
++  *config = c->usbdac_config[slice]; *config_size = c->usbdac_config_size[slice];
++  *loudness = c->usbdac_loudness[slice]; *loudness_size = c->usbdac_loudness_size[slice];
++  return 0;
++}
++#endif
+--- a/decoder/ixheaacd_config.h
++++ b/decoder/ixheaacd_config.h
+@@ -272,6 +272,19 @@
+   WORD32 usac_cfg_ext_info_len[USAC_MAX_CONFIG_EXTENSIONS];
+   WORD32 usac_ext_ele_payload_len[USAC_MAX_ELEMENTS];
+   WORD32 usac_ext_gain_payload_len[MAX_AUDIO_PREROLLS + 2];
++#ifdef USBDAC_DRC_FRAMED_INPUT
++  /* One selected extension per slice; 0 unavailable, 1 absent, 2 present,
++   * 3 unsupported (multiple elements, empty present or fragmentation). */
++  WORD32 usbdac_slice_rate[MAX_AUDIO_PREROLLS + 2];
++  WORD32 usbdac_slice_channels[MAX_AUDIO_PREROLLS + 2];
++  WORD32 usbdac_slice_layout[MAX_AUDIO_PREROLLS + 2];
++  WORD32 usbdac_gain_state[MAX_AUDIO_PREROLLS + 2];
++  WORD32 usbdac_gain_element[MAX_AUDIO_PREROLLS + 2];
++  WORD32 usbdac_config_size[MAX_AUDIO_PREROLLS + 2];
++  WORD32 usbdac_loudness_size[MAX_AUDIO_PREROLLS + 2];
++  UWORD8 usbdac_config[MAX_AUDIO_PREROLLS + 2][768];
++  UWORD8 usbdac_loudness[MAX_AUDIO_PREROLLS + 2][768];
++#endif
+   UWORD8 usac_cfg_ext_info_buf[USAC_MAX_CONFIG_EXTENSIONS][768];
+   UWORD8 usac_ext_ele_payload_buf[USAC_MAX_ELEMENTS][768];
+   UWORD8 usac_ext_gain_payload_buf[MAX_AUDIO_PREROLLS * 768];
+--- a/decoder/ixheaacd_decode_main.c
++++ b/decoder/ixheaacd_decode_main.c
+@@ -615,6 +615,40 @@
+         ia_usac_decoder_config_struct *pstr_usac_dec_config_dec_data =
+             &pstr_dec_data->str_frame_data.str_audio_specific_config.str_usac_config
+             .str_usac_dec_config;
++#ifdef USBDAC_DRC_FRAMED_INPUT
++        {
++          WORD32 slice = preroll_counter - 1, config_index = -1, loudness_index = -1;
++          pstr_usac_dec_config_state->usbdac_slice_rate[slice] =
++              pstr_dec_data->str_frame_data.str_audio_specific_config.str_usac_config.usac_sampling_frequency;
++          pstr_usac_dec_config_state->usbdac_slice_channels[slice] = *num_channel_out;
++          pstr_usac_dec_config_state->usbdac_slice_layout[slice] =
++              pstr_dec_data->str_frame_data.str_audio_specific_config.str_usac_config.channel_configuration_index;
++          pstr_usac_dec_config_state->usbdac_gain_state[slice] = pstr_usac_dec_config_dec_data->usbdac_gain_state[slice];
++          pstr_usac_dec_config_state->usbdac_gain_element[slice] = pstr_usac_dec_config_dec_data->usbdac_gain_element[slice];
++          for (WORD32 j = 0; j < pstr_usac_dec_config_dec_data->num_elements && j < USAC_MAX_ELEMENTS; ++j)
++            if (pstr_usac_dec_config_dec_data->usac_ext_ele_payload_present[j]) {
++              if (config_index >= 0) config_index = -2; else if (config_index != -2) config_index = j;
++            }
++          for (WORD32 j = 0; j < pstr_usac_dec_config_dec_data->num_config_extensions && j < USAC_MAX_CONFIG_EXTENSIONS; ++j)
++            if (pstr_usac_dec_config_dec_data->usac_cfg_ext_info_present[j]) {
++              if (loudness_index >= 0) loudness_index = -2; else if (loudness_index != -2) loudness_index = j;
++            }
++          pstr_usac_dec_config_state->usbdac_config_size[slice] = -1;
++          pstr_usac_dec_config_state->usbdac_loudness_size[slice] = -1;
++          if (pstr_usac_dec_config_dec_data->num_elements <= USAC_MAX_ELEMENTS &&
++              pstr_usac_dec_config_dec_data->num_config_extensions <= USAC_MAX_CONFIG_EXTENSIONS &&
++              config_index >= 0 && config_index == pstr_usac_dec_config_dec_data->usbdac_gain_element[slice] && loudness_index >= 0) {
++            WORD32 cn = pstr_usac_dec_config_dec_data->usac_ext_ele_payload_len[config_index];
++            WORD32 ln = pstr_usac_dec_config_dec_data->usac_cfg_ext_info_len[loudness_index];
++            if (cn > 0 && cn <= 768 && ln > 0 && ln <= 768) {
++              pstr_usac_dec_config_state->usbdac_config_size[slice] = cn;
++              pstr_usac_dec_config_state->usbdac_loudness_size[slice] = ln;
++              memcpy(pstr_usac_dec_config_state->usbdac_config[slice], pstr_usac_dec_config_dec_data->usac_ext_ele_payload_buf[config_index], (size_t)cn);
++              memcpy(pstr_usac_dec_config_state->usbdac_loudness[slice], pstr_usac_dec_config_dec_data->usac_cfg_ext_info_buf[loudness_index], (size_t)ln);
++            }
++          }
++        }
++#endif
+         pstr_usac_dec_config_state->num_config_extensions =
+             pstr_usac_dec_config_dec_data->num_config_extensions;
+         pstr_usac_dec_config_state->num_elements =
+--- a/decoder/ixheaacd_process.c
++++ b/decoder/ixheaacd_process.c
+@@ -247,6 +247,19 @@
+   UWORD32 pay_load_length;
+   WORD32 i;
+   usac_ext_element_present = ixheaacd_read_bits_buf(it_bit_buff, 1);
++#ifdef USBDAC_DRC_FRAMED_INPUT
++  if (pstr_usac_dec_config->usac_ext_ele_payload_present[elem_idx]) {
++    WORD32 slice = pstr_usac_dec_config->preroll_counter;
++    if (slice < 0 || slice >= MAX_AUDIO_PREROLLS + 2) return IA_FATAL_ERROR;
++    if (pstr_usac_dec_config->usbdac_gain_state[slice] != 0)
++      pstr_usac_dec_config->usbdac_gain_state[slice] = 3;
++    else {
++      pstr_usac_dec_config->usbdac_gain_element[slice] = elem_idx;
++      pstr_usac_dec_config->usbdac_gain_state[slice] = usac_ext_element_present ? 2 : 1;
++      if (usac_ext_element_payload_frag) pstr_usac_dec_config->usbdac_gain_state[slice] = 3;
++    }
++  }
++#endif
+ 
+   if (usac_ext_element_present) {
+     usac_ext_element_use_dft_length = ixheaacd_read_bits_buf(it_bit_buff, 1);
+@@ -266,6 +279,10 @@
+       *frame_ok = 0;
+       longjmp(*(it_bit_buff->xaac_jmp_buf), IA_XHEAAC_DEC_EXE_NONFATAL_INSUFFICIENT_INPUT_BYTES);
+     }
++#ifdef USBDAC_DRC_FRAMED_INPUT
++    if (!pay_load_length && pstr_usac_dec_config->usac_ext_ele_payload_present[elem_idx])
++      pstr_usac_dec_config->usbdac_gain_state[pstr_usac_dec_config->preroll_counter] = 3;
++#endif
+     if (pay_load_length > 0) {
+       if (usac_ext_element_payload_frag)
+         ixheaacd_read_bits_buf(it_bit_buff, 2);

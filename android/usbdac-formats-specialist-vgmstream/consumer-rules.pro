@@ -1,0 +1,2 @@
+-keep class dev.usbdac.formats.vgmstream.VgmstreamNativeInput { *; }
+-keep class dev.usbdac.formats.vgmstream.VgmstreamNativeIo { *; }

@@ -8,8 +8,10 @@ import dev.usbdac.internal.OutputPlatform
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import androidx.annotation.RestrictTo
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.nio.ByteBuffer
 
 /**
  * The output [OutputSelector.open] chose and opened: a [PcmOutput] ready to take audio, with the
@@ -21,7 +23,7 @@ import java.util.concurrent.atomic.AtomicReference
  * kind (the system volume applies then).
  */
 public class SelectedOutput internal constructor(
-    private val output: PcmOutput,
+    @Volatile private var output: PcmOutput,
     /** What was chosen and why. */
     public val decision: OutputDecision,
     /** The layout to write and the unit of the position counters. */
@@ -33,20 +35,218 @@ public class SelectedOutput internal constructor(
     /** The DAC's hardware volume, for [OutputKind.DIRECT_USB] when the DAC has one; `null` otherwise. */
     public val volume: DacVolume?,
     private val releaseSession: () -> Unit,
-    private val onClosed: (SelectedOutput) -> Unit,
+    private val onClosed: (SelectedOutput, Boolean) -> Unit,
+    private val strictLayout: Boolean,
 ) : PcmOutput by output {
 
+    internal constructor(
+        output: PcmOutput,
+        decision: OutputDecision,
+        format: WriteFormat,
+        session: DacSession?,
+        stream: DacStream?,
+        volume: DacVolume?,
+        releaseSession: () -> Unit,
+        onClosed: (SelectedOutput) -> Unit,
+    ) : this(output, decision, format, session, stream, volume, releaseSession,
+        { selected, _ -> onClosed(selected) }, false)
+
+    @Volatile internal var trackedConverter: ConvertingOutput? = null
+    /** Physical target frames accepted by the owned converter, when its count is certain. */
+    public val wireAcceptedFrames: Long? get() = trackedConverter?.wireAcceptedFrames
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun playerPcmTransformProgress(): PlayerPcmProgress? = trackedConverter?.playerProgress()
     private val closed = AtomicBoolean(false)
+    private val playerGate = Any()
+    private var playerRevoked = false
+    private var playerOwner: Any? = null
+    private var reservedPlayerToken: Any? = null
+    private var playerProfile: dev.passage.profiles.ProfileOutput? = null
+    private var playerProfileBinding: dev.passage.profiles.PlayerPcmProfileBinding? = null
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun installPlayerPcmProfile(token: Any, binding: dev.passage.profiles.PlayerPcmProfileBinding): Unit = synchronized(playerGate) {
+        check(!closed.get() && !playerRevoked && playerOwner == null && reservedPlayerToken === token && playerMutationEpoch == 0L && playerProfileBinding == null)
+        require(format.encoding in setOf(StreamEncoding.PCM, StreamEncoding.PCM_U8, StreamEncoding.PCM_FLOAT32)) { "Profile processing requires PCM" }
+        val wrapped = binding.open(output, format, stream?.bitPerfect ?: output.bitPerfect)
+        if (wrapped == null) { playerProfileBinding = binding; return@synchronized }
+        try { wrapped.enablePlayerControl() } catch (failure: Throwable) {
+            try { wrapped.close(); binding.retired(wrapped) } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+            throw failure
+        }
+        output = wrapped
+        playerProfile = wrapped
+        playerProfileBinding = binding
+    }
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun hasPlayerPcmProfile(): Boolean = synchronized(playerGate) { playerProfile != null }
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun playerProfileProgress(): dev.passage.profiles.PlayerPcmProfileProgress? = synchronized(playerGate) {
+        playerProfile?.profileProgress()
+    }
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun playerProcessProfilePcm(buffer: ByteBuffer): dev.passage.profiles.PlayerPcmProfileResult = synchronized(playerGate) {
+        check(playerOwner != null && !playerRevoked && !closed.get())
+        playerMutationEpoch = Math.addExact(playerMutationEpoch, 1L)
+        checkNotNull(playerProfile).processOwned(buffer)
+    }
+    internal fun reserveForPlayer(token: Any) = synchronized(playerGate) {
+        check(!closed.get() && playerOwner == null && reservedPlayerToken == null)
+        reservedPlayerToken = token
+    }
+    private var playerMutationEpoch = 0L
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun isReservedForPlayer(token: Any): Boolean = synchronized(playerGate) {
+        !closed.get() && reservedPlayerToken === token
+    }
+
+    private inline fun <T> withPlayerAuthority(block: () -> T): T = synchronized(playerGate) {
+        if (playerRevoked) throw DacException(DacErrorCode.INVALID_STATE, "output leg has been retired")
+        block()
+    }
+
+    override fun write(buffer: ByteBuffer): Int = withPlayerAuthority {
+        playerMutationEpoch++
+        val profile = playerProfile
+        if (profile == null) output.write(buffer) else profile.processOwned(buffer).let { result ->
+            result.failure?.let { throw it }
+            result.consumedBytes
+        }
+    }
+    override fun play(): Unit = withPlayerAuthority { playerMutationEpoch++; output.play() }
+    override fun pause(): Unit = withPlayerAuthority { playerMutationEpoch++; output.pause() }
+    override fun flush(): Unit = withPlayerAuthority { playerMutationEpoch++; output.flush() }
+    override fun drain(): Unit = withPlayerAuthority { playerMutationEpoch++; output.drain() }
+    override val writableBytes: Int get() = withPlayerAuthority { output.writableBytes }
+    override val isDrained: Boolean get() = withPlayerAuthority { output.isDrained }
+    override val playedFrames: Long get() = withPlayerAuthority { output.playedFrames }
+    override val latencyFrames: Long get() = withPlayerAuthority { output.latencyFrames }
+    override val bitPerfect: kotlinx.coroutines.flow.StateFlow<BitPerfectState> get() = synchronized(playerGate) { output.bitPerfect }
+
+    internal fun adoptForPlayer(token: Any, onAdopt: () -> Unit = {}): Boolean = synchronized(playerGate) {
+        if (closed.get() || playerRevoked || playerOwner != null ||
+            (reservedPlayerToken != null && reservedPlayerToken !== token)) false
+        else { trackedConverter?.setPlayerControlledPump(true); playerOwner = token; onAdopt(); true }
+    }
+
+    internal fun revokeFinalForPlayer(token: Any): Boolean = synchronized(playerGate) {
+        if (closed.get() || playerRevoked || playerOwner !== token) false else { playerRevoked = true; true }
+    }
+
+    internal fun revokeFailedFramewiseForPlayer(token: Any, epoch: Long): Boolean = synchronized(playerGate) {
+        if (closed.get() || playerRevoked || playerOwner !== token || playerMutationEpoch != epoch ||
+            stream == null || output !== stream || decision.conversion != null || decision.processing != null) false
+        else { playerRevoked = true; true }
+    }
+
+    internal fun revokeForPlayer(token: Any, epoch: Long): Boolean = synchronized(playerGate) {
+        if (closed.get() || playerRevoked || playerOwner !== token || playerMutationEpoch != epoch || !output.isDrained) false
+        else { playerRevoked = true; true }
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun playerDrainedMutationEpoch(): Long? = synchronized(playerGate) {
+        if (closed.get() || playerRevoked || !output.isDrained) null else playerMutationEpoch
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun isPlayerLegRevoked(): Boolean = synchronized(playerGate) { playerOwner != null && playerRevoked }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun canPlayerReusePlain(): Boolean = !strictLayout && stream != null && output === stream &&
+        decision.conversion == null && decision.processing == null
+
+    /** Advance at most the supplied physical frames on the Player playback worker. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun pumpPlayerPcm(maxWireFrames: Int): Unit = synchronized(playerGate) {
+        require(maxWireFrames > 0)
+        if ((playerOwner != null || reservedPlayerToken != null) && !playerRevoked && !closed.get()) {
+            playerProfile?.pumpOwned(maxWireFrames)
+            trackedConverter?.playerPump(maxWireFrames)
+        }
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun playerOriginReceiptAvailable(): Boolean = synchronized(playerGate) {
+        if (closed.get() || playerRevoked || playerOwner == null) false
+        else {
+            val converter = trackedConverter
+            val actual = output
+            if (converter != null) actual === converter || actual is SourceFidelityOutput && actual.target === converter
+            else actual === stream && stream != null && decision.conversion == null && decision.processing == null
+        }
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun playerMutationRevision(): Long? = synchronized(playerGate) {
+        if (closed.get() || playerRevoked || playerOwner == null) null else playerMutationEpoch
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun playerProcessPcm(buffer: ByteBuffer): PlayerPcmProcessResult = synchronized(playerGate) {
+        check(playerOwner != null && !playerRevoked && !closed.get())
+        val converter = checkNotNull(trackedConverter)
+        val actual = output
+        check(actual === converter || actual is SourceFidelityOutput && actual.target === converter)
+        playerMutationEpoch = Math.addExact(playerMutationEpoch, 1L)
+        converter.processPlayer(buffer)
+    }
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun playerPhysicalWrite(buffer: ByteBuffer): PlayerStreamWriteReceipt = synchronized(playerGate) {
+        check(playerOwner != null && !playerRevoked && !closed.get() && output === stream && decision.conversion == null && decision.processing == null)
+        playerMutationEpoch = Math.addExact(playerMutationEpoch, 1L)
+        checkNotNull(stream).playerWriteReceipt(buffer)
+    }
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun playerPcmTransformFrontier(): PlayerPcmTransformFrontier? = trackedConverter?.playerTransformFrontier()
+
+    internal fun playerPhysicalOutput(): PcmOutput = output
+    internal fun playerStrictLayout(): Boolean = strictLayout
+    internal fun playerReleaseSession(): () -> Unit = releaseSession
+    internal fun playerRetireKeepingLevel(token: Any, beforeSessionClose: (() -> Unit)? = null) = synchronized(playerGate) {
+        check(playerOwner === token && playerRevoked)
+        synchronized(this) { closeOwned(HandBack.KEEP, beforeSessionClose = beforeSessionClose) }
+    }
+    internal fun playerRetireFinal(token: Any) = synchronized(playerGate) {
+        check(playerOwner === token && playerRevoked)
+        synchronized(this) { closeOwned(null) }
+    }
+    internal fun cancelPlayerAdoption(token: Any, onCancel: () -> Unit): Boolean = synchronized(playerGate) {
+        if (closed.get() || playerRevoked || playerOwner !== token) false else {
+            trackedConverter?.setPlayerControlledPump(false); playerOwner = null; onCancel(); true
+        }
+    }
+    @Volatile private var closeFailure: Throwable? = null
+    internal fun playerCloseFailure(): Throwable? = closeFailure
+    @Volatile private var closeComplete = false
+    private var issuedLayout: SelectedPcmLayout? = null
+    private var issuedDsdLayout: SelectedDsdLayout? = null
+    @JvmSynthetic internal fun bindDsdLayout(layout: SelectedDsdLayout) {
+        check(strictLayout && issuedLayout == null && issuedDsdLayout == null && !closed.get())
+        issuedDsdLayout = layout
+    }
+    @JvmSynthetic internal fun ownsDsdLayout(layout: SelectedDsdLayout): Boolean =
+        strictLayout && issuedDsdLayout === layout && !closed.get()
+
+    @JvmSynthetic internal fun bindLayout(layout: SelectedPcmLayout) {
+        check(strictLayout && issuedLayout == null && issuedDsdLayout == null && !closed.get())
+        issuedLayout = layout
+    }
+    @JvmSynthetic internal fun ownsLayout(layout: SelectedPcmLayout): Boolean =
+        strictLayout && issuedLayout === layout && !closed.get()
+
+
+    /** Whether a named output failed to release its resources. */
+    public val hasUnresolvedRetirement: Boolean get() = strictLayout && closed.get() && (!closeComplete || closeFailure != null)
 
     /** What was chosen: shorthand for `decision.kind`. */
     public val kind: OutputKind get() = decision.kind
 
     /** Samples clipped by the selector's PCM converter, or null without one. */
-    public val clippedSamples: Long? get() = when (output) {
-        is ConvertingOutput -> output.clippedSamples
-        is DsdPcmOutput -> output.clippedSamples
-        is DopInputOutput -> output.clippedSamples
-        is SourceFidelityOutput -> when (val underlying = output.target) {
+    public val clippedSamples: Long? get() = when (val actual = output) {
+        is ConvertingOutput -> actual.clippedSamples
+        is DsdPcmOutput -> actual.clippedSamples
+        is DopInputOutput -> actual.clippedSamples
+        is SourceFidelityOutput -> when (val underlying = actual.target) {
             is ConvertingOutput -> underlying.clippedSamples
             is DsdPcmOutput -> underlying.clippedSamples
             is DopInputOutput -> underlying.clippedSamples
@@ -61,13 +261,13 @@ public class SelectedOutput internal constructor(
      * remains queued. Returns false when this output is not unpacking DoP for PCM conversion; direct
      * DoP producers must maintain continuous markers themselves.
      */
-    public fun resetDopInputMarkerPhase(): Boolean = when (output) {
-        is DopInputOutput -> { output.resetInputMarkerPhase(); true }
-        is SourceFidelityOutput -> (output.target as? DopInputOutput)?.let { it.resetInputMarkerPhase(); true } ?: false
-        is RouteGuardedOutput -> output.resetDopInputMarkerPhase()
-        is BoundDirectOutput -> output.resetDopInputMarkerPhase()
+    public fun resetDopInputMarkerPhase(): Boolean = withPlayerAuthority { playerMutationEpoch++; when (val actual = output) {
+        is DopInputOutput -> { actual.resetInputMarkerPhase(); true }
+        is SourceFidelityOutput -> (actual.target as? DopInputOutput)?.let { it.resetInputMarkerPhase(); true } ?: false
+        is RouteGuardedOutput -> actual.resetDopInputMarkerPhase()
+        is BoundDirectOutput -> actual.resetDopInputMarkerPhase()
         else -> false
-    }
+    } }
 
     /**
      * Stops the output and releases everything the selector opened for it: the stream, the converter,
@@ -75,21 +275,121 @@ public class SelectedOutput internal constructor(
      * It may take a few hundred milliseconds: call it off the main thread.
      */
     override fun close() {
-        if (!closed.compareAndSet(false, true)) return
+        synchronized(playerGate) { if (!playerRevoked) synchronized(this) { closeOwned(null) } }
+    }
+
+    /** Release the direct leg while retaining this attachment's current hardware level. */
+    @JvmSynthetic
+    public fun closeForTemporaryAndroidHandBack(attachment: DacDeviceInfo) {
+        val owned = session ?: throw DacException(DacErrorCode.INVALID_STATE, "direct DAC session required")
+        val current = owned.info
+        require((current.device === attachment.device || current.device == attachment.device) &&
+            current.deviceName == attachment.deviceName && current.vendorId == attachment.vendorId &&
+            current.productId == attachment.productId) { "DAC attachment changed" }
+        synchronized(playerGate) {
+            check(!playerRevoked && !closed.get()) { "output was already retired" }
+            synchronized(this) { closeOwned(HandBack.KEEP) }
+        }
+    }
+
+    /** Freeze a directly owned converter before retiring its physical leg. */
+    internal fun freezePlayerConverter(ownerToken: Any, expectedMutationEpoch: Long): PlayerConverterTransfer? = synchronized(playerGate) {
+        if (closed.get() || playerRevoked || playerOwner !== ownerToken || playerMutationEpoch != expectedMutationEpoch ||
+            output !== trackedConverter || session == null) return null
+        val converter = trackedConverter ?: return null
+        converter.freezeForPlayer().also { playerRevoked = true }
+    }
+
+    /** Retire the selected physical target without closing the transferred converter. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    internal fun retirePlayerConverter(ownerToken: Any, transfer: PlayerConverterTransfer, beforeSessionClose: (() -> Unit)? = null) = synchronized(playerGate) {
+        check(playerOwner === ownerToken && playerRevoked && output === trackedConverter && transfer.owner === trackedConverter)
+        synchronized(this) { closeOwned(HandBack.KEEP, transfer, beforeSessionClose) }
+    }
+
+    /** Call after observing terminal host release; close returning alone is insufficient. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    internal fun completePlayerConverterRetirement(ownerToken: Any, transfer: PlayerConverterTransfer): Boolean = synchronized(playerGate) {
+        check(playerOwner === ownerToken && output === trackedConverter && transfer.owner === trackedConverter && playerRevoked)
+        val handBack = session?.usbHandBack?.value
+        if (!closeComplete || closeFailure != null || !(handBack == UsbHostHandBack.Released ||
+                handBack is UsbHostHandBack.Detached && handBack.detail == null)) return false
+        transfer.owner.markTransferRetired(transfer)
+        true
+    }
+
+    private fun closeOwned(handBack: HandBack?, transfer: PlayerConverterTransfer? = null, beforeSessionClose: (() -> Unit)? = null) {
+        if (!closed.compareAndSet(false, true)) {
+            if (strictLayout) closeFailure?.let { throw OutputRetirementException("named output retirement remains unresolved", it) }
+            return
+        }
         var failure: Throwable? = null
         try {
-            output.close()
+            if (transfer == null) output.close() else transfer.owner.retireTransferredTarget(transfer)
+            playerProfile?.let { playerProfileBinding?.retired(it) }
+            if (playerProfile == null) playerProfileBinding?.retiredBypass()
         } catch (error: Throwable) {
             failure = error
+        }
+        if (failure == null && beforeSessionClose != null) {
+            try { beforeSessionClose() } catch (error: Throwable) { failure = error }
+        }
+        if (handBack != null) {
+            try {
+                checkNotNull(session).close(handBack)
+            } catch (error: Throwable) {
+                if (failure == null) failure = error else if (failure !== error) failure.addSuppressed(error)
+            }
         }
         try {
             releaseSession()
         } catch (error: Throwable) {
-            if (failure == null) failure = error else failure.addSuppressed(error)
+            if (failure == null) failure = error else if (failure !== error) failure.addSuppressed(error)
         } finally {
-            onClosed(this)
+            closeFailure = failure
+            closeComplete = true
+            onClosed(this, failure == null)
         }
         failure?.let { throw it }
+    }
+}
+
+/** The selector could not retire an acquired output after a failed open. */
+public class OutputRetirementException(message: String, cause: Throwable) : Exception(message, cause)
+
+/** A named DSD request was refused before physical open and its prepared link retired cleanly. */
+public class DsdPreOpenUnsupportedException(public val refusal: DacException) : Exception(refusal.message, refusal)
+
+/** Immutable selector-issued mapping, bound to exactly one committed output. */
+public class SelectedPcmLayout private constructor(
+    private val selected: SelectedOutput,
+    public val request: StreamRequest,
+    public val constraint: PcmChannelConstraint,
+    public val wireFormat: StreamFormat,
+    wireToSource: List<Int>,
+    public val sourceRequest: StreamRequest,
+    public val sourceLayout: PcmLayout?,
+    public val decodedValidBits: Int?,
+    public val descriptorRevision: Long?,
+    public val selectorPolicyGeneration: Long,
+    candidates: List<StreamRequest>,
+    public val selectedCandidateIndex: Int,
+) {
+    /** Version 1: exact source rate and width, widening, then ranked explicitly processed candidates. */
+    public val candidateOrderingVersion: Int = 1
+    public val candidates: List<StreamRequest> = java.util.Collections.unmodifiableList(candidates.toList())
+    public val wireToSource: List<Int> = java.util.Collections.unmodifiableList(wireToSource.toList())
+    /** Immutable wire order copied at the point the output was committed. */
+    public val wireChannels: List<CaptureChannel> = java.util.Collections.unmodifiableList(wireFormat.channelMap.toList())
+    /** Check the identity of the selected output to which this result belongs. */
+    public fun belongsTo(output: PcmOutput): Boolean = selected === output && selected.ownsLayout(this) && wireFormat.channelMap == wireChannels
+
+    internal companion object {
+        @JvmSynthetic internal fun mint(selected: SelectedOutput, request: StreamRequest, constraint: PcmChannelConstraint,
+            wireFormat: StreamFormat, wireToSource: List<Int>, sourceRequest: StreamRequest, sourceLayout: PcmLayout?,
+            decodedValidBits: Int?, descriptorRevision: Long?, policyGeneration: Long, candidates: List<StreamRequest>, selectedCandidateIndex: Int): SelectedPcmLayout =
+            SelectedPcmLayout(selected, request, constraint, wireFormat, wireToSource, sourceRequest, sourceLayout,
+                decodedValidBits, descriptorRevision, policyGeneration, candidates, selectedCandidateIndex).also { selected.bindLayout(it) }
     }
 }
 
@@ -162,10 +462,15 @@ public class OutputSelector internal constructor(
     /** What the selector may do. */
     public val policy: OutputPolicy,
 ) {
+    private val policyGeneration = NEXT_POLICY_GENERATION.incrementAndGet()
     /** A selector for the device [context] runs on. */
     @JvmOverloads
     public constructor(context: Context, policy: OutputPolicy = OutputPolicy()) :
         this(AndroidOutputPlatform(context), policy)
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun playerKeepReopenSelector(): OutputSelector = OutputSelector(platform,
+        policy.copy(dacConfig = policy.dacConfig.copy(startupVolume = StartupVolume.Keep)))
 
     /** Capture a read-only managed PCM fallback rule without opening or probing an output. */
     public fun managedPcmFallbackSnapshot(): ManagedPcmFallbackSnapshot =
@@ -176,6 +481,37 @@ public class OutputSelector internal constructor(
     public fun bindDownstream(dac: DacDeviceInfo, protectedRoute: OutputRoute?, independentRoute: OutputRoute,
         independentDacs: List<DacDeviceInfo> = emptyList()): DownstreamBinding =
         platform.bindDownstream(dac, protectedRoute, independentRoute, independentDacs)
+
+    /** Read-only attachment admission, not a PCM tuple or stream-open verdict. */
+    public enum class DirectUsbAdmission { PERMITTED_CANDIDATE, PERMISSION_REQUIRED, NO_ELIGIBLE_ATTACHMENT, POLICY_OR_ROUTE_BLOCKED }
+
+    /** Inspect this selector's current policy, route, binding and Android USB permission without opening a DAC. */
+    public fun directUsbAdmission(): DirectUsbAdmission = synchronized(lock) {
+        if (!policy.allowDirectUsb || (policy.force != null && policy.force != OutputKind.DIRECT_USB) ||
+            platform.activeRoute().any { it.kind == RouteKind.WIRELESS }) return@synchronized DirectUsbAdmission.POLICY_OR_ROUTE_BLOCKED
+        val prepared = preparation
+        val attached = platform.attachedDacs().filter { dac ->
+            (prepared == null || sameAttachment(dac, prepared.handle.device)) &&
+                policy.downstreamBinding?.classify(dac) != UsbBindingClassification.PROTECTED_ABSENT
+        }
+        if (attached.any { platform.hasPermission(it) }) DirectUsbAdmission.PERMITTED_CANDIDATE
+        else if (attached.isNotEmpty()) DirectUsbAdmission.PERMISSION_REQUIRED
+        else DirectUsbAdmission.NO_ELIGIBLE_ATTACHMENT
+    }
+
+    /** Read-only admission for one previously selected attachment. */
+    @JvmSynthetic
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun directUsbAttachmentAdmission(attachment: DacDeviceInfo): DirectUsbAdmission = synchronized(lock) {
+        if (!policy.allowDirectUsb || (policy.force != null && policy.force != OutputKind.DIRECT_USB) ||
+            platform.activeRoute().any { it.kind == RouteKind.WIRELESS }) return@synchronized DirectUsbAdmission.POLICY_OR_ROUTE_BLOCKED
+        val attached = platform.attachedDacs().filter { sameAttachment(it, attachment) && it.device.deviceId == attachment.device.deviceId }
+        if (attached.size != 1) return@synchronized DirectUsbAdmission.NO_ELIGIBLE_ATTACHMENT
+        val dac = attached.single()
+        if (policy.downstreamBinding?.classify(dac) == UsbBindingClassification.PROTECTED_ABSENT)
+            return@synchronized DirectUsbAdmission.POLICY_OR_ROUTE_BLOCKED
+        if (platform.hasPermission(dac)) DirectUsbAdmission.PERMITTED_CANDIDATE else DirectUsbAdmission.PERMISSION_REQUIRED
+    }
 
     /** A cached support verdict. UNKNOWN permits a later open without promising direct output. */
     public enum class PcmSupport { DIRECT, WITH_PROCESSING, UNKNOWN, UNSUPPORTED }
@@ -189,6 +525,38 @@ public class OutputSelector internal constructor(
         private val allowConversion: Boolean,
         private val managed: ManagedPcmFallbackSnapshot,
     ) {
+        /** Descriptor-only named PCM support; speaker maps require later constrained negotiation. */
+        public fun namedSupport(request: StreamRequest): PcmSupport {
+            if (request.channels !in 1..8 || request.sampleRate !in 8_000..1_536_000 || request.encoding !in listOf(StreamEncoding.PCM, StreamEncoding.PCM_FLOAT32) ||
+                (request.encoding == StreamEncoding.PCM_FLOAT32 && request.bitDepth != 32) || request.bitDepth !in listOf(16, 24, 32) || request.ratePolicy != RatePolicy.EXACT || request.dsdBitRate != null) return PcmSupport.UNSUPPORTED
+            val targets = direct ?: return PcmSupport.UNSUPPORTED
+            var unknown = false
+            for (target in targets) {
+                val limit = target.limit
+                if (limit != null && (request.sampleRate > limit.maxSampleRateHz || request.bitDepth !in limit.allowedValidBits)) continue
+                if (target.alts.isEmpty()) unknown = true
+                else if (target.alts.any { pcmAlternateSupports(it, request) }) return PcmSupport.DIRECT
+            }
+            return if (unknown) PcmSupport.UNKNOWN else PcmSupport.UNSUPPORTED
+        }
+
+        public fun namedSupportWithWidening(request: StreamRequest): PcmSupport {
+            val direct = namedSupport(request)
+            if (direct == PcmSupport.DIRECT) return direct
+            if (request.encoding == StreamEncoding.PCM_FLOAT32)
+                return if (allowConversion && this.direct?.any { it.alts.isNotEmpty() } == true) PcmSupport.UNKNOWN else direct
+            if (request.encoding != StreamEncoding.PCM) return direct
+            var unknown = direct == PcmSupport.UNKNOWN
+            for (bits in if (allowWidening) listOf(16, 24, 32).filter { it > request.bitDepth } else emptyList()) {
+                when (namedSupport(request.copy(bitDepth = bits))) {
+                    PcmSupport.DIRECT -> return PcmSupport.DIRECT
+                    PcmSupport.UNKNOWN -> unknown = true
+                    else -> Unit
+                }
+            }
+            return if (unknown || (allowConversion && this.direct?.any { it.alts.isNotEmpty() } == true)) PcmSupport.UNKNOWN else PcmSupport.UNSUPPORTED
+        }
+
         public fun support(request: StreamRequest): PcmSupport {
             if (request.channels !in 1..2 || request.sampleRate !in 4_000..1_536_000 ||
                 request.encoding !in listOf(StreamEncoding.PCM, StreamEncoding.PCM_U8, StreamEncoding.PCM_FLOAT32) ||
@@ -250,7 +618,9 @@ public class OutputSelector internal constructor(
 
     private val lock = Any()
     private val active = AtomicReference<SelectedOutput?>(null)
-    private class Preparation(val link: DirectLink, val handle: PreparedUsbOutput)
+    @Volatile private var playerOwner: PlayerOwnedOutputSession? = null
+    @Volatile private var unresolvedNamedRetirement: Throwable? = null
+    private class Preparation(val link: DirectLink, val handle: PreparedUsbOutput, val original: PlayerOriginalOpenScope.Parameters?)
     private var preparation: Preparation? = null
 
     /**
@@ -260,7 +630,13 @@ public class OutputSelector internal constructor(
      * and reports the error; it never falls back to another output. Close the returned handle to
      * cancel, or close the resulting [SelectedOutput] after ownership transfers.
      */
-    public fun prepareUsb(dac: DacDeviceInfo): PreparedUsbOutput = synchronized(lock) {
+    public fun prepareUsb(dac: DacDeviceInfo): PreparedUsbOutput = prepareUsbInternal(dac, null)
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun preparePlayerUsb(dac: DacDeviceInfo, originalScope: PlayerOriginalOpenScope): PreparedUsbOutput =
+        prepareUsbInternal(dac, originalScope)
+
+    private fun prepareUsbInternal(dac: DacDeviceInfo, originalScope: PlayerOriginalOpenScope?): PreparedUsbOutput = synchronized(lock) {
         requireIdle()
         if (!policy.allowDirectUsb || (policy.force != null && policy.force != OutputKind.DIRECT_USB)) {
             throw DacException(DacErrorCode.INVALID_STATE, "direct USB conflicts with output policy")
@@ -275,7 +651,10 @@ public class OutputSelector internal constructor(
         if (!platform.hasPermission(dac)) {
             throw DacException(DacErrorCode.PERMISSION_DENIED, "no USB permission for ${dac.productName}")
         }
-        val link = platform.openDac(dac, policy.dacConfig)
+        val original = if (platform.supportsPlayerOriginalControls()) originalScope?.parameters(dac) else null
+        val link = if (original != null) platform.openPlayerDac(dac, if (original.claimSnapshot > 0) policy.dacConfig.copy(startupVolume = StartupVolume.Keep) else policy.dacConfig,
+                original.generation, original.ownerId, original.claimSnapshot)
+            else platform.openDac(dac, policy.dacConfig)
         try {
             if (policy.dacConfig.requireHardwareVolume && !link.hasUsableVolume) {
                 throw DacException(DacErrorCode.VOLUME_UNAVAILABLE, "the selected DAC has no usable hardware volume")
@@ -285,15 +664,22 @@ public class OutputSelector internal constructor(
                 synchronized(lock) {
                     if (preparation?.handle === handle) {
                         preparation = null
-                        link.close()
+                        try { link.close() } catch (error: Throwable) {
+                            unresolvedNamedRetirement = error
+                            throw OutputRetirementException("prepared output cleanup failed", error)
+                        }
                     }
                 }
             }
             cachePcm(link)
-            preparation = Preparation(link, handle)
+            preparation = Preparation(link, handle, original)
             handle
         } catch (error: Throwable) {
-            try { link.close() } catch (close: Throwable) { error.addSuppressed(close) }
+            try { link.close() } catch (close: Throwable) {
+                error.addSuppressed(close)
+                unresolvedNamedRetirement = error
+                throw OutputRetirementException("prepared output cleanup failed", error)
+            }
             throw error
         }
     }
@@ -344,15 +730,24 @@ public class OutputSelector internal constructor(
      *
      * @throws DacException as [select].
      */
-    public fun open(request: StreamRequest): SelectedOutput = synchronized(lock) {
+    public fun open(request: StreamRequest): SelectedOutput = openInternal(request, false, null)
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun openPlayer(request: StreamRequest, ownerToken: Any, originalScope: PlayerOriginalOpenScope? = null): SelectedOutput {
+        return openInternal(request, true, originalScope).also { it.reserveForPlayer(ownerToken) }
+    }
+
+    private fun openInternal(request: StreamRequest, playerPreflight: Boolean, originalScope: PlayerOriginalOpenScope?): SelectedOutput = synchronized(lock) {
         val prepared = preparation
         if (prepared == null) {
             requireIdle()
-            openResolved(resolve(request, keep = true))
+            openResolved(resolve(request, keep = true, playerPreflight = playerPreflight, originalScope = originalScope))
         } else {
             // The selector owns the link until commit succeeds; then SelectedOutput owns it.
             try {
                 val dac = prepared.handle.device
+                if (originalScope != null && platform.supportsPlayerOriginalControls() && prepared.original != originalScope.parameters(dac))
+                    throw DacException(DacErrorCode.INVALID_STATE, "prepared Player original authority changed")
                 if (platform.activeRoute().any { it.kind == RouteKind.WIRELESS } ||
                     platform.attachedDacs().none { (it.device === dac.device || it.device == dac.device) && it.deviceName == dac.deviceName &&
                         it.vendorId == dac.vendorId && it.productId == dac.productId } ||
@@ -370,23 +765,532 @@ public class OutputSelector internal constructor(
                 if (bypassLimits && binding?.classify(dac) != UsbBindingClassification.DISTINCT) {
                     throw DacException(DacErrorCode.DEVICE_LOST, "independent USB attachment changed during negotiation")
                 }
-                val candidate = directCandidate(request, dac, prepared.link, negotiated, bypassLimits)
+                val candidate = directCandidate(request, dac, prepared.link, negotiated, bypassLimits, playerPreflight)
                 val resolved = Resolution(decisionOf(candidate, pass, emptyList()), candidate.commit())
                 preparation = null
                 openResolved(resolved)
             } catch (error: Throwable) {
                 preparation = null
                 try { prepared.link.close() } catch (close: Throwable) { error.addSuppressed(close) }
+                prepared.link.session?.let { error.addSuppressed(UsbHostSessionHandBack.forSession(it)) }
                 throw error
             }
         }
     }
+
+    /** Open one exact, named native DSD target on the prepared attachment.
+     * The producer supplies chronological byte-frames in [SelectedDsdLayout.producerOrder].
+     * For DoP, [confirmedDopFor] identifies the prepared attachment whose final decoder
+     * the caller confirms under [OutputPolicy.dopSupport].
+     */
+    @JvmOverloads public fun openDsd(request: StreamRequest, allowedTargets: Set<DsdTargetEncoding>,
+        orderedChannels: List<CaptureChannelPosition>, confirmedDopFor: PreparedUsbOutput? = null,
+        remainingValidBitsPerChannel: Long? = null): Pair<SelectedOutput, SelectedDsdLayout> = synchronized(lock) {
+        if (active.get() != null || playerOwner != null || unresolvedNamedRetirement != null)
+            throw DacException(DacErrorCode.INVALID_STATE, "close the active output first or resolve retirement")
+        val prepared = preparation ?: throw DacException(DacErrorCode.INVALID_STATE, "prepare the exact USB attachment first")
+        var committed: SelectedOutput? = null
+        var stream: PcmOutput? = null
+        var physicalOpenAttempted = false
+        try {
+            val target = when (request.encoding) {
+                StreamEncoding.DSD_NATIVE -> DsdTargetEncoding.NATIVE
+                StreamEncoding.DOP -> DsdTargetEncoding.DOP
+                else -> throw DacException(DacErrorCode.UNSUPPORTED, "explicit DSD transport required")
+            }
+            if (remainingValidBitsPerChannel != null && (remainingValidBitsPerChannel <= 0 || remainingValidBitsPerChannel % 8L != 0L ||
+                    (target == DsdTargetEncoding.DOP && remainingValidBitsPerChannel % 16L != 0L)))
+                throw DacException(DacErrorCode.UNSUPPORTED, "DSD occurrence does not contain complete transport units")
+            if (target !in allowedTargets || request.ratePolicy != RatePolicy.EXACT || request.dsdBitRate == null ||
+                request.dsdBitRate <= 0 || request.dsdBitRate % 16 != 0 || request.channels != orderedChannels.size)
+                throw DacException(DacErrorCode.UNSUPPORTED, "exact DSD request required")
+            if (target == DsdTargetEncoding.DOP && (request.sampleRate != request.dsdBitRate / 16 || request.bitDepth != 24 ||
+                    confirmedDopFor !== prepared.handle || policy.dopSupport != DopSupport.CONFIRMED || policy.downstreamLimits != null))
+                throw DacException(DacErrorCode.UNSUPPORTED, "DoP decoder confirmation must bind this exact final DAC")
+            val constraint = DsdChannelConstraint(orderedChannels)
+            val dac = prepared.handle.device
+            fun checkAttachment() {
+                if (!policy.allowDirectUsb || (policy.force != null && policy.force != OutputKind.DIRECT_USB) ||
+                    platform.activeRoute().any { it.kind == RouteKind.WIRELESS } ||
+                    platform.attachedDacs().none { sameAttachment(it, dac) } || !platform.hasPermission(dac) ||
+                    prepared.link.session?.state?.value?.let { it != DacState.READY } == true)
+                    throw DacException(DacErrorCode.DEVICE_LOST, "prepared DSD attachment changed")
+            }
+            checkAttachment()
+            val binding = policy.downstreamBinding
+            val classification = binding?.classify(dac)
+            if (classification == UsbBindingClassification.PROTECTED_ABSENT)
+                throw DacException(DacErrorCode.DEVICE_LOST, "protected attachment disappeared")
+            val bypass = classification == UsbBindingClassification.DISTINCT
+            if (!bypass && policy.downstreamLimits != null)
+                throw DacException(DacErrorCode.UNSUPPORTED, "downstream DSD limits cannot be proven")
+            val wire: StreamFormat
+            val permutation: List<Int>
+            val openPhysical: () -> PcmOutput
+            if (target == DsdTargetEncoding.NATIVE) {
+                val receipt = prepared.link.negotiateDsdLayout(request, constraint)
+                wire = receipt.format; permutation = receipt.wireToSource
+                if (receipt.constraint.positions != constraint.positions || wire.encoding != StreamEncoding.DSD_NATIVE ||
+                    wire.dsdBitRate != request.dsdBitRate || wire.validBits != 1 || wire.subslotBytes !in setOf(1, 2, 4, 8) ||
+                    wire.counterRateHz != request.dsdBitRate / 8 || wire.sampleRate.toLong() * wire.subslotBytes * 8 != request.dsdBitRate.toLong())
+                    throw DacException(DacErrorCode.INVALID_STATE, "invalid native DSD receipt")
+                if (remainingValidBitsPerChannel != null && remainingValidBitsPerChannel % (wire.subslotBytes.toLong() * 8L) != 0L)
+                    throw DacException(DacErrorCode.UNSUPPORTED, "DSD occurrence does not contain complete native slots")
+                openPhysical = { prepared.link.openDsdLayout(receipt) }
+            } else {
+                val carrier = StreamRequest.pcm(request.dsdBitRate / 16, request.channels, 24)
+                val receipt = prepared.link.negotiateLayout(carrier, PcmChannelConstraint(constraint.positions))
+                wire = receipt.format; permutation = receipt.wireToSource
+                if (receipt.constraint.positions != constraint.positions || wire.encoding != StreamEncoding.PCM ||
+                    wire.sampleRate != carrier.sampleRate || wire.counterRateHz != carrier.sampleRate || wire.validBits != 24 ||
+                    wire.subslotBytes !in 3..4 || wire.rateDiffersFromRequest || wire.dsdBitRate != null)
+                    throw DacException(DacErrorCode.INVALID_STATE, "invalid DoP carrier receipt")
+                openPhysical = { prepared.link.openLayout(receipt) }
+            }
+            check(wire.channels == request.channels && wire.bytesPerFrame == wire.channels * wire.subslotBytes &&
+                permutation.size == request.channels && permutation.toSet() == constraint.positions.indices.toSet() &&
+                wire.channelMap.size == request.channels && wire.channelMap.indices.all {
+                    wire.channelMap[it].index == it && wire.channelMap[it].topology == null &&
+                        wire.channelMap[it].position == constraint.positions[permutation[it]]
+                }) { "invalid DSD lane receipt" }
+            checkAttachment()
+            if (bypass && binding?.classify(dac) != UsbBindingClassification.DISTINCT)
+                throw DacException(DacErrorCode.DEVICE_LOST, "independent attachment changed")
+            physicalOpenAttempted = true
+            stream = openPhysical()
+            if (prepared.link.session != null && (prepared.link.stream == null || prepared.link.stream?.format !== wire))
+                throw DacException(DacErrorCode.INVALID_STATE, "opened native DSD stream differs from receipt")
+            // STREAMING is expected after open; attachment and permission still must match.
+            if (platform.activeRoute().any { it.kind == RouteKind.WIRELESS } ||
+                platform.attachedDacs().none { sameAttachment(it, dac) } || !platform.hasPermission(dac) ||
+                (bypass && binding?.classify(dac) != UsbBindingClassification.DISTINCT))
+                throw DacException(DacErrorCode.DEVICE_LOST, "attachment changed during DSD open")
+            val framed: PcmOutput = if (target == DsdTargetEncoding.NATIVE)
+                NativeDsdInputOutput(checkNotNull(stream), wire.channels, wire.subslotBytes)
+            else DsdDopOutput(checkNotNull(stream), wire.channels, wire.subslotBytes, true)
+            val guarded = if (bypass) BoundDirectOutput(framed, checkNotNull(binding), dac).also { it.checkLive() } else framed
+            val byteRate = request.dsdBitRate / 8
+            val write = WriteFormat(byteRate, wire.channels, 1, 8, byteRate, StreamEncoding.DSD_NATIVE)
+            val candidate = Candidate(OutputKind.DIRECT_USB, Guarantee.NONE, "Exact named DSD transport selected over USB",
+                dac = dac, wireFormat = wire, commit = { Opened(guarded, write, prepared.link.session,
+                    prepared.link.stream, prepared.link.volume, { prepared.link.close() }) })
+            committed = openResolved(Resolution(decisionOf(candidate, Pass(request, RouteView(platform.activeRoute()), null), emptyList()), candidate.commit()), strictLayout = true)
+            preparation = null
+            val selected = checkNotNull(committed)
+            val producerOrder = wire.channelMap.map { it.position }
+            selected to SelectedDsdLayout.mint(selected, request, target,
+                constraint.positions, producerOrder, wire, permutation)
+        } catch (error: Throwable) {
+            preparation = null
+            try {
+                if (committed != null) committed.close() else {
+                    var closeFailure: Throwable? = null
+                    try { stream?.close() } catch (close: Throwable) { closeFailure = close }
+                    try { prepared.link.close() } catch (close: Throwable) {
+                        if (closeFailure == null) closeFailure = close else closeFailure.addSuppressed(close)
+                    }
+                    closeFailure?.let { throw it }
+                }
+            } catch (close: Throwable) {
+                error.addSuppressed(close); unresolvedNamedRetirement = error
+                throw OutputRetirementException("native DSD output cleanup failed", error)
+            }
+            prepared.link.session?.let { error.addSuppressed(UsbHostSessionHandBack.forSession(it)) }
+            if (!physicalOpenAttempted && error is DacException && error.code == DacErrorCode.UNSUPPORTED)
+                throw DsdPreOpenUnsupportedException(error).also { wrapped -> prepared.link.session?.let { wrapped.addSuppressed(UsbHostSessionHandBack.forSession(it)) } }
+            throw error
+        }
+    }
+
+    /** Open exact named PCM on one permitted direct USB attachment. No layout conversion is implied. */
+    public fun openPcmLayout(request: StreamRequest, constraint: PcmChannelConstraint): Pair<SelectedOutput, SelectedPcmLayout> =
+        openPcmLayoutInternal(request, constraint, false, null, null, null, false, null)
+
+    /** Named decoder input with explicit permission to use a wider exact integer wire tuple. */
+    public fun openPcmLayoutWithWidening(request: StreamRequest, constraint: PcmChannelConstraint, sourceLayout: PcmLayout? = null,
+        decodedValidBits: Int? = null, descriptorRevision: Long? = null): Pair<SelectedOutput, SelectedPcmLayout> =
+        openPcmLayoutInternal(request, constraint, true, sourceLayout, decodedValidBits, descriptorRevision, false, null)
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun openPlayerPcmLayout(request: StreamRequest, constraint: PcmChannelConstraint, ownerToken: Any,
+        sourceLayout: PcmLayout? = null, decodedValidBits: Int? = null, descriptorRevision: Long? = null,
+        widen: Boolean = false, originalScope: PlayerOriginalOpenScope? = null): Pair<SelectedOutput, SelectedPcmLayout> {
+        return openPcmLayoutInternal(request, constraint, widen, sourceLayout, decodedValidBits, descriptorRevision, true, originalScope)
+            .also { it.first.reserveForPlayer(ownerToken) }
+    }
+
+    private fun openPcmLayoutInternal(request: StreamRequest, constraint: PcmChannelConstraint, widen: Boolean, sourceLayout: PcmLayout?,
+        decodedValidBits: Int?, descriptorRevision: Long?, playerPreflight: Boolean, originalScope: PlayerOriginalOpenScope?): Pair<SelectedOutput, SelectedPcmLayout> = synchronized(lock) {
+        if (active.get() != null || playerOwner != null || unresolvedNamedRetirement != null) throw DacException(DacErrorCode.INVALID_STATE, "close the active output first or resolve named output retirement")
+        val prepared = preparation
+        fun refuse(error: DacException): Nothing {
+            if (prepared != null) {
+                preparation = null
+                try { prepared.link.close() } catch (close: Throwable) {
+                    error.addSuppressed(close); unresolvedNamedRetirement = error
+                    throw OutputRetirementException("prepared output cleanup failed", error)
+                }
+            }
+            throw error
+        }
+        if ((decodedValidBits != null && decodedValidBits !in 1..request.bitDepth) || (descriptorRevision != null && descriptorRevision < 0) ||
+            (request.encoding == StreamEncoding.PCM_FLOAT32 && decodedValidBits != null) ||
+            (sourceLayout != null && sourceLayout != when (request.encoding) {
+                StreamEncoding.PCM_FLOAT32 -> PcmLayout.FLOAT_32
+                StreamEncoding.PCM -> when (request.bitDepth) { 16 -> PcmLayout.PCM_16_IN_32; 24 -> PcmLayout.PCM_24_IN_32; 32 -> PcmLayout.PCM_32; else -> null }
+                else -> null
+            }))
+            refuse(DacException(DacErrorCode.INVALID_ARGUMENT, "invalid decoded numeric evidence"))
+        if (request.encoding !in listOf(StreamEncoding.PCM, StreamEncoding.PCM_FLOAT32) ||
+            (request.encoding == StreamEncoding.PCM_FLOAT32 && (!widen || request.bitDepth != 32)) || request.channels != constraint.positions.size ||
+            request.channels !in 1..8 || request.bitDepth !in listOf(16, 24, 32) || request.sampleRate !in 8000..1536000 ||
+            request.ratePolicy != RatePolicy.EXACT || request.dsdBitRate != null) {
+            refuse(DacException(DacErrorCode.UNSUPPORTED, "named layout requires an exact supported PCM format"))
+        }
+        if (!policy.allowDirectUsb || (policy.force != null && policy.force != OutputKind.DIRECT_USB) ||
+            platform.activeRoute().any { it.kind == RouteKind.WIRELESS }) {
+            refuse(DacException(DacErrorCode.UNSUPPORTED, "direct USB conflicts with output policy or route"))
+        }
+        val attached = platform.attachedDacs()
+        val candidates = if (prepared != null) attached.filter { sameAttachment(it, prepared.handle.device) } else attached
+        if (candidates.isEmpty()) {
+            if (prepared != null) {
+                preparation = null
+                try { prepared.link.close() } catch (error: Throwable) {
+                    unresolvedNamedRetirement = error
+                    throw OutputRetirementException("prepared output cleanup failed", error)
+                }
+            }
+            throw DacException(if (prepared != null) DacErrorCode.DEVICE_LOST else DacErrorCode.UNSUPPORTED,
+                if (prepared != null) "selected DAC is no longer attached" else "no USB DAC is attached")
+        }
+        var last: Throwable? = null
+        var permissionMissing = false
+        for (dac in candidates) {
+            if (!platform.hasPermission(dac)) {
+                permissionMissing = true
+                if (widen && prepared == null) throw DacException(DacErrorCode.PERMISSION_DENIED, "selected DAC permission is required")
+                if (prepared != null) {
+                    preparation = null
+                    try { prepared.link.close() } catch (error: Throwable) { unresolvedNamedRetirement = error; throw OutputRetirementException("prepared output cleanup failed", error) }
+                    throw DacException(DacErrorCode.PERMISSION_DENIED, "prepared DAC permission was revoked")
+                }
+                continue
+            }
+            val binding = policy.downstreamBinding
+            val classification = binding?.classify(dac)
+            if (classification == UsbBindingClassification.PROTECTED_ABSENT) {
+                if (widen && prepared == null) throw DacException(DacErrorCode.DEVICE_LOST, "protected USB attachment disappeared")
+                if (prepared != null) {
+                    preparation = null
+                    try { prepared.link.close() } catch (error: Throwable) { unresolvedNamedRetirement = error; throw OutputRetirementException("prepared output cleanup failed", error) }
+                    throw DacException(DacErrorCode.DEVICE_LOST, "protected USB attachment disappeared")
+                }
+                continue
+            }
+            val bypass = classification == UsbBindingClassification.DISTINCT
+            val limit = if (bypass) null else policy.downstreamLimits
+            if (!widen && limit != null && (request.sampleRate > limit.maxSampleRateHz || request.bitDepth !in limit.allowedValidBits)) {
+                if (prepared != null) {
+                    preparation = null
+                    try { prepared.link.close() } catch (error: Throwable) { unresolvedNamedRetirement = error; throw OutputRetirementException("prepared output cleanup failed", error) }
+                    throw DacException(DacErrorCode.UNSUPPORTED, "named PCM exceeds downstream limits")
+                }
+                continue
+            }
+            val link = try {
+                val original = if (platform.supportsPlayerOriginalControls()) originalScope?.parameters(dac) else null
+                if (prepared != null && originalScope != null && platform.supportsPlayerOriginalControls() && prepared.original != original)
+                    throw DacException(DacErrorCode.INVALID_STATE, "prepared Player original authority changed")
+                prepared?.link ?: if (original != null) platform.openPlayerDac(dac, if (original.claimSnapshot > 0) policy.dacConfig.copy(startupVolume = StartupVolume.Keep) else policy.dacConfig,
+                original.generation, original.ownerId, original.claimSnapshot)
+                    else platform.openDac(dac, policy.dacConfig)
+            } catch (error: DacException) {
+                if (widen || prepared != null) throw error
+                last = error; continue
+            }
+            var outputOpenAttempted = false
+            try {
+                if (policy.dacConfig.requireHardwareVolume && !link.hasUsableVolume) throw DacException(DacErrorCode.VOLUME_UNAVAILABLE, "no usable hardware volume")
+                cachePcm(link)
+                val widths = if (widen && policy.allowWidening && request.encoding == StreamEncoding.PCM)
+                    listOf(request.bitDepth) + listOf(16, 24, 32).filter { it > request.bitDepth }
+                else listOf(request.bitDepth)
+                fun allowed(candidate: StreamRequest): Boolean =
+                    (limit == null || (candidate.sampleRate <= limit.maxSampleRateHz && candidate.bitDepth in limit.allowedValidBits)) &&
+                        link.capabilities.altSettings.any { pcmAlternateSupports(it, candidate) }
+                val exactCandidates = widths.map { request.copy(bitDepth = it) }.filter(::allowed)
+                val processed = mutableListOf<StreamRequest>()
+                if (widen && sourceLayout != null && request.encoding in listOf(StreamEncoding.PCM, StreamEncoding.PCM_FLOAT32) && policy.allowConversion) {
+                    val alts = link.capabilities.altSettings.filter { it.format == AltFormat.PCM && it.channels == request.channels && it.validBits in listOf(16, 24, 32) }
+                    val rates = mutableSetOf<Int>()
+                    for (alt in alts) {
+                        rates.addAll(alt.sampleRates.filter { it > 0 })
+                        for (range in alt.rateRanges) {
+                            if (range.minHz <= 0 || range.maxHz < range.minHz || range.stepHz < 0) continue
+                            if (range.stepHz == 0) { if (range.minHz == range.maxHz) rates.add(range.minHz); continue }
+                            val step = range.stepHz.toLong()
+                            val n = ((request.sampleRate.toLong() - range.minHz) / step).coerceAtLeast(0)
+                            val ceiling = minOf(range.maxHz, limit?.maxSampleRateHz ?: range.maxHz)
+                            val last = ((ceiling.toLong() - range.minHz) / step).coerceAtLeast(0)
+                            for (index in listOf(0L, n, n + 1, last)) {
+                                val rate = range.minHz.toLong() + index * step
+                                if (rate in range.minHz.toLong()..range.maxHz.toLong() && rate <= Int.MAX_VALUE) rates.add(rate.toInt())
+                            }
+                        }
+                    }
+                    val order = platform.rankRates(request.sampleRate, rates.toList()).withIndex().associate { it.value to it.index }
+                    val candidates = rates.flatMap { rate -> listOf(32, 24, 16).map { bits -> request.copy(sampleRate = rate, bitDepth = bits, encoding = StreamEncoding.PCM) } }
+                        .filter { it !in exactCandidates && allowed(it) }.sortedWith(compareBy<StreamRequest>({ if (it.sampleRate == request.sampleRate) 0 else 1 },
+                            { order[it.sampleRate] ?: Int.MAX_VALUE }, { -it.bitDepth }))
+                    for (candidate in candidates) {
+                        val alt = alts.first { pcmAlternateSupports(it, candidate) }
+                        val preview = StreamFormat(0, candidate.encoding, null, candidate.sampleRate, candidate.channels, candidate.bitDepth,
+                            alt.subslotBytes, alt.subslotBytes * candidate.channels, candidate.sampleRate, alt.interfaceNumber,
+                            alt.altSetting, alt.endpointAddress, alt.syncType, alt.feedbackEndpoint != null, link.capabilities.linkSpeed,
+                            alt.serviceIntervalUs, false, alt.pacing ?: Pacing.Unknown)
+                        val options = policy.conversionOptions.copy(sourceLayout = sourceLayout)
+                        val plan = try { platform.plan(request, preview, options) } catch (error: DacException) {
+                            if (error.code == DacErrorCode.UNSUPPORTED) continue
+                            throw error
+                        }
+                        if (!plan.preservesBitPerfect) processed += candidate
+                        if (processed.size == 8) break
+                    }
+                }
+                val wireCandidates = (exactCandidates + processed).distinct().take(8)
+                if (wireCandidates.isEmpty()) throw DacException(DacErrorCode.UNSUPPORTED, "no matching PCM alternate")
+                val receipt = if (widen) link.negotiateLayoutCandidates(wireCandidates, constraint) else link.negotiateLayout(request, constraint)
+                val wire = receipt.format
+                val wireRequest = wireCandidates.singleOrNull { it.sampleRate == wire.sampleRate && it.bitDepth == wire.validBits && it.encoding == wire.encoding }
+                    ?: throw DacException(DacErrorCode.INVALID_STATE, "named receipt did not match an exact candidate")
+                val permutation = receipt.wireToSource
+                check(receipt.constraint.positions == constraint.positions && receipt.constraint.policy == constraint.policy && wire.encoding == wireRequest.encoding && (wire.encoding != StreamEncoding.PCM_FLOAT32 || wire.subslotBytes == 4) && wire.sampleRate == wireRequest.sampleRate &&
+                    wire.counterRateHz == wireRequest.sampleRate && wire.channels == wireRequest.channels && wire.validBits == wireRequest.bitDepth &&
+                    wire.subslotBytes in 2..4 && wire.subslotBytes * 8 >= wireRequest.bitDepth &&
+                    wire.bytesPerFrame == wire.channels * wire.subslotBytes && !wire.rateDiffersFromRequest && wire.dsdBitRate == null && permutation.size == request.channels && permutation.toSet() == constraint.positions.indices.toSet() &&
+                    wire.channelMap.size == request.channels && wire.channelMap.indices.all { wire.channelMap[it].index == it && wire.channelMap[it].topology == null && wire.channelMap[it].position == constraint.positions[permutation[it]] } &&
+                    (constraint.policy != PcmLayoutPolicy.EXACT_ORDER || permutation == constraint.positions.indices.toList())) { "invalid named-layout receipt" }
+                if (platform.activeRoute().any { it.kind == RouteKind.WIRELESS } || platform.attachedDacs().none { sameAttachment(it, dac) } || !platform.hasPermission(dac) ||
+                    prepared?.link?.session?.state?.value?.let { it != DacState.READY } == true ||
+                    (bypass && binding?.classify(dac) != UsbBindingClassification.DISTINCT)) throw DacException(DacErrorCode.DEVICE_LOST, "attachment changed during negotiation")
+                val conversion = if (wireRequest in processed) {
+                    val options = policy.conversionOptions.copy(sourceLayout = checkNotNull(sourceLayout))
+                    platform.plan(request, wire, options).also {
+                        if (it.preservesBitPerfect || !policy.allowConversion || it.sourceSampleRate != request.sampleRate ||
+                            it.sourceChannels != request.channels || it.sourceFrameBytes != request.channels * 4 ||
+                            it.targetSampleRate != wire.sampleRate || it.targetChannels != wire.channels || it.targetFrameBytes != wire.bytesPerFrame)
+                            throw DacException(DacErrorCode.UNSUPPORTED, "named PCM conversion plan disagrees with source or wire geometry")
+                    }
+                } else null
+                outputOpenAttempted = true
+                val stream = link.openLayout(receipt)
+                if (link.session != null && (link.stream == null || link.stream?.format !== wire)) {
+                    try { stream.close() } catch (close: Throwable) { throw OutputRetirementException("stream mismatch cleanup failed", close) }
+                    throw DacException(DacErrorCode.INVALID_STATE, "opened stream differs from negotiated receipt")
+                }
+                if (platform.activeRoute().any { it.kind == RouteKind.WIRELESS } || platform.attachedDacs().none { sameAttachment(it, dac) } || !platform.hasPermission(dac) ||
+                    (bypass && binding?.classify(dac) != UsbBindingClassification.DISTINCT)) {
+                    try { stream.close() } catch (close: Throwable) { throw OutputRetirementException("attachment loss cleanup failed", close) }
+                    throw DacException(DacErrorCode.DEVICE_LOST, "attachment changed during open")
+                }
+                var owned: PcmOutput = stream
+                var trackedConverter: ConvertingOutput? = null
+                val guarded = try {
+                    if (conversion != null) {
+                        trackedConverter = if (playerPreflight) ConvertingOutput.createForPlayer(owned, conversion)
+                            else platform.convertingTracked(owned, conversion)
+                        owned = checkNotNull(trackedConverter)
+                    }
+                    if (bypass) {
+                        val guard = BoundDirectOutput(owned, checkNotNull(binding), dac)
+                        owned = guard
+                        guard.checkLive()
+                    }
+                    owned
+                } catch (error: Throwable) {
+                    try { owned.close() } catch (close: Throwable) { error.addSuppressed(close); throw OutputRetirementException("route guard cleanup failed", error) }
+                    throw error
+                }
+                val writeFormat = if (conversion == null) WriteFormat(wire.sampleRate, wire.channels, wire.subslotBytes, wire.validBits, wire.counterRateHz, wire.encoding)
+                    else WriteFormat(request.sampleRate, request.channels, 4, request.bitDepth, request.sampleRate, request.encoding)
+                val candidate = Candidate(OutputKind.DIRECT_USB, Guarantee.NONE, if (conversion == null) "Exact named PCM selected over USB" else "Named PCM converted for selected USB output",
+                    dac = dac, wireFormat = wire, conversion = conversion,
+                    processing = conversion?.let { OutputConversion(it.description, it.preservesBitPerfect) },
+                    commit = { Opened(guarded, writeFormat, link.session, link.stream, link.volume, { link.close() }) })
+                val selected = openResolved(Resolution(decisionOf(candidate, Pass(request, RouteView(platform.activeRoute()), null), emptyList()), candidate.commit()), strictLayout = true)
+                selected.trackedConverter = trackedConverter
+                preparation = null
+                return@synchronized selected to SelectedPcmLayout.mint(selected, wireRequest, constraint, wire, permutation, request, sourceLayout,
+                    decodedValidBits, descriptorRevision, policyGeneration, wireCandidates, wireCandidates.indexOf(wireRequest))
+            } catch (error: Throwable) {
+                preparation = null
+                try { link.close() } catch (close: Throwable) {
+                    error.addSuppressed(close)
+                    link.session?.let { error.addSuppressed(UsbHostSessionHandBack(it)) }
+                    unresolvedNamedRetirement = error
+                    throw OutputRetirementException("named output cleanup failed", error)
+                }
+                link.session?.let { error.addSuppressed(UsbHostSessionHandBack(it)) }
+                if (error is OutputRetirementException) unresolvedNamedRetirement = error
+                if (widen || prepared != null || outputOpenAttempted || error !is DacException || error.code != DacErrorCode.UNSUPPORTED) throw error
+                last = error
+            }
+        }
+        throw last ?: if (permissionMissing) DacException(DacErrorCode.PERMISSION_DENIED, "USB permission is required for a named PCM output")
+            else DacException(DacErrorCode.UNSUPPORTED, "no eligible named PCM output")
+    }
+
+    private fun sameAttachment(a: DacDeviceInfo, b: DacDeviceInfo): Boolean =
+        (a.device === b.device || a.device == b.device) && a.deviceName == b.deviceName && a.vendorId == b.vendorId && a.productId == b.productId
 
     internal fun openMatchingUsb(request: StreamRequest, matches: (DacDeviceInfo) -> Boolean): SelectedOutput =
         synchronized(lock) {
             requireIdle()
             openResolved(resolve(request, keep = true, matchesUsb = matches))
         }
+
+    /** Open one previously selected attachment for the playback router. */
+    @JvmSynthetic
+    public fun openMatchingAttachment(request: StreamRequest, attachment: DacDeviceInfo): SelectedOutput =
+        openMatchingUsb(request) { candidate ->
+            sameAttachment(candidate, attachment) && candidate.device.deviceId == attachment.device.deviceId
+        }
+
+    /** One exact, unconverted direct attempt for the optional playback layer. */
+    @JvmSynthetic
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun openProtectedPcmOnce(request: StreamRequest, constraint: PcmChannelConstraint, pinnedAttachment: DacDeviceInfo? = null): ProtectedUsbOpenResult =
+        openProtectedPcmOnceInternal(request, constraint, pinnedAttachment, configured = false, allowWidening = false, originalScope = null)
+
+    /** Player-owned legacy protected path, retaining its exact stereo negotiation. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun openPlayerProtectedPcmOnce(request: StreamRequest, constraint: PcmChannelConstraint,
+        pinnedAttachment: DacDeviceInfo?, originalScope: PlayerOriginalOpenScope, playerToken: Any): ProtectedUsbOpenResult {
+        val result = openProtectedPcmOnceInternal(request, constraint, pinnedAttachment, configured = false,
+            allowWidening = false, originalScope = originalScope)
+        if (result is ProtectedUsbOpenResult.Opened) result.output.reserveForPlayer(playerToken)
+        return result
+    }
+
+    /** Configured Player path; legacy protected negotiation remains exact and stereo-limited. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun openConfiguredProtectedPcmOnce(request: StreamRequest, constraint: PcmChannelConstraint,
+        pinnedAttachment: DacDeviceInfo? = null, allowWidening: Boolean = false,
+        originalScope: PlayerOriginalOpenScope? = null, playerToken: Any? = null): ProtectedUsbOpenResult {
+        val result = openProtectedPcmOnceInternal(request, constraint, pinnedAttachment, configured = true,
+            allowWidening = allowWidening, originalScope = originalScope)
+        if (result is ProtectedUsbOpenResult.Opened && playerToken != null) result.output.reserveForPlayer(playerToken)
+        return result
+    }
+
+    private fun openProtectedPcmOnceInternal(request: StreamRequest, constraint: PcmChannelConstraint,
+        pinnedAttachment: DacDeviceInfo?, configured: Boolean, allowWidening: Boolean, originalScope: PlayerOriginalOpenScope?): ProtectedUsbOpenResult = synchronized(lock) {
+        if (active.get() != null || playerOwner != null || preparation != null || unresolvedNamedRetirement != null)
+            return ProtectedUsbOpenResult.Unresolved(DacException(DacErrorCode.INVALID_STATE, "Selector already owns output resources"))
+        val dac: DacDeviceInfo
+        val routes: List<OutputRoute>
+        val bypass: Boolean
+        try {
+            if (request.encoding != StreamEncoding.PCM || request.channels !in 1..(if (configured) 8 else 2) ||
+                request.bitDepth !in listOf(16, 24, 32) || request.sampleRate <= 0 ||
+                request.ratePolicy != RatePolicy.EXACT || request.dsdBitRate != null ||
+                !policy.allowDirectUsb || (policy.force != null && policy.force != OutputKind.DIRECT_USB))
+                return ProtectedUsbOpenResult.CleanRefusal(DacException(DacErrorCode.UNSUPPORTED, "Exact direct PCM request unavailable"))
+            routes = platform.activeRoute()
+            if (routes.any { it.kind == RouteKind.WIRELESS })
+                return ProtectedUsbOpenResult.CleanRefusal(DacException(DacErrorCode.UNSUPPORTED, "Direct USB conflicts with the active route"))
+            val attached = platform.attachedDacs()
+            fun matches(candidate: DacDeviceInfo): Boolean = pinnedAttachment == null ||
+                (sameAttachment(candidate, pinnedAttachment) && candidate.device.deviceId == pinnedAttachment.device.deviceId)
+            val matching = attached.filter(::matches)
+            if (matching.isEmpty()) return ProtectedUsbOpenResult.CleanRefusal(DacException(DacErrorCode.DEVICE_LOST, "Selected USB attachment unavailable"))
+            if (pinnedAttachment != null && matching.size != 1)
+                return ProtectedUsbOpenResult.CleanRefusal(DacException(DacErrorCode.INVALID_STATE, "Selected USB attachment is ambiguous"))
+            val candidate = matching.firstOrNull { platform.hasPermission(it) &&
+                policy.downstreamBinding?.classify(it) != UsbBindingClassification.PROTECTED_ABSENT }
+            if (candidate == null) return ProtectedUsbOpenResult.CleanRefusal(DacException(DacErrorCode.PERMISSION_DENIED, "No eligible permitted USB attachment"))
+            dac = candidate
+            val classification = policy.downstreamBinding?.classify(dac)
+            if (classification == UsbBindingClassification.PROTECTED_ABSENT)
+                return ProtectedUsbOpenResult.CleanRefusal(DacException(DacErrorCode.DEVICE_LOST, "USB binding changed"))
+            bypass = classification == UsbBindingClassification.DISTINCT
+            if (!bypass && policy.downstreamLimits?.let { request.sampleRate > it.maxSampleRateHz || request.bitDepth !in it.allowedValidBits } == true)
+                return ProtectedUsbOpenResult.CleanRefusal(DacException(DacErrorCode.UNSUPPORTED, "PCM request exceeds downstream limits"))
+        } catch (failure: Exception) {
+            return ProtectedUsbOpenResult.CleanRefusal(failure)
+        }
+
+        val link: DirectLink = try {
+            val original = if (platform.supportsPlayerOriginalControls()) originalScope?.parameters(dac) else null
+            if (original != null) platform.openPlayerDac(dac, if (original.claimSnapshot > 0) policy.dacConfig.copy(startupVolume = StartupVolume.Keep) else policy.dacConfig,
+                original.generation, original.ownerId, original.claimSnapshot)
+            else platform.openDac(dac, policy.dacConfig)
+        } catch (failure: Exception) {
+            val noResources = failure.suppressed.filterIsInstance<UsbHostOpenNoResources>().singleOrNull()
+            val handBack = failure.suppressed.filterIsInstance<UsbHostOpenHandBack>().singleOrNull()
+            return when {
+                noResources != null && handBack == null && sameAttachment(noResources.attachment, dac) && noResources.attachment.device.deviceId == dac.device.deviceId ->
+                    ProtectedUsbOpenResult.CleanRefusal(failure)
+                handBack != null && sameAttachment(handBack.attachment, dac) && handBack.attachment.device.deviceId == dac.device.deviceId ->
+                    ProtectedUsbOpenResult.Retiring(failure, handBack.state)
+                else -> ProtectedUsbOpenResult.Unresolved(failure)
+            }
+        }
+        val session = link.session
+        var stream: PcmOutput? = null
+        var ownedOutput: PcmOutput? = null
+        try {
+            if (session == null) throw DacException(DacErrorCode.INVALID_STATE, "Direct USB session receipt unavailable")
+            if (policy.dacConfig.requireHardwareVolume && !link.hasUsableVolume)
+                throw DacException(DacErrorCode.VOLUME_UNAVAILABLE, "USB hardware volume unavailable")
+            fun checkAttachment() {
+                if (platform.attachedDacs().none { sameAttachment(it, dac) && it.device.deviceId == dac.device.deviceId } ||
+                    !platform.hasPermission(dac) || (bypass && policy.downstreamBinding?.classify(dac) != UsbBindingClassification.DISTINCT))
+                    throw DacException(DacErrorCode.DEVICE_LOST, "USB attachment changed during direct opening")
+            }
+            checkAttachment()
+            require(constraint.positions.size == request.channels)
+            val candidates = if (configured && allowWidening && policy.allowWidening)
+                listOf(request) + listOf(24, 32).filter { it > request.bitDepth }.map { request.copy(bitDepth = it) }
+                else listOf(request)
+            val receipt = if (candidates.size == 1) link.negotiateLayout(request, constraint)
+                else link.negotiateLayoutCandidates(candidates, constraint)
+            val wire = receipt.format
+            if (wire.encoding != StreamEncoding.PCM || wire.sampleRate != request.sampleRate || wire.counterRateHz != request.sampleRate ||
+                wire.channels != request.channels || candidates.none { it.bitDepth == wire.validBits } || wire.subslotBytes !in 2..4 ||
+                wire.validBits > wire.subslotBytes * 8 || wire.rateDiffersFromRequest ||
+                (configured && (receipt.constraint.positions != constraint.positions || receipt.wireToSource.size != request.channels ||
+                receipt.wireToSource.toSet() != constraint.positions.indices.toSet() || wire.channelMap.size != request.channels ||
+                wire.channelMap.indices.any { wire.channelMap[it].index != it || wire.channelMap[it].topology != null ||
+                    wire.channelMap[it].position != constraint.positions[receipt.wireToSource[it]] })))
+                throw DacException(DacErrorCode.UNSUPPORTED, "Negotiated USB PCM does not prove the requested named tuple")
+            checkAttachment()
+            val candidate = directCandidate(request, dac, link, Negotiated(wire, null), bypass)
+            val physicalStream = link.openLayout(receipt)
+            stream = physicalStream
+            if (link.stream == null || link.stream !== physicalStream)
+                throw DacException(DacErrorCode.INVALID_STATE, "Physical USB stream receipt unavailable")
+            checkAttachment()
+            if (bypass) {
+                val guarded = BoundDirectOutput(physicalStream, checkNotNull(policy.downstreamBinding), dac)
+                ownedOutput = guarded
+                guarded.checkLive()
+            } else ownedOutput = physicalStream
+            val write = WriteFormat(wire.sampleRate, wire.channels, wire.subslotBytes, wire.validBits, wire.counterRateHz, wire.encoding)
+            val opened = Opened(checkNotNull(ownedOutput), write, session, link.stream, link.volume) { link.close() }
+            val selected = openResolved(Resolution(decisionOf(candidate, Pass(request, RouteView(routes), null), emptyList()), opened), strictLayout = true)
+            return ProtectedUsbOpenResult.Opened(selected, receipt.wireToSource)
+        } catch (failure: Throwable) {
+            var cleanupFailed = false
+            try { (ownedOutput ?: stream)?.close() } catch (close: Throwable) { cleanupFailed = true; failure.addSuppressed(close) }
+            try { link.close() } catch (close: Throwable) { cleanupFailed = true; failure.addSuppressed(close) }
+            session?.let { failure.addSuppressed(UsbHostSessionHandBack.forSession(it)) }
+            if (failure is Error) throw failure
+            return if (session != null && !cleanupFailed) ProtectedUsbOpenResult.Retiring(failure, session.usbHandBack)
+                else ProtectedUsbOpenResult.Unresolved(failure)
+        }
+    }
 
     internal fun openForHandoff(request: StreamRequest, kind: OutputKind): SelectedOutput = synchronized(lock) {
         requireIdle()
@@ -402,7 +1306,130 @@ public class OutputSelector internal constructor(
     internal fun usbSerial(dac: DacDeviceInfo): String? =
         if (platform.hasPermission(dac)) platform.usbSerial(dac) else null
 
-    private fun openResolved(resolved: Resolution): SelectedOutput {
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun reservePlayerOutput(selected: SelectedOutput, ownerToken: Any): Unit = synchronized(lock) {
+        check(active.get() === selected && playerOwner == null)
+        selected.reserveForPlayer(ownerToken)
+    }
+
+    /** Transfer authority only for the selector's exact live direct output. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public fun adoptPlayerOutput(selected: SelectedOutput, ownerToken: Any): PlayerOwnedOutputSession = synchronized(lock) {
+        val session = selected.session
+        val stream = selected.stream
+        if (active.get() !== selected || preparation != null || unresolvedNamedRetirement != null || playerOwner != null ||
+            session == null || stream == null || !session.ownsPlayerStream(stream)) {
+            throw DacException(DacErrorCode.INVALID_STATE, "output cannot be adopted by Player")
+        }
+        val owner = PlayerOwnedOutputSession(this, selected, ownerToken)
+        if (!selected.adoptForPlayer(ownerToken) { playerOwner = owner })
+            throw DacException(DacErrorCode.INVALID_STATE, "output cannot be adopted by Player")
+        owner
+    }
+
+    internal fun playerBegin(owner: PlayerOwnedOutputSession, selected: SelectedOutput, token: Any, boundary: PlayerTerminalBoundary) = synchronized(lock) {
+        val stream = selected.stream
+        if (playerOwner !== owner || active.get() !== selected || selected.stream?.let { selected.session?.ownsPlayerStream(it) } != true ||
+            stream == null || boundary.wireAcceptedFrames == null || stream.stats().framesWritten != boundary.wireAcceptedFrames ||
+            !selected.revokeForPlayer(token, boundary.mutationEpoch)) {
+            throw DacException(DacErrorCode.INVALID_STATE, "player output is not a live drained leg")
+        }
+    }
+
+    internal fun playerCommitExact(owner: PlayerOwnedOutputSession, old: SelectedOutput, token: Any): SelectedOutput {
+        val stream = old.stream
+        synchronized(lock) {
+            if (playerOwner !== owner || active.get() !== old || stream == null || old.session?.ownsPlayerStream(stream) != true ||
+                old.playerStrictLayout() || old.playerPhysicalOutput() !== stream) {
+                throw DacException(DacErrorCode.INVALID_STATE, "exact reuse needs a live plain PCM stream")
+            }
+        }
+        // A drained stream is sealed; flush establishes the successor counter epoch.
+        checkNotNull(stream).flush()
+        return synchronized(lock) {
+            check(playerOwner === owner && active.get() === old && old.session?.ownsPlayerStream(stream) == true)
+            val replacement = SelectedOutput(stream, old.decision, old.format, old.session, stream, old.volume,
+                old.playerReleaseSession(), { done, success -> playerClosed(done, success, false) }, false)
+            check(replacement.adoptForPlayer(token))
+            check(active.compareAndSet(old, replacement))
+            replacement
+        }
+    }
+
+    internal fun playerReconfigurePlain(owner: PlayerOwnedOutputSession, old: SelectedOutput, token: Any,
+        next: StreamRequest, candidates: List<StreamRequest>): PlayerPcmReconfiguration {
+        val session = old.session ?: return PlayerPcmReconfiguration.NeedsPhysicalReopen
+        val stream = old.stream ?: return PlayerPcmReconfiguration.NeedsPhysicalReopen
+        synchronized(lock) {
+            if (playerOwner !== owner || active.get() !== old || !session.ownsPlayerStream(stream) ||
+                !old.canPlayerReusePlain() || old.decision.wireFormat == null)
+                return PlayerPcmReconfiguration.NeedsPhysicalReopen
+        }
+        require(candidates.isNotEmpty() && candidates.size <= 4 && candidates.all {
+            it.sampleRate == next.sampleRate && it.channels == next.channels && it.encoding == next.encoding &&
+                it.bitDepth >= next.bitDepth && it.encoding in setOf(StreamEncoding.PCM, StreamEncoding.PCM_U8, StreamEncoding.PCM_FLOAT32)
+        })
+        val changed = session.reconfigureCandidates(stream, candidates)
+        try {
+            val wire = changed.stream.format
+            val match = candidates.firstOrNull { it.sampleRate == wire.sampleRate && it.channels == wire.channels &&
+                it.encoding == wire.encoding && it.bitDepth == wire.validBits && wire.counterRateHz == it.sampleRate &&
+                wire.subslotBytes * 8 >= it.bitDepth }
+            val successorAccepted = !changed.rolledBack && match != null && wire.channelMap == stream.format.channelMap
+            val format = WriteFormat(wire.sampleRate, wire.channels, wire.subslotBytes, wire.validBits, wire.counterRateHz, wire.encoding)
+            val decision = old.decision.copy(source = if (changed.rolledBack) old.decision.source else next,
+                wireFormat = wire, reason = if (changed.rolledBack) "Original PCM format restored after reconfiguration failure"
+                    else "Direct USB PCM reconfigured for the successor")
+            val replacement = synchronized(lock) {
+                check(playerOwner === owner && active.get() === old && session.ownsPlayerStream(changed.stream))
+                val result = SelectedOutput(changed.stream, decision, format, session, changed.stream, old.volume,
+                    old.playerReleaseSession(), { done, success -> playerClosed(done, success, false) }, false)
+                check(result.adoptForPlayer(token)); check(active.compareAndSet(old, result))
+                result
+            }
+            return PlayerPcmReconfiguration.Replaced(replacement, changed.rollbackCause, successorAccepted)
+        } catch (failure: Throwable) {
+            try { old.playerRetireKeepingLevel(token) } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+            synchronized(lock) { unresolvedNamedRetirement = failure }
+            throw failure
+        }
+    }
+
+    internal fun playerRelease(owner: PlayerOwnedOutputSession, old: SelectedOutput, token: Any, keep: Boolean,
+        beforeSessionClose: (() -> Unit)? = null) {
+        synchronized(lock) { check(playerOwner === owner && active.get() === old) }
+        try {
+            if (keep) old.playerRetireKeepingLevel(token, beforeSessionClose) else old.playerRetireFinal(token)
+        } catch (failure: Throwable) {
+            synchronized(lock) { unresolvedNamedRetirement = failure }
+            throw failure
+        }
+    }
+
+    internal fun playerRetireConverter(owner: PlayerOwnedOutputSession, old: SelectedOutput, token: Any,
+        transfer: PlayerConverterTransfer, beforeSessionClose: (() -> Unit)? = null) {
+        synchronized(lock) { check(playerOwner === owner && active.get() === old) }
+        try {
+            old.retirePlayerConverter(token, transfer, beforeSessionClose)
+        } catch (failure: Throwable) {
+            synchronized(lock) { unresolvedNamedRetirement = failure }
+            throw failure
+        }
+    }
+
+    internal fun playerCancelAdoption(owner: PlayerOwnedOutputSession, selected: SelectedOutput, token: Any): Boolean = synchronized(lock) {
+        playerOwner === owner && active.get() === selected && selected.cancelPlayerAdoption(token) { playerOwner = null }
+    }
+
+    internal fun playerReleaseComplete(owner: PlayerOwnedOutputSession, old: SelectedOutput) = synchronized(lock) {
+        val receipt = old.session?.usbHandBack?.value
+        check(playerOwner === owner && old.stream?.playerCloseFailure == null && unresolvedNamedRetirement == null &&
+            (receipt == UsbHostHandBack.Released || receipt is UsbHostHandBack.Detached && receipt.detail == null))
+        active.compareAndSet(old, null)
+        playerOwner = null
+    }
+
+    private fun openResolved(resolved: Resolution, strictLayout: Boolean = false): SelectedOutput {
         val opened = checkNotNull(resolved.opened)
         return SelectedOutput(
             output = opened.output,
@@ -412,12 +1439,29 @@ public class OutputSelector internal constructor(
             stream = opened.stream,
             volume = opened.volume,
             releaseSession = opened.releaseSession,
-            onClosed = { done -> active.compareAndSet(done, null) },
-        ).also { active.set(it) }
+            onClosed = { done, success -> playerClosed(done, success, strictLayout) },
+            strictLayout = strictLayout,
+        ).also { selected ->
+            // SourceFidelityOutput only changes reporting; its PCM target remains the writer.
+            // Guarded and transforming wrappers need their own pump/retirement authority.
+            selected.trackedConverter = when (val pcm = opened.output) {
+                is ConvertingOutput -> pcm
+                is SourceFidelityOutput -> pcm.target as? ConvertingOutput
+                else -> null
+            }
+            active.set(selected)
+        }
+    }
+
+    private fun playerClosed(done: SelectedOutput, success: Boolean, strictLayout: Boolean) {
+        val owner = playerOwner
+        if (owner != null && owner.outputClosed(done, success)) {
+            if (!success) unresolvedNamedRetirement = done.playerCloseFailure() ?: IllegalStateException("player output retirement failed")
+        } else if (success || !strictLayout) active.compareAndSet(done, null)
     }
 
     private fun requireIdle() {
-        if (active.get() != null || preparation != null) {
+        if (active.get() != null || playerOwner != null || preparation != null || unresolvedNamedRetirement != null) {
             throw DacException(
                 DacErrorCode.INVALID_STATE,
                 "close the output or prepared DAC this selector owns before selecting again",
@@ -473,6 +1517,8 @@ public class OutputSelector internal constructor(
         val request: StreamRequest,
         val route: RouteView,
         val matchesUsb: ((DacDeviceInfo) -> Boolean)?,
+        val playerPreflight: Boolean = false,
+        val originalScope: PlayerOriginalOpenScope? = null,
     ) {
         var needsPermission: DacDeviceInfo? = null
     }
@@ -482,8 +1528,10 @@ public class OutputSelector internal constructor(
         keep: Boolean,
         matchesUsb: ((DacDeviceInfo) -> Boolean)? = null,
         forcedKind: OutputKind? = null,
+        playerPreflight: Boolean = false,
+        originalScope: PlayerOriginalOpenScope? = null,
     ): Resolution {
-        val pass = Pass(request, RouteView(platform.activeRoute()), matchesUsb)
+        val pass = Pass(request, RouteView(platform.activeRoute()), matchesUsb, playerPreflight, originalScope)
         val rejected = mutableListOf<Rejection>()
         val forced = if (matchesUsb != null) OutputKind.DIRECT_USB else forcedKind ?: policy.force
         var firstFailure: DacException? = null
@@ -668,14 +1716,14 @@ public class OutputSelector internal constructor(
                 )
                 continue
             }
-            yield(directAttempt(pass.request, dac))
+            yield(directAttempt(pass.request, dac, pass.playerPreflight, pass.originalScope))
         }
     }
 
     private enum class DsdFallback { NONE, DOP, PCM, DOP_PCM }
     private class Negotiated(val format: StreamFormat, val plan: ConversionPlan?, val dsdFallback: DsdFallback = DsdFallback.NONE, val driver: DriverPlaybackDecision? = null)
 
-    private fun directAttempt(request: StreamRequest, dac: DacDeviceInfo): Attempt {
+    private fun directAttempt(request: StreamRequest, dac: DacDeviceInfo, playerPreflight: Boolean, originalScope: PlayerOriginalOpenScope?): Attempt {
         val kind = OutputKind.DIRECT_USB
         val binding = policy.downstreamBinding
         val classification = binding?.classify(dac)
@@ -684,29 +1732,36 @@ public class OutputSelector internal constructor(
         }
         val bypassLimits = classification == UsbBindingClassification.DISTINCT
         val link = try {
-            platform.openDac(dac, policy.dacConfig)
+            val original = if (platform.supportsPlayerOriginalControls()) originalScope?.parameters(dac) else null
+            if (original != null) platform.openPlayerDac(dac, if (original.claimSnapshot > 0) policy.dacConfig.copy(startupVolume = StartupVolume.Keep) else policy.dacConfig,
+                original.generation, original.ownerId, original.claimSnapshot)
+            else platform.openDac(dac, policy.dacConfig)
         } catch (error: DacException) {
             return Attempt.Rejected(rejectionOf(kind, error, dac.productName), error)
         }
         try {
             if (policy.dacConfig.requireHardwareVolume && !link.hasUsableVolume) {
                 link.closeQuietly()
-                return reject(
+                val rejected = reject(
                     kind,
                     RejectionReason.NO_HARDWARE_VOLUME,
                     "${dac.productName} has no usable hardware volume, so a stream would play at the DAC's own level " +
                         "(allow it with DacConfig.requireHardwareVolume = false)",
                     DacErrorCode.VOLUME_UNAVAILABLE,
                 )
+                val cause = failureOf(rejected.rejection)
+                link.session?.let { cause.addSuppressed(UsbHostSessionHandBack(it)) }
+                return Attempt.Rejected(rejected.rejection, cause)
             }
             cachePcm(link)
             val negotiated = negotiate(link, request, bypassLimits)
             if (bypassLimits && binding?.classify(dac) != UsbBindingClassification.DISTINCT) {
                 throw DacException(DacErrorCode.DEVICE_LOST, "independent USB attachment changed during negotiation")
             }
-            return Attempt.Ready(directCandidate(request, dac, link, negotiated, bypassLimits))
+            return Attempt.Ready(directCandidate(request, dac, link, negotiated, bypassLimits, playerPreflight))
         } catch (error: DacException) {
             link.closeQuietly()
+            link.session?.let { error.addSuppressed(UsbHostSessionHandBack(it)) }
             return Attempt.Rejected(rejectionOf(kind, error, dac.productName), error)
         } catch (error: Throwable) {
             link.closeQuietly()
@@ -907,8 +1962,8 @@ public class OutputSelector internal constructor(
         return format.validBits to format.subslotBytes
     }
 
-    private fun directCandidate(request: StreamRequest, dac: DacDeviceInfo, link: DirectLink, negotiated: Negotiated, bypassLimits: Boolean): Candidate {
-        negotiated.driver?.let { return driverCandidate(request, dac, link, it, bypassLimits) }
+    private fun directCandidate(request: StreamRequest, dac: DacDeviceInfo, link: DirectLink, negotiated: Negotiated, bypassLimits: Boolean, playerPreflight: Boolean = false): Candidate {
+        negotiated.driver?.let { return driverCandidate(request, dac, link, it, bypassLimits, playerPreflight) }
         val format = negotiated.format
         val plan = negotiated.plan
         val unsynchronized = format.pacing == Pacing.Unsynchronized ||
@@ -979,7 +2034,7 @@ public class OutputSelector internal constructor(
                             val converted = DsdPcmOutput(stream, bitRate, request.channels, format.sampleRate, format.channels, bits, slot, options)
                             if (negotiated.dsdFallback == DsdFallback.DOP_PCM) DopInputOutput(converted, request.channels, 3) else converted
                         }
-                        DsdFallback.NONE -> if (plan == null) stream else platform.converting(stream, plan)
+                        DsdFallback.NONE -> if (plan == null) stream else if (playerPreflight) ConvertingOutput.createForPlayer(stream, plan) else platform.converting(stream, plan)
                     }
                 } catch (error: Throwable) {
                     runCatching { stream.close() }
@@ -1000,7 +2055,7 @@ public class OutputSelector internal constructor(
     }
 
     /** Open exactly the format chosen by the shared driver; wrappers only realize that decision. */
-    private fun driverCandidate(request: StreamRequest, dac: DacDeviceInfo, link: DirectLink, choice: DriverPlaybackDecision, bypassLimits: Boolean): Candidate {
+    private fun driverCandidate(request: StreamRequest, dac: DacDeviceInfo, link: DirectLink, choice: DriverPlaybackDecision, bypassLimits: Boolean, playerPreflight: Boolean): Candidate {
         val format = choice.format
         val inputSlot = choice.sourceFrameBytes / request.channels
         require(choice.sourceFrameBytes > 0 && choice.sourceFrameBytes % request.channels == 0)
@@ -1056,8 +2111,8 @@ public class OutputSelector internal constructor(
                     if (bypassLimits && policy.downstreamBinding?.classify(dac) != UsbBindingClassification.DISTINCT) throw DacException(DacErrorCode.DEVICE_LOST, "independent USB attachment changed during opening")
                     when (choice.transform) {
                         "direct" -> if (request.encoding == StreamEncoding.DSD_NATIVE) NativeDsdInputOutput(stream, request.channels, format.subslotBytes) else stream
-                        "pcm" -> platform.converting(stream, checkNotNull(plan))
-                        "pcm_u8" -> UnsignedPcmOutput(platform.converting(stream, checkNotNull(plan)), request.channels)
+                        "pcm" -> if (playerPreflight) ConvertingOutput.createForPlayer(stream, checkNotNull(plan)) else platform.converting(stream, checkNotNull(plan))
+                        "pcm_u8" -> UnsignedPcmOutput(if (playerPreflight) ConvertingOutput.createForPlayer(stream, checkNotNull(plan)) else platform.converting(stream, checkNotNull(plan)), request.channels)
                         "dop_to_native" -> {
                             val target = NativeDsdInputOutput(stream, format.channels, format.subslotBytes)
                             val source = if (request.channels == 1 && format.channels == 2) DsdMonoExpansionOutput(target) else target
@@ -1331,6 +2386,7 @@ public class OutputSelector internal constructor(
     }
 
     private companion object {
+        val NEXT_POLICY_GENERATION = java.util.concurrent.atomic.AtomicLong()
         val ORDER = listOf(
             OutputKind.DIRECT_USB,
             OutputKind.ANDROID_BIT_PERFECT,

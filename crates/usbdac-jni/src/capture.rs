@@ -37,8 +37,10 @@ pub fn dac_open_capture_device<'l>(
     run(&mut env, |env| {
         let info = json::parse_device_info(&string_of(env, &info)?)?;
         let config = json::parse_config(optional_string_of(env, &config)?.as_deref())?;
-        let dac = Dac::open_capture_device(fd, info, config)?;
-        Ok(registry::insert_dac(registry::DacEntry::new(dac)) as i64)
+        registry::reserve_then(|[id, retirement]| -> crate::Outcome<i64> {
+            let dac = Dac::open_capture_device(fd, info, config)?;
+            Ok(registry::insert_dac(id, registry::DacEntry::new(dac, retirement)) as i64)
+        })
     })
 }
 
@@ -53,8 +55,10 @@ pub fn dac_open_duplex_device<'l>(
     run(&mut env, |env| {
         let info = json::parse_device_info(&string_of(env, &info)?)?;
         let config = json::parse_config(optional_string_of(env, &config)?.as_deref())?;
-        let dac = Dac::open_duplex_device(fd, info, config)?;
-        Ok(registry::insert_dac(registry::DacEntry::new(dac)) as i64)
+        registry::reserve_then(|[id, retirement]| -> crate::Outcome<i64> {
+            let dac = Dac::open_duplex_device(fd, info, config)?;
+            Ok(registry::insert_dac(id, registry::DacEntry::new(dac, retirement)) as i64)
+        })
     })
 }
 
@@ -79,16 +83,19 @@ pub fn duplex_open<'l>(
             .ok()
             .filter(|n| *n != 0)
             .ok_or_else(|| Failure::Bad("capture capacity_frames must be positive".into()))?;
-        let listener = crate::listener_of(env, &listener)?
-            .ok_or_else(|| Failure::Bad("the stream listener must not be null".into()))?;
-        let (playback, capture) = entry
-            .dac
-            .open_duplex(&format, &request, capacity, listener)?;
-        let (playback, capture) = registry::insert_duplex(&entry, playback, capture)?;
-        java_string(
-            env,
-            &serde_json::json!({ "playback": playback, "capture": capture }),
-        )
+        registry::reserve_then(|[playback_id, capture_id]| -> crate::Outcome<JString<'l>> {
+            let listener = crate::listener_of(env, &listener)?
+                .ok_or_else(|| Failure::Bad("the stream listener must not be null".into()))?;
+            let (playback, capture) = entry
+                .dac
+                .open_duplex(&format, &request, capacity, listener)?;
+            let (playback, capture) =
+                registry::insert_duplex(&entry, playback_id, capture_id, playback, capture)?;
+            java_string(
+                env,
+                &serde_json::json!({ "playback": playback, "capture": capture }),
+            )
+        })
     })
 }
 
@@ -107,8 +114,10 @@ pub fn capture_open<'l>(
             .filter(|n| *n != 0)
             .ok_or_else(|| Failure::Bad("capture capacity_frames must be positive".into()))?;
         let entry = registry::dac(dac)?;
-        let stream = entry.dac.open_capture(&request, capacity)?;
-        Ok(registry::insert_capture(&entry, stream)? as i64)
+        registry::reserve_then(|[id]| -> crate::Outcome<i64> {
+            let stream = entry.dac.open_capture(&request, capacity)?;
+            Ok(registry::insert_capture(&entry, id, stream)? as i64)
+        })
     })
 }
 

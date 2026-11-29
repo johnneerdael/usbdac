@@ -1,0 +1,864 @@
+{
+  "cases": [
+    {
+      "duration_plain_frames": 368640,
+      "events": {
+        "0": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "8": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ],
+        "16": [
+          [
+            1,
+            "note",
+            2
+          ]
+        ],
+        "24": [
+          [
+            1,
+            "cut",
+            0
+          ]
+        ],
+        "32": [],
+        "40": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "48": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ]
+      },
+      "format": "mod",
+      "name": "cc0-mod-simple.mod",
+      "sample_sha256": [
+        "17eb59610e4c61fba208e339037ecd7586f71ba7b011c415717d153db07817d2",
+        "4eeaf004cc43a3101bab6332205236d1e08620d70f3ab45e3fb680c68bb188cc"
+      ],
+      "sha256": "5893e382c11bfd11e0752e6a764b18fc8bb340f605c0474b77a65f67036b418c",
+      "speed": 6,
+      "tempo_change": {
+        "bpm": 150,
+        "row": 32
+      },
+      "tempo_initial": 125,
+      "variant": "simple"
+    },
+    {
+      "duration_plain_frames": 337920,
+      "events": {
+        "0": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "8": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ],
+        "16": [
+          [
+            1,
+            "note",
+            2
+          ]
+        ],
+        "24": [
+          [
+            1,
+            "cut",
+            0
+          ]
+        ],
+        "32": [
+          [
+            0,
+            "tempo",
+            150
+          ]
+        ],
+        "40": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "48": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ]
+      },
+      "format": "mod",
+      "name": "cc0-mod-plain.mod",
+      "sample_sha256": [
+        "17eb59610e4c61fba208e339037ecd7586f71ba7b011c415717d153db07817d2",
+        "4eeaf004cc43a3101bab6332205236d1e08620d70f3ab45e3fb680c68bb188cc"
+      ],
+      "sha256": "dc8de8c59a3c24ca20d0d21f3e82a9b1935fee181c163688fdc5d55417ad6d9b",
+      "speed": 6,
+      "tempo_change": {
+        "bpm": 150,
+        "row": 32
+      },
+      "tempo_initial": 125,
+      "variant": "plain"
+    },
+    {
+      "duration_plain_frames": 337920,
+      "events": {
+        "0": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "4": [
+          [
+            2,
+            "loop_start",
+            0
+          ]
+        ],
+        "8": [
+          [
+            0,
+            "cut",
+            0
+          ],
+          [
+            2,
+            "loop_count",
+            2
+          ]
+        ],
+        "16": [
+          [
+            1,
+            "note",
+            2
+          ]
+        ],
+        "24": [
+          [
+            1,
+            "cut",
+            0
+          ]
+        ],
+        "32": [
+          [
+            0,
+            "tempo",
+            150
+          ]
+        ],
+        "40": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "48": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ]
+      },
+      "format": "mod",
+      "name": "cc0-mod-loop.mod",
+      "sample_sha256": [
+        "17eb59610e4c61fba208e339037ecd7586f71ba7b011c415717d153db07817d2",
+        "4eeaf004cc43a3101bab6332205236d1e08620d70f3ab45e3fb680c68bb188cc"
+      ],
+      "sha256": "9e4bc61c11728ed9d0c645abba03eba05483db029cde9db414798a7190a987d5",
+      "speed": 6,
+      "tempo_change": {
+        "bpm": 150,
+        "row": 32
+      },
+      "tempo_initial": 125,
+      "variant": "loop"
+    },
+    {
+      "duration_plain_frames": 337920,
+      "events": {
+        "0": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "8": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ],
+        "12": [
+          [
+            2,
+            "jump",
+            0
+          ]
+        ],
+        "16": [
+          [
+            1,
+            "note",
+            2
+          ]
+        ],
+        "24": [
+          [
+            1,
+            "cut",
+            0
+          ]
+        ],
+        "32": [
+          [
+            0,
+            "tempo",
+            150
+          ]
+        ],
+        "40": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "48": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ]
+      },
+      "format": "mod",
+      "name": "cc0-mod-jump.mod",
+      "sample_sha256": [
+        "17eb59610e4c61fba208e339037ecd7586f71ba7b011c415717d153db07817d2",
+        "4eeaf004cc43a3101bab6332205236d1e08620d70f3ab45e3fb680c68bb188cc"
+      ],
+      "sha256": "118e7744ef210627265087c9d3141cc0e26de1e12a2094303bdcf0db6a67b7af",
+      "speed": 6,
+      "tempo_change": {
+        "bpm": 150,
+        "row": 32
+      },
+      "tempo_initial": 125,
+      "variant": "jump"
+    },
+    {
+      "duration_plain_frames": 368640,
+      "events": {
+        "0": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "8": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ],
+        "16": [
+          [
+            1,
+            "note",
+            2
+          ]
+        ],
+        "24": [
+          [
+            1,
+            "cut",
+            0
+          ]
+        ],
+        "32": [],
+        "40": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "48": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ]
+      },
+      "format": "xm",
+      "name": "cc0-xm-simple.xm",
+      "sample_sha256": [
+        "17eb59610e4c61fba208e339037ecd7586f71ba7b011c415717d153db07817d2",
+        "4eeaf004cc43a3101bab6332205236d1e08620d70f3ab45e3fb680c68bb188cc"
+      ],
+      "sha256": "3bb4d088a2d8264d8b52cdaf7660c7c6bf0e7753b519a7a048c43fc9302c75a2",
+      "speed": 6,
+      "tempo_change": {
+        "bpm": 150,
+        "row": 32
+      },
+      "tempo_initial": 125,
+      "variant": "simple"
+    },
+    {
+      "duration_plain_frames": 337920,
+      "events": {
+        "0": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "8": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ],
+        "16": [
+          [
+            1,
+            "note",
+            2
+          ]
+        ],
+        "24": [
+          [
+            1,
+            "cut",
+            0
+          ]
+        ],
+        "32": [
+          [
+            0,
+            "tempo",
+            150
+          ]
+        ],
+        "40": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "48": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ]
+      },
+      "format": "xm",
+      "name": "cc0-xm-plain.xm",
+      "sample_sha256": [
+        "17eb59610e4c61fba208e339037ecd7586f71ba7b011c415717d153db07817d2",
+        "4eeaf004cc43a3101bab6332205236d1e08620d70f3ab45e3fb680c68bb188cc"
+      ],
+      "sha256": "b27ee0dfefffb94db95639f688d1fcc60a2e1daa501aff494800f48b44f951e2",
+      "speed": 6,
+      "tempo_change": {
+        "bpm": 150,
+        "row": 32
+      },
+      "tempo_initial": 125,
+      "variant": "plain"
+    },
+    {
+      "duration_plain_frames": 337920,
+      "events": {
+        "0": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "4": [
+          [
+            2,
+            "loop_start",
+            0
+          ]
+        ],
+        "8": [
+          [
+            0,
+            "cut",
+            0
+          ],
+          [
+            2,
+            "loop_count",
+            2
+          ]
+        ],
+        "16": [
+          [
+            1,
+            "note",
+            2
+          ]
+        ],
+        "24": [
+          [
+            1,
+            "cut",
+            0
+          ]
+        ],
+        "32": [
+          [
+            0,
+            "tempo",
+            150
+          ]
+        ],
+        "40": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "48": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ]
+      },
+      "format": "xm",
+      "name": "cc0-xm-loop.xm",
+      "sample_sha256": [
+        "17eb59610e4c61fba208e339037ecd7586f71ba7b011c415717d153db07817d2",
+        "4eeaf004cc43a3101bab6332205236d1e08620d70f3ab45e3fb680c68bb188cc"
+      ],
+      "sha256": "c7bf07805b53823e4d09b7c30d9f1dad971d2147671e7fdf3ac53d8ecb3b6c6b",
+      "speed": 6,
+      "tempo_change": {
+        "bpm": 150,
+        "row": 32
+      },
+      "tempo_initial": 125,
+      "variant": "loop"
+    },
+    {
+      "duration_plain_frames": 337920,
+      "events": {
+        "0": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "8": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ],
+        "12": [
+          [
+            2,
+            "jump",
+            0
+          ]
+        ],
+        "16": [
+          [
+            1,
+            "note",
+            2
+          ]
+        ],
+        "24": [
+          [
+            1,
+            "cut",
+            0
+          ]
+        ],
+        "32": [
+          [
+            0,
+            "tempo",
+            150
+          ]
+        ],
+        "40": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "48": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ]
+      },
+      "format": "xm",
+      "name": "cc0-xm-jump.xm",
+      "sample_sha256": [
+        "17eb59610e4c61fba208e339037ecd7586f71ba7b011c415717d153db07817d2",
+        "4eeaf004cc43a3101bab6332205236d1e08620d70f3ab45e3fb680c68bb188cc"
+      ],
+      "sha256": "69afefbe072e2dc31d9fe655822886af8e15efda06518e6bed7e243035246f2b",
+      "speed": 6,
+      "tempo_change": {
+        "bpm": 150,
+        "row": 32
+      },
+      "tempo_initial": 125,
+      "variant": "jump"
+    },
+    {
+      "duration_plain_frames": 368640,
+      "events": {
+        "0": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "8": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ],
+        "16": [
+          [
+            1,
+            "note",
+            2
+          ]
+        ],
+        "24": [
+          [
+            1,
+            "cut",
+            0
+          ]
+        ],
+        "32": [],
+        "40": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "48": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ]
+      },
+      "format": "it",
+      "name": "cc0-it-simple.it",
+      "sample_sha256": [
+        "17eb59610e4c61fba208e339037ecd7586f71ba7b011c415717d153db07817d2",
+        "4eeaf004cc43a3101bab6332205236d1e08620d70f3ab45e3fb680c68bb188cc"
+      ],
+      "sha256": "6a54aac7076f2666bea16a436e1d9a878786ed7ed60959b10c685141b4430f84",
+      "speed": 6,
+      "tempo_change": {
+        "bpm": 150,
+        "row": 32
+      },
+      "tempo_initial": 125,
+      "variant": "simple"
+    },
+    {
+      "duration_plain_frames": 337920,
+      "events": {
+        "0": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "8": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ],
+        "16": [
+          [
+            1,
+            "note",
+            2
+          ]
+        ],
+        "24": [
+          [
+            1,
+            "cut",
+            0
+          ]
+        ],
+        "32": [
+          [
+            0,
+            "tempo",
+            150
+          ]
+        ],
+        "40": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "48": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ]
+      },
+      "format": "it",
+      "name": "cc0-it-plain.it",
+      "sample_sha256": [
+        "17eb59610e4c61fba208e339037ecd7586f71ba7b011c415717d153db07817d2",
+        "4eeaf004cc43a3101bab6332205236d1e08620d70f3ab45e3fb680c68bb188cc"
+      ],
+      "sha256": "7754ed20a134a126d2f38a279a05fcafa995fb0a5c6c7e48babfbbb18612e8dd",
+      "speed": 6,
+      "tempo_change": {
+        "bpm": 150,
+        "row": 32
+      },
+      "tempo_initial": 125,
+      "variant": "plain"
+    },
+    {
+      "duration_plain_frames": 337920,
+      "events": {
+        "0": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "4": [
+          [
+            2,
+            "loop_start",
+            0
+          ]
+        ],
+        "8": [
+          [
+            0,
+            "cut",
+            0
+          ],
+          [
+            2,
+            "loop_count",
+            2
+          ]
+        ],
+        "16": [
+          [
+            1,
+            "note",
+            2
+          ]
+        ],
+        "24": [
+          [
+            1,
+            "cut",
+            0
+          ]
+        ],
+        "32": [
+          [
+            0,
+            "tempo",
+            150
+          ]
+        ],
+        "40": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "48": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ]
+      },
+      "format": "it",
+      "name": "cc0-it-loop.it",
+      "sample_sha256": [
+        "17eb59610e4c61fba208e339037ecd7586f71ba7b011c415717d153db07817d2",
+        "4eeaf004cc43a3101bab6332205236d1e08620d70f3ab45e3fb680c68bb188cc"
+      ],
+      "sha256": "490f39c74c8306a300d19d990408a1b1698d7e1a01376ffe717ee67b15e08411",
+      "speed": 6,
+      "tempo_change": {
+        "bpm": 150,
+        "row": 32
+      },
+      "tempo_initial": 125,
+      "variant": "loop"
+    },
+    {
+      "duration_plain_frames": 337920,
+      "events": {
+        "0": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "8": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ],
+        "12": [
+          [
+            2,
+            "jump",
+            0
+          ]
+        ],
+        "16": [
+          [
+            1,
+            "note",
+            2
+          ]
+        ],
+        "24": [
+          [
+            1,
+            "cut",
+            0
+          ]
+        ],
+        "32": [
+          [
+            0,
+            "tempo",
+            150
+          ]
+        ],
+        "40": [
+          [
+            0,
+            "note",
+            1
+          ]
+        ],
+        "48": [
+          [
+            0,
+            "cut",
+            0
+          ]
+        ]
+      },
+      "format": "it",
+      "name": "cc0-it-jump.it",
+      "sample_sha256": [
+        "17eb59610e4c61fba208e339037ecd7586f71ba7b011c415717d153db07817d2",
+        "4eeaf004cc43a3101bab6332205236d1e08620d70f3ab45e3fb680c68bb188cc"
+      ],
+      "sha256": "95b1a95b68b704c8c6d875c1bae9f6f9aba00aeb52ab41f3e2e712d95c9d9ea7",
+      "speed": 6,
+      "tempo_change": {
+        "bpm": 150,
+        "row": 32
+      },
+      "tempo_initial": 125,
+      "variant": "jump"
+    }
+  ],
+  "license": "CC0-1.0; original synthetic samples and patterns authored for this project",
+  "sample_hex": [
+    "1818181818181818181818181818181830303030303030303030303030303030",
+    "f0f0f0f0f0f0f0f0d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8"
+  ]
+}

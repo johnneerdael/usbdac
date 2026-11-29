@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "nexio_repository": "https://github.com/johnneerdael/media",
+  "nexio_commit": "098655475befda11a1811fc6c0f4502f4b18d5ac",
+  "kodi_original_revision": "not independently resolved",
+  "files": [
+    {
+      "path": "libraries/exoplayer_kodi_cpp_audiosink/src/main/jni/src/KodiTrueHdIecPipeline.cpp",
+      "local": "native/iec/upstream/mat/KodiTrueHdIecPipeline.cpp",
+      "sha256": "df55ec4cf4af8f5a40616c8b5a8c9a1ebdc50a6c7f954b80df9d5003b111502a",
+      "git_blob_sha1": "2aa35b8101ff92dd71918b65d2dc5520ecbdc82d",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "libraries/exoplayer_kodi_cpp_audiosink/src/main/jni/src/KodiTrueHdIecPipeline.h",
+      "local": "native/iec/upstream/mat/KodiTrueHdIecPipeline.h",
+      "sha256": "6d042bc2680f1efc84b2487597e9bf7c2a408db69352bbb5a3fcb31ebd4f38ca",
+      "git_blob_sha1": "6edf3985c31a99fe3bd38a65124bd95dabcc7af4",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "libraries/exoplayer_kodi_cpp_audiosink/src/main/jni/src/KodiTrueHdFfmpegMatPacker.cpp",
+      "local": "native/iec/upstream/mat/KodiTrueHdFfmpegMatPacker.cpp",
+      "sha256": "92fdc6ae584e125cdf2812e2432949cb85a98fa77d38224451f2f38fd116d776",
+      "git_blob_sha1": "fd0610f4870b5aedfd92a7ee6b54751badd8dac8",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "libraries/exoplayer_kodi_cpp_audiosink/src/main/jni/src/KodiTrueHdFfmpegMatPacker.h",
+      "local": "native/iec/upstream/mat/KodiTrueHdFfmpegMatPacker.h",
+      "sha256": "53d298e9037dd2df7b0dff0c5eceebaf86c523efacd45478f694ecb61876fc18",
+      "git_blob_sha1": "cd119df15c2ee72ae4a4a445a12092ffb57ad4f6",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "libraries/cpp_audiosink/kodi/xbmc/cores/AudioEngine/Utils/PackerMAT.cpp",
+      "local": "native/iec/upstream/mat/PackerMAT.cpp",
+      "sha256": "9fbbe4fb07093d9eec0d6156700458958847f1b6f7c23a21a5112bb7451e3af6",
+      "git_blob_sha1": "e6a5d621b3236ff64b7cf751f4d5743135748506",
+      "license": "GPL-2.0-or-later"
+    },
+    {
+      "path": "libraries/cpp_audiosink/kodi/xbmc/cores/AudioEngine/Utils/PackerMAT.h",
+      "local": "native/iec/upstream/mat/PackerMAT.h",
+      "sha256": "8982032533d26c80d2c7d17c00a775ac5bdb5b2987528afe44911e2df77631d1",
+      "git_blob_sha1": "476f049487d3c71bc5f242327a9cb2b468c773dd",
+      "license": "GPL-2.0-or-later"
+    },
+    {
+      "path": "libavformat/spdifenc.c",
+      "local": "native/iec/upstream/mat/ffmpeg8-spdifenc.c",
+      "commit": "7b78929e18a08e8874c15f9f448ce176b7c4ab26",
+      "repository": "https://github.com/johnneerdael/FFmpeg",
+      "sha256": "b46676e70e6f7c423be2fa4af61b0c651231057032b93d32bef576fdaad1c5a7",
+      "license": "LGPL-2.1-or-later"
+    },
+    {
+      "path": "ffmpeg-9.1/libavformat/spdifenc.c",
+      "local": "native/iec/upstream/mat/ffmpeg9-spdifenc.c",
+      "source_archive_sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
+      "sha256": "ef40f67ffc004a7e4174159afa22f8686165db4c1601c32cb44ab87514f0509b",
+      "license": "LGPL-2.1-or-later"
+    }
+  ],
+  "derivation": {
+    "KodiTrueHdFfmpegMatPacker.cpp": "57-192: marker insertion and input timing; adapted with explicit bounds, receipts and no silent timing correction",
+    "KodiTrueHdIecPipeline.cpp": "115-167,177-255: packet/backlog flow; replaced with explicit span ownership and bounded queues",
+    "ffmpeg8-spdifenc.c": "397-566: input timing, markers, placement and IEC geometry; retain FFmpeg attribution",
+    "ffmpeg9-spdifenc.c": "472-561,598-690: bounded major/restart and output_timing evidence; no automatic correction in first scope"
+  },
+  "notices": "Unmodified upstream snapshots are kept with their original notices. Project authored adaptation GPL-3.0-only.",
+  "unqualified": [
+    "CRC verification",
+    "Atmos/JOC",
+    "output-timing correction",
+    "finite-tail completion",
+    "Android route",
+    "physical output"
+  ],
+  "finite_tail_proposal": {
+    "url": "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24424.patch",
+    "patch4_from": "75679cb578d5d3cf8cd282592cbb0af5cf2707b0",
+    "author": "piotrasd <piotr.kasprzak@me.com>",
+    "date": "2026-09-09",
+    "signed_off_by": "piotrasd <piotr.kasprzak@me.com>",
+    "signature_note": "Signed-off-by is not a cryptographic signature; proposal not part of signed FFmpeg9.1.",
+    "license": "LGPL-2.1-or-later in inherited FFmpeg source context",
+    "full_series_sha256": "1cc0dde42ff9c32d9d8915b78f7dfd16d013fab2cd062755e3c469fbf9b43d27",
+    "full_series_artifact": "/Users/jneerdael/.codex/artifacts/android-usbdac/iec-mat-tail-20261128/pr24424-series.patch",
+    "patch4_local": "native/iec/upstream/mat/ffmpeg-pr24424-patch4.patch",
+    "patch4_bytes": 15226,
+    "patch4_sha256": "07c32362a2859bd730c9172d0bdb2a47dbe48109b7fdea4ff3c4e24a87f24dad",
+    "filtered_diff": "native/iec/patches/ffmpeg9-pr24424-mat-only.patch",
+    "filtered_diff_sha256": "10babc8d4622b0be258306e5c5fcb05c2c49a2f24b8d0c73d31974dce5d54b76",
+    "patched_spdifenc_sha256": "3c34d120902054e34287a4b842caaac048a28e4c6571f5644c9dbbcdf0328d1d",
+    "review": "Only patch4 libavformat/spdifenc.c hunks applied cleanly to signed FFmpeg9.1; previous DTS policy patches and all other files excluded. Candidate is host-only and not normative/receiver proof."
+  }
+}

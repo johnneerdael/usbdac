@@ -1,0 +1,33 @@
+--- a/libavformat/dsfdec.c
++++ b/libavformat/dsfdec.c
+@@ -45,7 +45,7 @@
+     AV_CHANNEL_LAYOUT_STEREO,
+     AV_CHANNEL_LAYOUT_SURROUND,
+     AV_CHANNEL_LAYOUT_QUAD,
+-    AV_CHANNEL_LAYOUT_4POINT0,
++    AV_CHANNEL_LAYOUT_3POINT1,
+     AV_CHANNEL_LAYOUT_5POINT0_BACK,
+     AV_CHANNEL_LAYOUT_5POINT1_BACK,
+ };
+@@ -69,7 +69,7 @@
+     DSFContext *dsf = s->priv_data;
+     AVIOContext *pb = s->pb;
+     AVStream *st;
+-    uint64_t id3pos;
++    uint64_t id3pos, sample_bits, valid_bytes;
+     unsigned int channel_type;
+     int channels;
+ 
+@@ -132,7 +132,11 @@
+     }
+     st->codecpar->format = AV_SAMPLE_FMT_DSD;
+ 
+-    dsf->audio_size = avio_rl64(pb) / 8 * st->codecpar->ch_layout.nb_channels;
++    sample_bits = avio_rl64(pb);
++    valid_bytes = sample_bits / 8 + !!(sample_bits % 8);
++    if (valid_bytes > INT64_MAX / st->codecpar->ch_layout.nb_channels)
++        return AVERROR_INVALIDDATA;
++    dsf->audio_size = valid_bytes * st->codecpar->ch_layout.nb_channels;
+     st->codecpar->block_align = avio_rl32(pb);
+     if (st->codecpar->block_align > INT_MAX / st->codecpar->ch_layout.nb_channels ||
+         st->codecpar->block_align <= 0) {

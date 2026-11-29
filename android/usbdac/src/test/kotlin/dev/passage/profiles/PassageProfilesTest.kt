@@ -135,6 +135,87 @@ class PassageProfilesTest {
     }
 
     @Test
+    fun playerProfileSeparatesIngestionFromUnknownPhysicalAcceptance() {
+        val target = FakeTarget(room = 3)
+        val output = PassageProfiles.wrap(target, stereo16(), enabledProfile())
+        output.enablePlayerControl()
+        val input = silence(8)
+        val result = output.processOwned(input)
+        assertEquals(8, result.consumedBytes)
+        assertNull(result.failure)
+        assertEquals(2L, result.progress.ingestedFrames)
+        assertNull(result.progress.physicallyAcceptedFrames)
+        assertEquals(0, output.writableBytes)
+        target.room = 100
+        output.pumpOwned(2)
+        assertEquals(8, target.received)
+        output.close()
+    }
+
+    @Test
+    fun playerProfileProcessesEachFrameOnceAcrossPartialWrites() {
+        fake.changeSamples = true
+        val target = FakeTarget(room = 4)
+        val output = PassageProfiles.wrap(target, stereo16(), enabledProfile())
+        output.enablePlayerControl()
+        val input = silence(8)
+        assertEquals(8, output.processOwned(input).consumedBytes)
+        assertEquals(1, fake.processCalls)
+        assertEquals(4, target.received)
+        output.pumpOwned(2)
+        assertEquals(1, fake.processCalls)
+        assertEquals(List(8) { 1.toByte() }, target.bytes)
+        output.close()
+    }
+
+    @Test
+    fun disabledPlayerProfilePreservesBytes() {
+        fake.changeSamples = true
+        val target = FakeTarget()
+        val output = PassageProfiles.wrap(target, stereo16(), enabledProfile().withEnabled(false))
+        output.enablePlayerControl()
+        val bytes = ByteBuffer.allocateDirect(8).apply { put(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)); flip() }
+        assertEquals(8, output.processOwned(bytes).consumedBytes)
+        assertEquals((1..8).map { it.toByte() }, target.bytes)
+        assertEquals(0, fake.processCalls)
+        output.close()
+    }
+
+    @Test
+    fun selectedAndroidOutputPumpsProfileWithoutUsbOwner() {
+        fake.changeSamples = true
+        val target = FakeTarget(room = 4)
+        val decision = dev.usbdac.OutputDecision(dev.usbdac.OutputKind.ANDROID_STANDARD, dev.usbdac.Guarantee.NONE,
+            "test", null, null, null, null, emptyList())
+        val selected = dev.usbdac.SelectedOutput(target, decision, stereo16(), null, null, null, {}, {})
+        val token = Any()
+        selected.reserveForPlayer(token)
+        selected.installPlayerPcmProfile(token, PlayerPcmProfileBinding(enabledProfile()))
+        assertEquals(8, selected.write(silence(8)))
+        assertEquals(4, target.received)
+        assertEquals(1, selected.playerProfileProgress()?.pendingFrames)
+        selected.pumpPlayerPcm(2)
+        assertEquals(List(8) { 1.toByte() }, target.bytes)
+        assertEquals(1, fake.processCalls)
+        selected.close()
+    }
+
+    @Test
+    fun disabledSelectedProfileLeavesOutputTransparent() {
+        val target = FakeTarget()
+        val decision = dev.usbdac.OutputDecision(dev.usbdac.OutputKind.ANDROID_STANDARD, dev.usbdac.Guarantee.NONE,
+            "test", null, null, null, null, emptyList())
+        val selected = dev.usbdac.SelectedOutput(target, decision, stereo16(), null, null, null, {}, {})
+        val token = Any()
+        selected.reserveForPlayer(token)
+        selected.installPlayerPcmProfile(token, PlayerPcmProfileBinding(enabledProfile().withEnabled(false)))
+        assertFalse(selected.hasPlayerPcmProfile())
+        assertEquals(8, selected.write(silence(8)))
+        assertEquals(0, fake.processCalls)
+        selected.close()
+    }
+
+    @Test
     fun drainWaitsForPendingAudioBeforeDrainingTheTarget() {
         val format = WriteFormat(48_000, 2, 2, 16, 48_000, StreamEncoding.PCM)
         val target = FakeTarget(room = 3)
@@ -292,6 +373,8 @@ class PassageProfilesTest {
 private class FakeBackend : ProfilesBackend {
     var lastOffset: Int = -1
     var lastCount: Int = -1
+    var changeSamples = false
+    var processCalls = 0
 
     override fun catalogVersion(): String = "test-1"
     override fun catalogCount(): Int = 1
@@ -316,6 +399,8 @@ private class FakeBackend : ProfilesBackend {
     override fun processorProcess(handle: Long, buffer: ByteBuffer, offset: Int, count: Int): Int {
         lastOffset = offset
         lastCount = count
+        processCalls++
+        if (changeSamples) repeat(count) { buffer.put(offset + it, (buffer.get(offset + it) + 1).toByte()) }
         return count
     }
     override fun processorReset(handle: Long): Unit = Unit
@@ -352,6 +437,7 @@ private class FakeBackend : ProfilesBackend {
 
 private class FakeTarget(var room: Int = Int.MAX_VALUE) : PcmOutput {
     var received: Int = 0
+    val bytes = mutableListOf<Byte>()
     var drainCalls: Int = 0
     var drained: Boolean = true
     private var closed = false
@@ -360,6 +446,8 @@ private class FakeTarget(var room: Int = Int.MAX_VALUE) : PcmOutput {
     override fun write(buffer: ByteBuffer): Int {
         if (closed || room <= 0) return 0
         val count = minOf(buffer.remaining(), room)
+        val copy = buffer.duplicate()
+        repeat(count) { bytes.add(copy.get()) }
         buffer.position(buffer.position() + count)
         received += count
         return count

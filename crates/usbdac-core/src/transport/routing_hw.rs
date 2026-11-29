@@ -3676,6 +3676,14 @@ pub(crate) fn apply_with_power_detailed(
                 control_timeout: Duration::from_secs(1),
             };
             verify_values(&snapshot.inventory, &mut io, &expected)?;
+            let affects_playback = edits.iter().any(|edit| {
+                edit.expected != edit.value
+                    && matches!(edit.key, ControlKey::Selector(_))
+                    && selector_may_use_playback(snapshot, edit.key)
+            });
+            let owner = context::current();
+            invalidate_layout_for_route(&mut owner.pcm_layout.lock(), affects_playback)
+                .map_err(RoutingSessionError::Session)?;
             if let Some(recorded) = originals.as_mut() {
                 for edit in edits {
                     if let Some(entry) = recorded.values.get_mut(&edit.key) {
@@ -3744,6 +3752,112 @@ fn attach_apply_report(
         error: Box::new(error),
         report: successful_report,
     })
+}
+
+// A selector can affect this pin only if its upstream graph can reach the
+// selected playback terminal. Unknown topology fails closed; a completely
+// traced capture-only graph does not consume the PCM receipt.
+fn selector_may_use_playback(snapshot: &RoutingSnapshot, key: ControlKey) -> bool {
+    let ControlKey::Selector(entity) = key else {
+        return false;
+    };
+    let candidate = SESSION_STATE
+        .lock()
+        .as_ref()
+        .and_then(|s| s.negotiated_layout_candidate.clone());
+    let Some(candidate) = candidate else {
+        return false;
+    };
+    let Some(terminal) = candidate.terminal_link else {
+        return true;
+    };
+    let Ok(interfaces) =
+        routing_interfaces_unambiguous(&snapshot.descriptors, &snapshot.device.claimed_interfaces)
+    else {
+        return true;
+    };
+    let controls: Vec<u8> = if candidate.is_uac1 {
+        interfaces.iter().filter_map(|(control, (protocol, descriptors))| {
+            if *protocol != 0 { return None; }
+            let headers: Vec<_> = descriptors.iter().filter(|d| d.len() >= 8 && d[1..3] == [0x24, 1]).collect();
+            matches!(headers.as_slice(), [header] if header.len() == 8 + usize::from(header[7]) && header[8..].contains(&candidate.interface_number)).then_some(*control)
+        }).collect()
+    } else {
+        scan::audio_functions(&snapshot.descriptors)
+            .into_iter()
+            .filter_map(|(control, ids)| {
+                ids.contains(&candidate.interface_number).then_some(control)
+            })
+            .collect()
+    };
+    let [control] = controls.as_slice() else {
+        return true;
+    };
+    if *control != entity.interface {
+        return false;
+    }
+    let Some((protocol, descriptors)) = interfaces.get(&entity.interface) else {
+        return true;
+    };
+    selector_sources_use_terminal(*protocol, descriptors, entity.id, terminal)
+}
+
+fn selector_sources_use_terminal(
+    protocol: u8,
+    descriptors: &[&[u8]],
+    selector_id: u8,
+    terminal: u8,
+) -> bool {
+    let nodes: BTreeMap<_, _> = descriptors
+        .iter()
+        .filter(|d| d.len() >= 4 && d[2] != 1)
+        .map(|d| (d[3], *d))
+        .collect();
+    let mut pending = vec![selector_id];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if id == terminal {
+            return true;
+        }
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(bytes) = nodes.get(&id) else {
+            return true;
+        };
+        let (mixer, selector, feature) = if protocol == 0x30 {
+            (5, 6, 7)
+        } else {
+            (4, 5, 6)
+        };
+        if bytes[2] == mixer || bytes[2] == selector {
+            let Some(&count) = bytes.get(4) else {
+                return true;
+            };
+            let Some(sources) = bytes.get(5..5 + usize::from(count)) else {
+                return true;
+            };
+            pending.extend_from_slice(sources);
+        } else if bytes[2] == feature {
+            let Some(&source) = bytes.get(4) else {
+                return true;
+            };
+            pending.push(source);
+        } else if bytes[2] != 2 {
+            return true;
+        }
+    }
+    false
+}
+
+fn invalidate_layout_for_route(
+    layout: &mut crate::pcm_layout::LayoutAuthority,
+    affects_playback: bool,
+) -> Result<(), Error> {
+    if affects_playback && layout.blocks_legacy() {
+        layout.transaction(true)?;
+    }
+    Ok(())
 }
 
 fn finish_route_transaction(
@@ -4004,6 +4118,23 @@ where
 mod tests {
     use super::*;
     use crate::routing::Entity;
+
+    #[test]
+    fn validated_playback_selector_retires_layout_but_capture_only_does_not() {
+        let input_playback: &[u8] = &[8, 0x24, 2, 1, 1, 1, 0, 0];
+        let input_capture: &[u8] = &[8, 0x24, 2, 2, 1, 2, 0, 0];
+        let selector: &[u8] = &[7, 0x24, 5, 3, 1, 2, 0];
+        let descriptors = [input_playback, input_capture, selector];
+        assert!(!selector_sources_use_terminal(0x20, &descriptors, 3, 1));
+        assert!(selector_sources_use_terminal(0x20, &descriptors, 3, 2));
+        let mut state = crate::pcm_layout::LayoutAuthority::default();
+        let generation = state.begin_strict(false).unwrap();
+        invalidate_layout_for_route(&mut state, false).unwrap();
+        state.admit(generation).unwrap();
+        invalidate_layout_for_route(&mut state, true).unwrap();
+        assert!(state.admit(generation).is_err());
+        assert!(state.blocks_legacy());
+    }
 
     #[test]
     fn route_transaction_outcomes_invalidate_only_when_hardware_may_change() {

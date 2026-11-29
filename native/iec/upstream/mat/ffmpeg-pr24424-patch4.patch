@@ -1,0 +1,425 @@
+From 75679cb578d5d3cf8cd282592cbb0af5cf2707b0 Mon Sep 17 00:00:00 2001
+From: piotrasd <piotr.kasprzak@me.com>
+Date: Wed, 9 Sep 2026 00:34:10 +0100
+Subject: [PATCH 4/4] avformat/spdifenc: preserve pending MAT data on
+ finalization
+
+Drain completed TrueHD/MLP MAT frames in FIFO order at trailer time.
+Then finish the active frame if it contains coded payload, using the
+existing marker and zero-fill layout and the same burst emission path.
+Do not emit an extra frame for a structural or padding-only buffer.
+
+Retain the current ready queue, seamless-branch timing handling and
+one-completed-MAT-per-input-packet behavior. Stop draining on output
+errors.
+
+Add API tests for empty, partial, exact and split frame endings, queued
+frames, both byte orders and finalization errors. Update the three
+TrueHD/MLP FATE references: each gains one 61440-byte final burst, with
+all previously emitted bytes unchanged.
+
+Signed-off-by: piotrasd <piotr.kasprzak@me.com>
+---
+ doc/muxers.texi                            |   4 +
+ libavformat/spdifenc.c                     | 135 ++++++++++++++++-----
+ libavformat/tests/spdif_muxer.c            | 129 ++++++++++++++++++++
+ tests/fate/spdif.mak                       |   6 +-
+ tests/ref/fate/spdif-mlp                   |   2 +-
+ tests/ref/fate/spdif-truehd                |   2 +-
+ tests/ref/fate/spdif-truehd-branch-padding |   2 +-
+ 7 files changed, 243 insertions(+), 37 deletions(-)
+
+diff --git a/doc/muxers.texi b/doc/muxers.texi
+index 572a10753b2..230f1dcb2a4 100644
+--- a/doc/muxers.texi
++++ b/doc/muxers.texi
+@@ -3756,6 +3756,10 @@ Specify whether to remove all fragments when finished. Default 0 (do not remove)
+ 
+ IEC 61937 muxer for encapsulating compressed audio bitstreams.
+ 
++For TrueHD and MLP, muxer finalization writes any queued complete MAT
++frames and completes the final partial MAT frame if coded payload remains.
++An empty input does not produce a MAT frame.
++
+ Coreless DTS-HD input requires type-IV output selected with
+ @option{dtshd_rate}. When using libavformat, provide a positive packet
+ duration in the stream time base that maps exactly to a supported carrier
+diff --git a/libavformat/spdifenc.c b/libavformat/spdifenc.c
+index 839557805d7..6089a76c8a9 100644
+--- a/libavformat/spdifenc.c
++++ b/libavformat/spdifenc.c
+@@ -98,6 +98,7 @@ typedef struct IEC61937Context {
+     uint16_t truehd_output_timing;  ///< expected output_timing for truehd restart headers
+     int truehd_output_timing_valid; ///< restart header output_timing has been read
+     int truehd_oi_delta;            ///< signed (output_timing-samples_per_frame)-input_timing
++    int truehd_active_has_payload;  ///< active MAT contains coded AU bytes (not markers/padding only)
+ 
+     /* AVOptions: */
+     int dtshd_rate;
+@@ -770,6 +771,7 @@ static int spdif_header_truehd(AVFormatContext *s, AVPacket *pkt)
+ 
+                 hd_buf = ctx->hd_buf[ctx->hd_buf_idx];
+                 ctx->hd_buf_filled = 0;
++                ctx->truehd_active_has_payload = 0;
+ 
+                 /* inter-frame gap has to be counted as well, add it */
+                 code_len_remaining += MAT_PKT_OFFSET - MAT_FRAME_SIZE;
+@@ -805,6 +807,7 @@ static int spdif_header_truehd(AVFormatContext *s, AVPacket *pkt)
+ 
+             memcpy(hd_buf + ctx->hd_buf_filled, dataptr, data_to_insert);
+             ctx->hd_buf_filled += data_to_insert;
++            ctx->truehd_active_has_payload = 1;
+             dataptr += data_to_insert;
+             data_remaining -= data_to_insert;
+         }
+@@ -880,40 +883,10 @@ static av_always_inline void spdif_put_16(IEC61937Context *ctx,
+         avio_wl16(pb, val);
+ }
+ 
+-static int spdif_write_packet(struct AVFormatContext *s, AVPacket *pkt)
++static int spdif_write_burst(AVFormatContext *s)
+ {
+     IEC61937Context *ctx = s->priv_data;
+-    int ret, padding;
+-
+-    ctx->out_buf = pkt->data;
+-    ctx->out_bytes = pkt->size;
+-    ctx->length_code = FFALIGN(pkt->size, 2) << 3;
+-    ctx->use_preamble = 1;
+-    ctx->extra_bswap = 0;
+-
+-    ret = ctx->header_info(s, pkt);
+-    if (ret < 0)
+-        return ret;
+-
+-    if (ctx->header_info == spdif_header_truehd) {
+-        /* TrueHD may complete more than one MAT buffer in one AVPacket.  At
+-         * most, write one completed buffer per AVPacket.
+-         */
+-        int ready_idx;
+-
+-        if (!ctx->hd_buf_ready_count)
+-            return 0;
+-
+-        ready_idx = ctx->hd_buf_next_ready_idx;
+-        ctx->hd_buf_next_ready_idx = truehd_next_mat_buffer(ctx->hd_buf_next_ready_idx);
+-        ctx->hd_buf_ready_count--;
+-
+-        ctx->out_buf     = ctx->hd_buf[ready_idx];
+-        ctx->out_bytes   = MAT_FRAME_SIZE;
+-        ctx->data_type   = IEC61937_TRUEHD;
+-        ctx->length_code = MAT_FRAME_SIZE;
+-        ctx->pkt_offset  = MAT_PKT_OFFSET;
+-    }
++    int padding;
+ 
+     if (!ctx->pkt_offset)
+         return 0;
+@@ -950,7 +923,102 @@ static int spdif_write_packet(struct AVFormatContext *s, AVPacket *pkt)
+     av_log(s, AV_LOG_DEBUG, "type=%x len=%i pkt_offset=%i\n",
+            ctx->data_type, ctx->out_bytes, ctx->pkt_offset);
+ 
+-    return 0;
++    return s->pb->error < 0 ? s->pb->error : 0;
++}
++
++/**
++ * Emit the oldest completed TrueHD MAT buffer as one IEC 61937 burst.
++ */
++static int truehd_write_ready_burst(AVFormatContext *s)
++{
++    IEC61937Context *ctx = s->priv_data;
++    int ready_idx;
++
++    if (!ctx->hd_buf_ready_count)
++        return 0;
++
++    ready_idx = ctx->hd_buf_next_ready_idx;
++    ctx->hd_buf_next_ready_idx = truehd_next_mat_buffer(ctx->hd_buf_next_ready_idx);
++    ctx->hd_buf_ready_count--;
++
++    ctx->out_buf      = ctx->hd_buf[ready_idx];
++    ctx->out_bytes    = MAT_FRAME_SIZE;
++    ctx->data_type    = IEC61937_TRUEHD;
++    ctx->length_code  = MAT_FRAME_SIZE;
++    ctx->pkt_offset   = MAT_PKT_OFFSET;
++    ctx->use_preamble = 1;
++    ctx->extra_bswap  = 0;
++
++    return spdif_write_burst(s);
++}
++
++
++static int spdif_write_packet(AVFormatContext *s, AVPacket *pkt)
++{
++    IEC61937Context *ctx = s->priv_data;
++    int ret;
++
++    ctx->out_buf = pkt->data;
++    ctx->out_bytes = pkt->size;
++    ctx->length_code = FFALIGN(pkt->size, 2) << 3;
++    ctx->use_preamble = 1;
++    ctx->extra_bswap = 0;
++
++    ret = ctx->header_info(s, pkt);
++    if (ret < 0)
++        return ret;
++
++    if (ctx->header_info == spdif_header_truehd) {
++        /* TrueHD may complete more than one MAT buffer in one AVPacket.  At
++         * most, write one completed buffer per AVPacket; the trailer drains
++         * any remainder.
++         */
++        if (!ctx->hd_buf_ready_count)
++            return 0;
++        return truehd_write_ready_burst(s);
++    }
++
++    return spdif_write_burst(s);
++}
++
++static int spdif_write_trailer(AVFormatContext *s)
++{
++    IEC61937Context *ctx = s->priv_data;
++    uint8_t *hd_buf;
++    int ret;
++
++    if (ctx->header_info != spdif_header_truehd)
++        return 0;
++
++    while (ctx->hd_buf_ready_count) {
++        ret = truehd_write_ready_burst(s);
++        if (ret < 0)
++            return ret;
++    }
++
++    /* A new active buffer can contain only markers and timing padding. */
++    if (!ctx->truehd_active_has_payload)
++        return 0;
++
++    hd_buf = ctx->hd_buf[ctx->hd_buf_idx];
++    for (int i = 0; i < FF_ARRAY_ELEMS(mat_codes); i++) {
++        if (ctx->hd_buf_filled > mat_codes[i].pos)
++            continue;
++        memset(hd_buf + ctx->hd_buf_filled, 0,
++               mat_codes[i].pos - ctx->hd_buf_filled);
++        memcpy(hd_buf + mat_codes[i].pos, mat_codes[i].code, mat_codes[i].len);
++        ctx->hd_buf_filled = mat_codes[i].pos + mat_codes[i].len;
++    }
++
++    if (ctx->hd_buf_filled != MAT_FRAME_SIZE)
++        return AVERROR_BUG;
++
++    ret = truehd_enqueue_mat(s);
++    if (ret < 0)
++        return ret;
++    ctx->hd_buf_filled = 0;
++    ctx->truehd_active_has_payload = 0;
++    return truehd_write_ready_burst(s);
+ }
+ 
+ const FFOutputFormat ff_spdif_muxer = {
+@@ -963,6 +1031,7 @@ const FFOutputFormat ff_spdif_muxer = {
+     .p.subtitle_codec  = AV_CODEC_ID_NONE,
+     .write_header      = spdif_write_header,
+     .write_packet      = spdif_write_packet,
++    .write_trailer     = spdif_write_trailer,
+     .deinit            = spdif_deinit,
+     .p.flags           = AVFMT_NOTIMESTAMPS,
+     .p.priv_class      = &spdif_class,
+diff --git a/libavformat/tests/spdif_muxer.c b/libavformat/tests/spdif_muxer.c
+index a3f8a09bf19..a2c0b32f0f3 100644
+--- a/libavformat/tests/spdif_muxer.c
++++ b/libavformat/tests/spdif_muxer.c
+@@ -30,6 +30,25 @@
+     fprintf(stderr, "line %d: %s\n", __LINE__, #c); exit(1); \
+ } } while (0)
+ 
++#define MAT_BYTES 61424
++#define BURST_BYTES 61440
++#define BODY_BYTES (MAT_BYTES - 20 - 12 - 16)
++
++/* These synthetic headers exercise muxing, not audio decoding. */
++static void make_au(uint8_t *p, int size, int timing, int major)
++{
++    for (int i = 0; i < size; i++)
++        p[i] = (i * 17 + 37) & 255;
++    AV_WB16(p, size / 2);
++    AV_WB16(p + 2, timing);
++    if (major) {
++        AV_WB32(p + 4, major == 2 ? 0xf8726fbb : 0xf8726fba);
++        p[8] = p[9] = 0;
++        if (size > 20)
++            p[20] = 0; /* No restart header to parse in this synthetic AU. */
++    }
++}
++
+ static AVFormatContext *open_mux(enum AVCodecID codec, AVRational tb,
+                                  int rate, int strict, int be)
+ {
+@@ -180,12 +199,122 @@ static void test_dts(void)
+     }
+ }
+ 
++/* Check complete bursts and return the ordered bytes between MAT markers. */
++static uint8_t *mat_body(uint8_t *out, int size, int be, int count)
++{
++    static const uint8_t start[] = {
++        0x07, 0x9e, 0, 3, 0x84, 1, 1, 1, 0x80, 0,
++        0x56, 0xa5, 0x3b, 0xf4, 0x81, 0x83, 0x49, 0x80, 0x77, 0xe0
++    };
++    static const uint8_t middle[] = {
++        0xc3, 0xc1, 0x42, 0x49, 0x3b, 0xfa, 0x82, 0x83, 0x49, 0x80, 0x77, 0xe0
++    };
++    static const uint8_t end[] = {
++        0xc3, 0xc2, 0xc0, 0xc4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x97, 0x11
++    };
++    uint8_t *body;
++    CHECK(size == count * BURST_BYTES);
++    body = av_malloc(count * BODY_BYTES);
++    CHECK(body);
++    if (!be)
++        unswap(out, size);
++    for (int n = 0; n < count; n++) {
++        uint8_t *p = out + n * BURST_BYTES, *m = p + 8;
++        CHECK(AV_RB16(p) == 0xf872 && AV_RB16(p + 2) == 0x4e1f);
++        CHECK(AV_RB16(p + 4) == 0x16 && AV_RB16(p + 6) == MAT_BYTES);
++        CHECK(!memcmp(m, start, sizeof(start)));
++        CHECK(!memcmp(m + 30708, middle, sizeof(middle)));
++        CHECK(!memcmp(m + 61408, end, sizeof(end)));
++        memcpy(body + n * BODY_BYTES, m + 20, 30688);
++        memcpy(body + n * BODY_BYTES + 30688, m + 30720, 30688);
++        for (int i = 8 + MAT_BYTES; i < BURST_BYTES; i++)
++            CHECK(!p[i]);
++    }
++    return body;
++}
++
++static int fail_write(void *opaque, const uint8_t *buf, int size)
++{
++    return AVERROR(EIO);
++}
++
++static void test_mat(void)
++{
++    uint8_t *au = av_malloc(BODY_BYTES + 128), *out, *body;
++    AVFormatContext *s;
++    int size;
++    CHECK(au);
++    s = open_mux(AV_CODEC_ID_TRUEHD, (AVRational){1, 48000}, 0, -1, 0);
++    CHECK(close_mux(s, &out) == 0);
++    av_free(out);
++
++    /* End before/after the middle marker, at completion, and across a MAT. */
++    for (int n = 0; n < 6; n++) {
++        static const int sizes[] = { 48, 30688, 30700, BODY_BYTES - 2,
++                                     BODY_BYTES, BODY_BYTES + 128 };
++        int au_size = sizes[n];
++        int count = au_size > BODY_BYTES ? 2 : 1;
++        make_au(au, au_size, 0, 1);
++        for (int be = 0; be < 2; be++) {
++            s = open_mux(AV_CODEC_ID_TRUEHD, (AVRational){1, 48000}, 0, -1, be);
++            CHECK(append(s, au, au_size, 0) >= 0);
++            size = close_mux(s, &out);
++            body = mat_body(out, size, be, count);
++            CHECK(!memcmp(body, au, au_size));
++            for (int i = au_size; i < count * BODY_BYTES; i++)
++                CHECK(!body[i]);
++            av_free(body);
++            av_free(out);
++        }
++    }
++
++    /* One packet creates two complete MATs. Preserve FIFO order at EOF. */
++    make_au(au, 16, 0, 1);
++    s = open_mux(AV_CODEC_ID_TRUEHD, (AVRational){1, 48000}, 0, -1, 0);
++    CHECK(append(s, au, 16, 0) >= 0);
++    make_au(au + 16, 16, 1920, 0);
++    CHECK(append(s, au + 16, 16, 0) >= 0);
++    size = close_mux(s, &out);
++    body = mat_body(out, size, 0, 3);
++    CHECK(!memcmp(body, au, 16));
++    CHECK(!memcmp(body + 2 * BODY_BYTES, au + 16, 16));
++    for (int i = 16; i < 2 * BODY_BYTES; i++)
++        CHECK(!body[i]);
++    av_free(body);
++    av_free(out);
++
++    make_au(au, 32, 0, 2);
++    s = open_mux(AV_CODEC_ID_MLP, (AVRational){1, 48000}, 0, -1, 0);
++    CHECK(append(s, au, 32, 0) >= 0);
++    size = close_mux(s, &out);
++    body = mat_body(out, size, 0, 1);
++    CHECK(!memcmp(body, au, 32));
++    av_free(body);
++    av_free(out);
++
++    /* A failed output must not be reported as successful finalization. */
++    s = open_mux(AV_CODEC_ID_TRUEHD, (AVRational){1, 48000}, 0, -1, 0);
++    CHECK(avio_close_dyn_buf(s->pb, &out) == 0);
++    av_free(out);
++    s->pb = avio_alloc_context(av_malloc(4096), 4096, 1, NULL, NULL, fail_write, NULL);
++    CHECK(s->pb && s->pb->buffer);
++    make_au(au, 48, 0, 1);
++    CHECK(append(s, au, 48, 0) >= 0);
++    CHECK(av_write_trailer(s) == AVERROR(EIO));
++    av_freep(&s->pb->buffer);
++    avio_context_free(&s->pb);
++    avformat_free_context(s);
++    av_free(au);
++}
++
+ int main(int argc, char **argv)
+ {
+     av_log_set_level(AV_LOG_QUIET);
+     CHECK(argc == 2);
+     if (!strcmp(argv[1], "dts"))
+         test_dts();
++    else if (!strcmp(argv[1], "mat"))
++        test_mat();
+     else
+         CHECK(0);
+     return 0;
+diff --git a/tests/fate/spdif.mak b/tests/fate/spdif.mak
+index 9d48ce27473..805baf6ac79 100644
+--- a/tests/fate/spdif.mak
++++ b/tests/fate/spdif.mak
+@@ -1,9 +1,13 @@
+-FATE_SPDIF_API-$(CONFIG_SPDIF_MUXER) += fate-spdif-dts-api
++FATE_SPDIF_API-$(CONFIG_SPDIF_MUXER) += fate-spdif-dts-api fate-spdif-truehd-api
+ 
+ fate-spdif-dts-api: libavformat/tests/spdif_muxer$(EXESUF)
+ fate-spdif-dts-api: CMD = run libavformat/tests/spdif_muxer$(EXESUF) dts
+ fate-spdif-dts-api: CMP = null
+ 
++fate-spdif-truehd-api: libavformat/tests/spdif_muxer$(EXESUF)
++fate-spdif-truehd-api: CMD = run libavformat/tests/spdif_muxer$(EXESUF) mat
++fate-spdif-truehd-api: CMP = null
++
+ FATE-$(CONFIG_AVFORMAT) += $(FATE_SPDIF_API-yes)
+ 
+ # This pads the AAC frames to 16 bit words (the actual size is
+diff --git a/tests/ref/fate/spdif-mlp b/tests/ref/fate/spdif-mlp
+index 20dfcb1bb89..c488dec0bb8 100644
+--- a/tests/ref/fate/spdif-mlp
++++ b/tests/ref/fate/spdif-mlp
+@@ -1 +1 @@
+-6deb20b45c83b0edce9b91a44a76137c
++58ed597d82e85a0410045700c90d259a
+diff --git a/tests/ref/fate/spdif-truehd b/tests/ref/fate/spdif-truehd
+index 5bb0f0ed5bb..4f8ed3f47c6 100644
+--- a/tests/ref/fate/spdif-truehd
++++ b/tests/ref/fate/spdif-truehd
+@@ -1 +1 @@
+-ed9617614478a05b3f94a74d3f1061d9
++7493a44de65d88c353f7b16de44fc2e2
+diff --git a/tests/ref/fate/spdif-truehd-branch-padding b/tests/ref/fate/spdif-truehd-branch-padding
+index 688606cbfc4..db2bd43171f 100644
+--- a/tests/ref/fate/spdif-truehd-branch-padding
++++ b/tests/ref/fate/spdif-truehd-branch-padding
+@@ -1 +1 @@
+-08e36c5ef0cc54e48eb2cc7a898e72c4
++6e8b4d1910feac95f3658a232e5c4a32
+-- 
+2.54.1
+

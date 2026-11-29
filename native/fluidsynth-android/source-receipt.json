@@ -1,0 +1,15 @@
+{
+  "scope": "unvalidated Android private build inputs; not a release receipt",
+  "fluid_commit": "cd8b576ae6d33b805378356e5b33ec9f9c5b2e1b",
+  "fluid_archive_sha256": "2a0ddb3563ae72830f0020923186e505260544031a285cc37699833eb9908813",
+  "gcem_commit": "012ae73c6d0a2cb09ffe86475f5c6fba3926e200",
+  "gcem_archive_sha256": "28159274c54e9640354852e172d10d88eb159f4e7f2fea42edbcd20105ed3526",
+  "private_patch_sha256": "d287c8faf25c0280efd8c11b795c82ee76d10a3edcc79702f6a2ec5d04c0ef2d",
+  "font_sha256": "ee51d2c4b1525e70f19a45909c4fd7a2e26d91d115fa89dbf5a6bc413d8b9bf3",
+  "font_bytes": 215614036,
+  "accepted_host_receipt_sha256": "6768f40fbed7d16fc671d32ea40275741ac6e9eb3dc69ef3127a940658210c11",
+  "accepted_host_owner_sha256": "aed267e6c1bf4d8f3f1ec457e09475d85f444da3882ae498eed6d833ea2b7b5a",
+  "accepted_host_smf0_sha256": "0899f7bdade9e07ecb85767521332266f85acfa64a59ad58f731a6d3e17cf009",
+  "signature": "No archive or asset signature newly verified",
+  "release_input_retention": "Pending separately approved durable versioned release asset"
+}

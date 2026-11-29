@@ -35,6 +35,11 @@ pub enum ChannelPosition {
     BottomCenter,
     BackLeftOfCenter,
     BackRightOfCenter,
+    SurroundDirectLeft,
+    SurroundDirectRight,
+    WideLeft,
+    WideRight,
+    LowFrequency2,
     /// ADC3 HC information segment, preserving relationship, purpose and group.
     Adc3Information {
         purpose: u8,

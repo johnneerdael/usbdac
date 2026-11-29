@@ -1,0 +1,3 @@
+-keep class dev.usbdac.formats.openmpt.OpenMptNativeInput { native <methods>; }
+-keepclassmembers class dev.usbdac.formats.openmpt.OpenMptNativeIo { *; }
+-keep class dev.usbdac.formats.openmpt.OpenMptException { <init>(java.lang.String); }

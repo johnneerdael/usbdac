@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "scope": "coded byte and source PCM integrity only; no MAT decoder or receiver claim",
+  "streams": {
+    "mlp": {
+      "coded_sha256": "3a4cdfa2a899d8e017bdf3d8330e4d00ab49b70878d49dfe2e69d032bdbbc0f8",
+      "covered_source_bytes": 266612,
+      "decode_command": [
+        "/private/tmp/usbdac-tail-3b-81TENUNi/ffmpeg/build/ffmpeg_g",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "mlp",
+        "-i",
+        "/private/tmp/usbdac-tail-3b-81TENUNi/candidate/mlp-recovered.bin",
+        "-map",
+        "0:a:0",
+        "-c:a",
+        "pcm_s16le",
+        "-f",
+        "s16le",
+        "/private/tmp/usbdac-tail-3b-81TENUNi/candidate/mlp-recovered.pcm"
+      ],
+      "decoded_pcm_bytes": 384000,
+      "decoded_pcm_sha256": "e6dc90b344f244f794bfe6c6f12246083cfddccce5182a972e65b45b262c3d35"
+    },
+    "truehd": {
+      "coded_sha256": "74f082db708ebdd084d1e54aa827ec601319b31b2ec79b6a34ab06dfab2364f9",
+      "covered_source_bytes": 266612,
+      "decode_command": [
+        "/private/tmp/usbdac-tail-3b-81TENUNi/ffmpeg/build/ffmpeg_g",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "truehd",
+        "-i",
+        "/private/tmp/usbdac-tail-3b-81TENUNi/candidate/truehd-recovered.bin",
+        "-map",
+        "0:a:0",
+        "-c:a",
+        "pcm_s16le",
+        "-f",
+        "s16le",
+        "/private/tmp/usbdac-tail-3b-81TENUNi/candidate/truehd-recovered.pcm"
+      ],
+      "decoded_pcm_bytes": 384000,
+      "decoded_pcm_sha256": "e6dc90b344f244f794bfe6c6f12246083cfddccce5182a972e65b45b262c3d35"
+    }
+  }
+}

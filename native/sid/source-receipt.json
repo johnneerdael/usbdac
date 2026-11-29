@@ -1,0 +1,1645 @@
+{
+  "distribution_license_choice": "GPL-3.0-only project with upstream GPL-2.0-or-later grants; preserve all original notices",
+  "generated_6502": {
+    "src/psiddrv.bin": {
+      "bytes": 1740,
+      "provenance": "Publisher release archive; generated from corresponding upstream assembler source. Independent regeneration not performed.",
+      "sha256": "e3e9c53867a2af69ad0654aafe50a2a006fb77a98470598e6b1142f2acc088c7"
+    },
+    "src/sidtune/sidplayer1.bin": {
+      "bytes": 19500,
+      "provenance": "Publisher release archive; generated from corresponding upstream assembler source. Independent regeneration not performed.",
+      "sha256": "8b97065f523fb3402ef0a5646b71802a9fa193c20ed54d9fac548d8449d346d3"
+    },
+    "src/sidtune/sidplayer2.bin": {
+      "bytes": 19578,
+      "provenance": "Publisher release archive; generated from corresponding upstream assembler source. Independent regeneration not performed.",
+      "sha256": "2af3606b95759d998a2558fffb4e8a97a5fc0133b606db93d546168f7553f05c"
+    }
+  },
+  "generated_6502_note": "Raw upstream inventory only; Sidplayer files are excluded from the sanitized product. Retained PSID driver identities are recorded in player-source-manifest.json.",
+  "inventory": {
+    "libresidfp-1.3.0.tar.gz": {
+      "AUTHORS": {
+        "bytes": 278,
+        "sha256": "4056269080affa223368d11d7909c5b1f55aad9648ebb899883c6ce39b673372"
+      },
+      "COPYING": {
+        "bytes": 18092,
+        "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+      },
+      "Doxyfile.in": {
+        "bytes": 133573,
+        "sha256": "b2f2d83f65bdad27db4ca5becd45343dee4bb10cb26316ea4d90f51f4d45b3cc"
+      },
+      "Makefile.am": {
+        "bytes": 2557,
+        "sha256": "57973c6e69352723baadea757c6d76bab35abbd6c17bd5c9497e8a2cf62681fb"
+      },
+      "Makefile.in": {
+        "bytes": 77599,
+        "sha256": "db6946db06b24898ae7b68a97a8a59eefe01ab14969eab75f491b2fd5e6cedd6"
+      },
+      "NEWS.md": {
+        "bytes": 1670,
+        "sha256": "309940401f0ca0392ac8a4896e36a95b94fbcfd5b79af4e2fc23bc14b1a2c02a"
+      },
+      "README.md": {
+        "bytes": 3548,
+        "sha256": "725b97e262784c1bc7f82229ae411a175694c34b40d205c8b636fb64efd443ba"
+      },
+      "aclocal.m4": {
+        "bytes": 43768,
+        "sha256": "113b8fb5330d54a156d158c7d797e4b7b1188589f77c70050a784cbfca8673ab"
+      },
+      "build-aux/compile": {
+        "bytes": 7400,
+        "sha256": "c207b390aac6323062b982214a6c63448e53e6911107993abe96f35fe7a30a18"
+      },
+      "build-aux/config.guess": {
+        "bytes": 49482,
+        "sha256": "cf610daf8afdedbf2110abd79bdd4121d59080cab5ec46deaf67f97273bb6bda"
+      },
+      "build-aux/config.sub": {
+        "bytes": 35406,
+        "sha256": "deb02c26f43b2ea64276c9ede77ec0f53d08e6256710f3c0a12275712085c348"
+      },
+      "build-aux/depcomp": {
+        "bytes": 23568,
+        "sha256": "e44b49f71b265788187993090027193a6cd2b4718f9aa7be34412f537bce6873"
+      },
+      "build-aux/install-sh": {
+        "bytes": 15358,
+        "sha256": "3d7488bebd0cfc9b5c440c55d5b44f1c6e2e3d3e19894821bae4a27f9307f1d2"
+      },
+      "build-aux/ltmain.sh": {
+        "bytes": 333053,
+        "sha256": "579a1445e6a9a8b0809a44aa9f908387d4a43a2a440c9b84ea979f2b4f17816c"
+      },
+      "build-aux/missing": {
+        "bytes": 6878,
+        "sha256": "a9865db4f39574ff128c0312c367f070d20f81847817021ecce95fd70a610c9d"
+      },
+      "build-aux/test-driver": {
+        "bytes": 4879,
+        "sha256": "08ff8986c3a0ce8bf32d25ec7e4752ffbce9c89589f018836c97a08b6573ac2c"
+      },
+      "configure": {
+        "bytes": 743845,
+        "sha256": "8f838256e2521c0ec2fb60ae525c60ce7eca4a9ed689078d0a755447c79e880d"
+      },
+      "configure.ac": {
+        "bytes": 5951,
+        "sha256": "59ad7c4a02a7b8baacae16d33bb4d5ce2c54ee4715497fc0ac61eea8fbc60509"
+      },
+      "docs/mainpage.dox": {
+        "bytes": 1279,
+        "sha256": "848d13d30112a905402c87716ffb32384cf0475dcc9c68c270c73b82cf72477f"
+      },
+      "libresidfp.pc.in": {
+        "bytes": 223,
+        "sha256": "bf146b535df09d9f675a17c34bc0ef28a953a795651e7c98066044f942d38129"
+      },
+      "m4/ax_append_compile_flags.m4": {
+        "bytes": 1765,
+        "sha256": "ecbcac20f9872c57e7615d57874b3798b809288a48602b790b2977446e272323"
+      },
+      "m4/ax_append_flag.m4": {
+        "bytes": 1552,
+        "sha256": "392cb0e965351b1d6a9847cf165dc4092fb1853fd63dbe010ac8b21c286f5e16"
+      },
+      "m4/ax_check_compile_flag.m4": {
+        "bytes": 2480,
+        "sha256": "be21ce9e7bdc5826e00709d4163cd7bf46faff8a0fae3fcfa86b1ee17a18ea6e"
+      },
+      "m4/ax_cxx_compile_stdcxx.m4": {
+        "bytes": 23061,
+        "sha256": "8eda66b2f8ae37847e1890cf5d26beea988a5638487ef0eab9d4f489d294e9d4"
+      },
+      "m4/ax_pthread.m4": {
+        "bytes": 22556,
+        "sha256": "4fa6c352f1fb33147947ead61f9b12537f3d146ce068c003552d3b9582a7a406"
+      },
+      "m4/ax_require_defined.m4": {
+        "bytes": 1218,
+        "sha256": "d870b21e817747c6a61a9dd72e06ea45f87e012c7a1a9aa5ff90cd3af89b3774"
+      },
+      "m4/libtool.m4": {
+        "bytes": 308138,
+        "sha256": "38a99c1d5072c1e0e1f45da415d39143d529b1052b73a60477e1bd6badf7e99f"
+      },
+      "m4/ltoptions.m4": {
+        "bytes": 14525,
+        "sha256": "f3d4ed0426501308028dd7690cf343cb280479d637a2ebee6c289ec2e708df3b"
+      },
+      "m4/ltsugar.m4": {
+        "bytes": 4395,
+        "sha256": "0896f153a5a40546566028a4272642ae291532f3e65c25fcae950c8812b8c265"
+      },
+      "m4/ltversion.m4": {
+        "bytes": 714,
+        "sha256": "2a6baf40b64f34234e0b76c7ff62b01a1f6bbf60089f4f74506b49f800ffaf9e"
+      },
+      "m4/lt~obsolete.m4": {
+        "bytes": 6151,
+        "sha256": "8533006830e1ea9625fc5e4c060e653eedf9d5464a9b2f5f494244ee272e2e2f"
+      },
+      "m4/sid_x86_simd_supports.m4": {
+        "bytes": 1366,
+        "sha256": "725afa9827bef55303b3534ad3347ec04451632372c3a32471b14ba11807b478"
+      },
+      "src/Dac.cpp": {
+        "bytes": 4221,
+        "sha256": "a96e9a23735e8577eeaef77e704968c65c37797c311c44bd2037fa653f91c50c"
+      },
+      "src/Dac.h": {
+        "bytes": 3780,
+        "sha256": "e4b3c70850608006dc7a476852446f1b404b237e6a1ce4867fa176207adf896b"
+      },
+      "src/EnvelopeGenerator.cpp": {
+        "bytes": 4070,
+        "sha256": "a7fd4a7bb9e46a89cb00c9f2042fb4f483ef12c08dd665e21cd8d84335df621c"
+      },
+      "src/EnvelopeGenerator.h": {
+        "bytes": 10585,
+        "sha256": "43eab9e80676351227599c7d6abcff15252d46b937fab71a942d9d143c19bed9"
+      },
+      "src/ExternalFilter.cpp": {
+        "bytes": 2206,
+        "sha256": "406c1c38f2362195403a112b6ff18e59ddcbb325cce00f2bc93a8c1f3c5f5b14"
+      },
+      "src/ExternalFilter.h": {
+        "bytes": 4797,
+        "sha256": "25a162002378fdefaf67bd37d77f97bf40fb209798639859cb143d862dbc01d3"
+      },
+      "src/Filter.cpp": {
+        "bytes": 3579,
+        "sha256": "c5c91ae83413b114f835e1ac92414603bfd1bb79e3050a896f2b4c02a2507f65"
+      },
+      "src/Filter.h": {
+        "bytes": 6275,
+        "sha256": "c33e8b5803a0caba4514e387125f620aeaa31ed6e8fe46f919bfdafb4583589c"
+      },
+      "src/Filter6581.cpp": {
+        "bytes": 1446,
+        "sha256": "77ee7acfacde7dfad6a1eeb976f0576a2b3693244a270480df9e2e24f3aca353"
+      },
+      "src/Filter6581.h": {
+        "bytes": 14183,
+        "sha256": "9021e870a60d8f82d5f0d1211a1afce765d9fa0d70b92a404084eb09ecdf0133"
+      },
+      "src/Filter8580.cpp": {
+        "bytes": 1887,
+        "sha256": "9daad5d28b19022a4dabe0163bdab10e0b984556f4b834778e72c61d49063997"
+      },
+      "src/Filter8580.h": {
+        "bytes": 11668,
+        "sha256": "9513ec81a09b148f837ced8f31934fe54bb6c573fc68ba447e10e8b0542121ec"
+      },
+      "src/FilterModelConfig.cpp": {
+        "bytes": 2748,
+        "sha256": "47d87616f0e43aa1843aa3509e0eb2c8182df523ece003629e1ae06fc2b26430"
+      },
+      "src/FilterModelConfig.h": {
+        "bytes": 9187,
+        "sha256": "e112335f6903719cc4fcbdf10ad1043492a4360fbbc08da6b07ffb3601b4b547"
+      },
+      "src/FilterModelConfig6581.cpp": {
+        "bytes": 8670,
+        "sha256": "f16c80f2e36fd526a820191151804a5c9800e814f383d1827771141d455cb7de"
+      },
+      "src/FilterModelConfig6581.h": {
+        "bytes": 3661,
+        "sha256": "50c1925773942642240387b239555177456a9f4907fb575dcbdec99910f3bd07"
+      },
+      "src/FilterModelConfig8580.cpp": {
+        "bytes": 5759,
+        "sha256": "5c5540068ebbdadc3c6685b7b4ef727ba228b5445000d6f6f3483cee49df3e6f"
+      },
+      "src/FilterModelConfig8580.h": {
+        "bytes": 2018,
+        "sha256": "cfbdb260a093c05a68267f0f2c239912b1e0c0325a8d730c3ef464fe8ffcff97"
+      },
+      "src/Integrator.h": {
+        "bytes": 1342,
+        "sha256": "05c152e896fd0508a4008d70434a06971a419cd907836b20ba8467f3ba6a703c"
+      },
+      "src/Integrator6581.cpp": {
+        "bytes": 3337,
+        "sha256": "e59e2e461f4660db06b1d1c400dcca9d6e41d559e51668a9dfdd0cda6162c42b"
+      },
+      "src/Integrator6581.h": {
+        "bytes": 6766,
+        "sha256": "6b604f8f4e261f6f15ed0cc3e8b7b1fa4a2f3645f09e2705470726aeb166831b"
+      },
+      "src/Integrator8580.cpp": {
+        "bytes": 1694,
+        "sha256": "ba779f697d00e904e31f3d29b161561b890f49d90f2211eb58f840aac09a0662"
+      },
+      "src/Integrator8580.h": {
+        "bytes": 2677,
+        "sha256": "347851c3194188976f78914fc0aaff8a3c0f39312b8f6ae74d79badce765178d"
+      },
+      "src/Limiter.h": {
+        "bytes": 2155,
+        "sha256": "565103b3847ad1917ee53cc1ed9401228d76cf857b8c186c86a487b9040fa567"
+      },
+      "src/Noise.h": {
+        "bytes": 1649,
+        "sha256": "fc1bc6b7c5d4aa09f5c2e7e610ac480a0ffd381aa5d43beb54551342631f2ce2"
+      },
+      "src/OpAmp.cpp": {
+        "bytes": 2369,
+        "sha256": "f9598b191414d25698341b891b5040f1b910b0b204944fef429dd80765009182"
+      },
+      "src/OpAmp.h": {
+        "bytes": 3074,
+        "sha256": "0e30e5c57e014afa82d0ed13b56a652176d967259a7c2b70d95a4ea667ab25bc"
+      },
+      "src/SID.cpp": {
+        "bytes": 16842,
+        "sha256": "6a9a4eacc5d18bdb1466a26fd10550650184a80c37d241b0f5479ccbee1e85b9"
+      },
+      "src/SID.h": {
+        "bytes": 12584,
+        "sha256": "9e61c8f71eb293bcb871637fee005e6f78eecb1c29403efad863499d5875d66c"
+      },
+      "src/Spline.cpp": {
+        "bytes": 3333,
+        "sha256": "8ee079dfc56eb820e8cd99602462d008e24cdc4e948584cb8cb003adcd8faaab"
+      },
+      "src/Spline.h": {
+        "bytes": 1910,
+        "sha256": "e8ff92fb536824e48c5961a1fab47b234b55ec2a867d2a40b06fe11ed0595c7e"
+      },
+      "src/State.cpp": {
+        "bytes": 13797,
+        "sha256": "9637852a772df1fcd194df556631a20d38741e2a4627af8e5b009a4a5f585980"
+      },
+      "src/State.h": {
+        "bytes": 4146,
+        "sha256": "5839d9c12cd06f88ea552d00fb29c3afddc038921b9c27c6b7962b951373776f"
+      },
+      "src/Voice.h": {
+        "bytes": 3657,
+        "sha256": "47b5c84addbd6eb40d3365838add509ba31ba85304bf97279ce3ba4d7111870e"
+      },
+      "src/WaveformCalculator.cpp": {
+        "bytes": 10294,
+        "sha256": "5eb72ad2d3f4e2b1e33ab4e29d5d216ccf649f104c5781aad8a9a4fe24a6fa08"
+      },
+      "src/WaveformCalculator.h": {
+        "bytes": 4030,
+        "sha256": "bb47d564a1a514086ae29cb66b77d161568691e794ac85fde07e06a3bb2c0e75"
+      },
+      "src/WaveformGenerator.cpp": {
+        "bytes": 15860,
+        "sha256": "ddafe59ee078a69a88d3d17ce20417392256ca0ab257f6d4d09f0ab13deaf8e1"
+      },
+      "src/WaveformGenerator.h": {
+        "bytes": 13120,
+        "sha256": "1f97e53af37a5f9c20b41d9788815954b0333b2f89080724295e420e7b6e507d"
+      },
+      "src/array.h": {
+        "bytes": 1611,
+        "sha256": "1fd8b21d049704a9e9987cf7960b7f98a4998d448be34b761bbddb9ebcbdbdfa"
+      },
+      "src/resample/PassThrough.h": {
+        "bytes": 1392,
+        "sha256": "72c94fd8ca1cc08f7df6c651d8b4044012426c23c40557f0a2dd6e2062c6efd5"
+      },
+      "src/resample/Resampler.h": {
+        "bytes": 1678,
+        "sha256": "b7ed23f21628ac95148e2b17e4b4721ef3994678303a0faebb4e5e2e633633d7"
+      },
+      "src/resample/SincResampler.cpp": {
+        "bytes": 9725,
+        "sha256": "f642435899c0f79aa6cdccb56951857cf83d4ecb07e79504fa9f7c3497860321"
+      },
+      "src/resample/SincResampler.h": {
+        "bytes": 3731,
+        "sha256": "883e483c06871c95752c161f99b8fb72353345487ea778602b8ee25764db899c"
+      },
+      "src/resample/TwoPassSincResampler.h": {
+        "bytes": 3033,
+        "sha256": "2a0b31cfaaebe748495512342c9e76f601bcaaf5b5303c448123caec14a4d503"
+      },
+      "src/resample/ZeroOrderResampler.h": {
+        "bytes": 2172,
+        "sha256": "3220aec48f84b222a4600184cee639aac2cfc97300dbbf148db7deb0fd59c635"
+      },
+      "src/resample/test.cpp": {
+        "bytes": 2799,
+        "sha256": "594fac243a99c0812ecb386ce9f6bac05c6290c72c09064cf76efafced62273d"
+      },
+      "src/residfp/residfp.cpp": {
+        "bytes": 3857,
+        "sha256": "f31f72287c0d4389d9ec6689ad54057faaff1fd0bcae43a5d37119eca45162a4"
+      },
+      "src/residfp/residfp.h": {
+        "bytes": 10205,
+        "sha256": "55d20885a57579e7e99f4662befbefbab017cfd7ad22cd45e053087b744c6d5e"
+      },
+      "src/residfp/residfp_defs.h": {
+        "bytes": 2770,
+        "sha256": "3a41e2f742e267a023a2272a98f09abb907dc9d3d30edaf3721c7e3ad916afa7"
+      },
+      "src/residfp/sidversion.h.in": {
+        "bytes": 258,
+        "sha256": "351d3f29b1b1caf86e4ec3070267b60dd6b9748c4493d30e949af88558616c25"
+      },
+      "src/siddefs-fp.h.in": {
+        "bytes": 2570,
+        "sha256": "42551b615db6d00c9da7703ec1cd21f92ebabd68d7e8760a1357a42f8dad5e11"
+      },
+      "src/version.cc": {
+        "bytes": 1054,
+        "sha256": "b0b1dcbd8f53e885b52a50382e199dc9b8f59da2015c9ec0175b510a3add5669"
+      },
+      "tests/Main.cpp": {
+        "bytes": 934,
+        "sha256": "29618472e023a625a635572ee635719cadab0aadbd01ffbfc7c4e9a95506a6f1"
+      },
+      "tests/Makefile.am": {
+        "bytes": 769,
+        "sha256": "d9de29f263c6d6095fe6cd54122b47d103a75568065d2283b7629aa9a4ad17bb"
+      },
+      "tests/Makefile.in": {
+        "bytes": 41630,
+        "sha256": "bb09a7e708f5016ed7bc7e7034c7cd1f367f35e3ac26653734fd1d94f3c7644c"
+      },
+      "tests/TestDac.cpp": {
+        "bytes": 1757,
+        "sha256": "203ed4c052f940411fa496a0ae07432cf4a77ef39438082c431846151ec8ced8"
+      },
+      "tests/TestEnvelopeGenerator.cpp": {
+        "bytes": 3777,
+        "sha256": "8d51531e077bfe0d211a965fd7d475cca852e09f5fca6796642d7de6abe5fbbc"
+      },
+      "tests/TestFilterModelConfig6581.cpp": {
+        "bytes": 1569,
+        "sha256": "2a6d70a959dff2487970427fbd2eccd0bf616446c1de0a2afd1f36cf09e4d80c"
+      },
+      "tests/TestLimiter.cpp": {
+        "bytes": 1853,
+        "sha256": "8ad4ac0fa3d128da5a6d7c7ca04acea28ac3c3fa5199a963a5c67608538a10a5"
+      },
+      "tests/TestSID.cpp": {
+        "bytes": 1633,
+        "sha256": "5faf68bca0d365a5f2192b6c3724049b68144926ad5c47bbb9b476d641535867"
+      },
+      "tests/TestSpline.cpp": {
+        "bytes": 2921,
+        "sha256": "3b8861c61a04925b521a53adab1d44827ebde96d67dce0f30a49e0cbc7b7212f"
+      },
+      "tests/TestWaveformGenerator.cpp": {
+        "bytes": 5272,
+        "sha256": "8f34a2a7f7ff2c54cf434c4b5d7daa7d6d470eb6fb82d7881b679aa02868a1e7"
+      },
+      "tests/utpp/LICENSE": {
+        "bytes": 1727,
+        "sha256": "1c26640ef1cda9be06249137bd6375d399f29150a6363c77052f273afd729df8"
+      },
+      "tests/utpp/README.md": {
+        "bytes": 7601,
+        "sha256": "e6d059f29872d54bf58383ce2c9df0288407aefa87d821f2b8e89a4c9102f2e2"
+      },
+      "tests/utpp/checks.h": {
+        "bytes": 50396,
+        "sha256": "234b0fc47d2aa72f58b9472b176c28b752bab6eaf0e89705bbfca4729afc8ff6"
+      },
+      "tests/utpp/reporter_dbgout.h": {
+        "bytes": 3755,
+        "sha256": "fd7e54805cb1737c13b02389e46c77b616493fdd57f1d640a9922423935584ff"
+      },
+      "tests/utpp/reporter_stream.h": {
+        "bytes": 3473,
+        "sha256": "9becc67cdacaffc2162999ad076db686597d36d4eadbf337ceb8258b80bb2094"
+      },
+      "tests/utpp/reporter_xml.h": {
+        "bytes": 5213,
+        "sha256": "16930013ae872ae388e4c11f4546fda8c5424d59ee1a1f33c1605a8f1f9f686e"
+      },
+      "tests/utpp/utpp.h": {
+        "bytes": 31791,
+        "sha256": "5d332bc4bde535fca61addd70f9bc790a9186d54673dae2a986a01958f20f393"
+      }
+    },
+    "libsidplayfp-3.1.2.tar.gz": {
+      "AUTHORS.md": {
+        "bytes": 2393,
+        "sha256": "3fec87a106ca1e325540b5718e37438b2298b57099ca6b87f2eddb4e7888a4be"
+      },
+      "COPYING": {
+        "bytes": 18092,
+        "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+      },
+      "Doxyfile.in": {
+        "bytes": 110636,
+        "sha256": "d0556ecfda09973ffac5717f9448080c8ac8a60c9b79c668adacbda6c5eae72d"
+      },
+      "Makefile.am": {
+        "bytes": 10108,
+        "sha256": "6f9293b09b47c303dfe46fa29cea2375e6efcbfae8c4e1b190e6032e0f479828"
+      },
+      "Makefile.in": {
+        "bytes": 164247,
+        "sha256": "0aa18475f407717d1beb6c970028b49de126aa0a6ea23206e2840ed8253e34bf"
+      },
+      "NEWS.md": {
+        "bytes": 18743,
+        "sha256": "f8ae69cb87a59666991f1bc535650fc05872a11c463d5a2a9ba9584971ddc2ce"
+      },
+      "README.md": {
+        "bytes": 3269,
+        "sha256": "4efe4099e883a565df5113d30dcc89288a8fa19b02e77235e915ea3190ad2867"
+      },
+      "TODO": {
+        "bytes": 229,
+        "sha256": "974564161e9938d4bc6270adad33764298b59c5adb6db128ae691461617139fb"
+      },
+      "aclocal.m4": {
+        "bytes": 56462,
+        "sha256": "23700a7a552060780010c1bc480616df1ef832bccbfc061b5e2e5790636dc236"
+      },
+      "build-aux/compile": {
+        "bytes": 7400,
+        "sha256": "c207b390aac6323062b982214a6c63448e53e6911107993abe96f35fe7a30a18"
+      },
+      "build-aux/config.guess": {
+        "bytes": 49482,
+        "sha256": "cf610daf8afdedbf2110abd79bdd4121d59080cab5ec46deaf67f97273bb6bda"
+      },
+      "build-aux/config.sub": {
+        "bytes": 35406,
+        "sha256": "deb02c26f43b2ea64276c9ede77ec0f53d08e6256710f3c0a12275712085c348"
+      },
+      "build-aux/depcomp": {
+        "bytes": 23568,
+        "sha256": "e44b49f71b265788187993090027193a6cd2b4718f9aa7be34412f537bce6873"
+      },
+      "build-aux/install-sh": {
+        "bytes": 15358,
+        "sha256": "3d7488bebd0cfc9b5c440c55d5b44f1c6e2e3d3e19894821bae4a27f9307f1d2"
+      },
+      "build-aux/ltmain.sh": {
+        "bytes": 333053,
+        "sha256": "579a1445e6a9a8b0809a44aa9f908387d4a43a2a440c9b84ea979f2b4f17816c"
+      },
+      "build-aux/missing": {
+        "bytes": 6878,
+        "sha256": "a9865db4f39574ff128c0312c367f070d20f81847817021ecce95fd70a610c9d"
+      },
+      "build-aux/test-driver": {
+        "bytes": 4879,
+        "sha256": "08ff8986c3a0ce8bf32d25ec7e4752ffbce9c89589f018836c97a08b6573ac2c"
+      },
+      "configure": {
+        "bytes": 773165,
+        "sha256": "3f08cfa40695d5fbca73d32c9e5989dbe6239a61f2463d00bb47df86ce7c8fed"
+      },
+      "configure.ac": {
+        "bytes": 9340,
+        "sha256": "71dea73308ed4b7bfb0143e07c5b93d9671a4b33c7e4d3eba098b5dea6defe34"
+      },
+      "docs/mainpage.dox": {
+        "bytes": 1978,
+        "sha256": "6c656f4dcb5c5a28bfd83eeb4b9c0fa6d78e4a381f60315e9a34c6aca97096af"
+      },
+      "libsidplayfp.pc.in": {
+        "bytes": 309,
+        "sha256": "56bc6d5909f832734a49f69dea3d03436517078afd3e9aeeb4b320bc35343e7a"
+      },
+      "libstilview.pc.in": {
+        "bytes": 212,
+        "sha256": "384d03779e6df63aea5d4e755a5f85e55296ba69381fb79e837b87ba1ec47c86"
+      },
+      "m4/ax_append_compile_flags.m4": {
+        "bytes": 1765,
+        "sha256": "ecbcac20f9872c57e7615d57874b3798b809288a48602b790b2977446e272323"
+      },
+      "m4/ax_append_flag.m4": {
+        "bytes": 1552,
+        "sha256": "392cb0e965351b1d6a9847cf165dc4092fb1853fd63dbe010ac8b21c286f5e16"
+      },
+      "m4/ax_check_compile_flag.m4": {
+        "bytes": 2480,
+        "sha256": "be21ce9e7bdc5826e00709d4163cd7bf46faff8a0fae3fcfa86b1ee17a18ea6e"
+      },
+      "m4/ax_cxx_compile_stdcxx.m4": {
+        "bytes": 23061,
+        "sha256": "8eda66b2f8ae37847e1890cf5d26beea988a5638487ef0eab9d4f489d294e9d4"
+      },
+      "m4/ax_pthread.m4": {
+        "bytes": 22556,
+        "sha256": "4fa6c352f1fb33147947ead61f9b12537f3d146ce068c003552d3b9582a7a406"
+      },
+      "m4/ax_require_defined.m4": {
+        "bytes": 1218,
+        "sha256": "d870b21e817747c6a61a9dd72e06ea45f87e012c7a1a9aa5ff90cd3af89b3774"
+      },
+      "m4/libtool.m4": {
+        "bytes": 308138,
+        "sha256": "38a99c1d5072c1e0e1f45da415d39143d529b1052b73a60477e1bd6badf7e99f"
+      },
+      "m4/ltoptions.m4": {
+        "bytes": 14525,
+        "sha256": "f3d4ed0426501308028dd7690cf343cb280479d637a2ebee6c289ec2e708df3b"
+      },
+      "m4/ltsugar.m4": {
+        "bytes": 4395,
+        "sha256": "0896f153a5a40546566028a4272642ae291532f3e65c25fcae950c8812b8c265"
+      },
+      "m4/ltversion.m4": {
+        "bytes": 714,
+        "sha256": "2a6baf40b64f34234e0b76c7ff62b01a1f6bbf60089f4f74506b49f800ffaf9e"
+      },
+      "m4/lt~obsolete.m4": {
+        "bytes": 6151,
+        "sha256": "8533006830e1ea9625fc5e4c060e653eedf9d5464a9b2f5f494244ee272e2e2f"
+      },
+      "src/Event.h": {
+        "bytes": 1934,
+        "sha256": "d0464fadfaaa5f194e6dd552df198af3a4bf17db026acd19858ee4356eb05892"
+      },
+      "src/EventCallback.h": {
+        "bytes": 1782,
+        "sha256": "ad5632d56cb79cb6a264e541142135a385041611cda8619e0f71497676d55abf"
+      },
+      "src/EventScheduler.cpp": {
+        "bytes": 1576,
+        "sha256": "6aec97bf26f4c4300668a94bfa5eb2a396d22189b68b2873db5c771d8f2cd204"
+      },
+      "src/EventScheduler.h": {
+        "bytes": 4828,
+        "sha256": "0b672882e3d0f61c8fa030120ca6e16ea784e3aa23a33fc3c1580293613dea98"
+      },
+      "src/SidInfoImpl.h": {
+        "bytes": 3393,
+        "sha256": "5ed5fd3e6b752864370de2eb973d304f2ce7f9f9ae4973f4907ebbb0e53154db"
+      },
+      "src/builders/exsid-builder/driver/docs/mainpage.dox": {
+        "bytes": 1074,
+        "sha256": "2d9bbbf3e8b3ac0fd1e1b4b93b6a01ee914f97bfd68c52a01d16100cf9aef3db"
+      },
+      "src/builders/exsid-builder/driver/exSID.c": {
+        "bytes": 27538,
+        "sha256": "f554c26a256bec93436c9f733eb7f1dad4c6fefbb1a74158bc3de7e3cb0aa26e"
+      },
+      "src/builders/exsid-builder/driver/exSID.h": {
+        "bytes": 2310,
+        "sha256": "2438acadeb921377b38d45ab588f3b5f8cda78d4545b1709a542b27d1282b5d3"
+      },
+      "src/builders/exsid-builder/driver/exSID_defs.h": {
+        "bytes": 4682,
+        "sha256": "14809100de820aa24fd63faf07e822d1feaf87e1035f174385bac9fdd2d92207"
+      },
+      "src/builders/exsid-builder/driver/exSID_ftdiwrap.c": {
+        "bytes": 8670,
+        "sha256": "9548ee90ad3e7f396f94cbc485a375c14556f7cee0f95366f1d36e766c9b1e04"
+      },
+      "src/builders/exsid-builder/driver/exSID_ftdiwrap.h": {
+        "bytes": 2775,
+        "sha256": "d174cba17bea2e7dbc60422464ba60c3c915e2f25ad79ef282129398f24317d9"
+      },
+      "src/builders/exsid-builder/driver/m4/ax_pthread.m4": {
+        "bytes": 22556,
+        "sha256": "4fa6c352f1fb33147947ead61f9b12537f3d146ce068c003552d3b9582a7a406"
+      },
+      "src/builders/exsid-builder/exsid-builder.cpp": {
+        "bytes": 2118,
+        "sha256": "dbdf0f94685d63d17fc5d40d6dd8ab353104b80a692b08d0f388b3842ff00fe8"
+      },
+      "src/builders/exsid-builder/exsid-emu.cpp": {
+        "bytes": 4156,
+        "sha256": "9583bdf25a7702faadcb93aa96c84665cb2cfb9409a136a438f0d070779089b0"
+      },
+      "src/builders/exsid-builder/exsid-emu.h": {
+        "bytes": 2278,
+        "sha256": "2e63c998e21da671edf28835a7bce5bc59f0c66b16f2567fff075c749d515a22"
+      },
+      "src/builders/exsid-builder/exsid.h": {
+        "bytes": 1290,
+        "sha256": "35acf119820a111a243eae4a108941da8db9462915c1aa2254b938f6b2325d5f"
+      },
+      "src/builders/residfp-builder/residfp-builder.cpp": {
+        "bytes": 4630,
+        "sha256": "108f1a33bd85cc059ae1962306862a2bdff30ef346133245667fc7b65bb9b21a"
+      },
+      "src/builders/residfp-builder/residfp-emu.cpp": {
+        "bytes": 4611,
+        "sha256": "7cd6400dd6e965cf40091755bdc3e3c24cb608e781116f3ab1ec60f83182b5c6"
+      },
+      "src/builders/residfp-builder/residfp-emu.h": {
+        "bytes": 2815,
+        "sha256": "9d70a9b11e64042a81801b3c32620889a707aea86cdb67620eb2aa2f77c598fd"
+      },
+      "src/builders/residfp-builder/residfp.h": {
+        "bytes": 3341,
+        "sha256": "8b67a1c29618584d0e43c579a567171f99628c3796760874c8a527a1c2f66c1d"
+      },
+      "src/builders/sidlite-builder/sidlite-builder.cpp": {
+        "bytes": 2633,
+        "sha256": "84b5a19ea353edb88ad4dd2c5aff57beca09386822839a9081334f8d10b711fa"
+      },
+      "src/builders/sidlite-builder/sidlite-emu.cpp": {
+        "bytes": 3697,
+        "sha256": "c7320419e47629e910a69ab9dea16bf22be148dd3a6d6f6037e9731b97c593e1"
+      },
+      "src/builders/sidlite-builder/sidlite-emu.h": {
+        "bytes": 1884,
+        "sha256": "12fc5b42d1940abb1ac9122a279246d7fc14256db224ece9462d184e3c0fa38f"
+      },
+      "src/builders/sidlite-builder/sidlite.h": {
+        "bytes": 1398,
+        "sha256": "eca6f14fa2db777757d3972941bf8bd7b43cd7744fd3d032a78a318154243682"
+      },
+      "src/builders/sidlite-builder/sidlite/ADSR.cpp": {
+        "bytes": 5325,
+        "sha256": "4d4bb3c52991b1522562c45b899159b208a86a2fea1e3c61180e948039343ef0"
+      },
+      "src/builders/sidlite-builder/sidlite/ADSR.h": {
+        "bytes": 1391,
+        "sha256": "bc8338842c4ce0e314eedc94bd17a0540d2a97c7841033305c2123ac5d886ca0"
+      },
+      "src/builders/sidlite-builder/sidlite/Filter.cpp": {
+        "bytes": 9186,
+        "sha256": "2fe02aeea08242bc7d1693c3b827b7957276449a63f1db45589fc43363056040"
+      },
+      "src/builders/sidlite-builder/sidlite/Filter.h": {
+        "bytes": 1685,
+        "sha256": "311a8087d3cfd7a673c022bcca71cc938203828550346b589be3bf2f2bdb49ce"
+      },
+      "src/builders/sidlite-builder/sidlite/README": {
+        "bytes": 81,
+        "sha256": "9529f97a31c37ef5854f4a00077ff027973776568e64ec7f1e9ab73b526e2bd5"
+      },
+      "src/builders/sidlite-builder/sidlite/SID.cpp": {
+        "bytes": 3372,
+        "sha256": "6181c98e690a1836a09033bff809ab2df43452533603531f6c84a6317282da6f"
+      },
+      "src/builders/sidlite-builder/sidlite/SID.h": {
+        "bytes": 1854,
+        "sha256": "ff5282c2136fde83fba8867938cb5b4c1f44b3b97f0c652686afe33a5f4d1ef8"
+      },
+      "src/builders/sidlite-builder/sidlite/WavGen.cpp": {
+        "bytes": 18043,
+        "sha256": "bb462bd02030f87e6a1c68410cb90751adf1c1b52fbae5a6da918bc33654a9b3"
+      },
+      "src/builders/sidlite-builder/sidlite/WavGen.h": {
+        "bytes": 1872,
+        "sha256": "e6805c4f02d2a65a2f427ca545c9c65e4ebfe3c3a9b93b26c424c7a5c4573b00"
+      },
+      "src/builders/sidlite-builder/sidlite/cw_tables.h": {
+        "bytes": 99624,
+        "sha256": "b6dc1fa7d6359a9d94fef0ccda96a9bf89ee5f24650e7c15588a17988e2d69ac"
+      },
+      "src/builders/sidlite-builder/sidlite/filt_tables.h": {
+        "bytes": 2934,
+        "sha256": "d10fe524f2e2aeaeb08a7b5b33611902629e26f4e2b2cc1dd147b157332eae23"
+      },
+      "src/builders/sidlite-builder/sidlite/sl_constants.h": {
+        "bytes": 1327,
+        "sha256": "e96c5a086a74c26d483e7df35c22f13bac6b2aad424e22f3f41a93d8c05c828b"
+      },
+      "src/builders/sidlite-builder/sidlite/sl_defs.h.in": {
+        "bytes": 1242,
+        "sha256": "fee872f945dba1f1b10f216e6a0acf5181fdffb1a12202331d4ee054f17f7c57"
+      },
+      "src/builders/sidlite-builder/sidlite/sl_settings.h": {
+        "bytes": 1443,
+        "sha256": "5900ff2b64cc5c61ac03d9ba95461d856244d6cd7c163f37940ba3f41fe583fa"
+      },
+      "src/builders/usbsid-builder/driver/src/USBSID.cpp": {
+        "bytes": 47430,
+        "sha256": "553c7d9f70ca396d695a8c2cb71b0f84b8566519b0dfc3f69693c37ed4ebb881"
+      },
+      "src/builders/usbsid-builder/driver/src/USBSID.h": {
+        "bytes": 21201,
+        "sha256": "06980b8b7c4bf084e6022daab498171aa0a9dc49336f1fecccc260b1a17100e5"
+      },
+      "src/builders/usbsid-builder/usbsid-builder.cpp": {
+        "bytes": 1280,
+        "sha256": "55e52e970823ba1f7718f50600218d1127f7e9cf5dcdab403b1e32f94c6837aa"
+      },
+      "src/builders/usbsid-builder/usbsid-emu.cpp": {
+        "bytes": 3443,
+        "sha256": "c49e90cb5e53f3bd828e88ecccfec56385a3f08875cf1ac8960c131d33302b99"
+      },
+      "src/builders/usbsid-builder/usbsid-emu.h": {
+        "bytes": 2025,
+        "sha256": "78ccbb0f36976687766d47b697129e339a11b66273c9a5a61cf99ff9159ad8ff"
+      },
+      "src/builders/usbsid-builder/usbsid.h": {
+        "bytes": 502,
+        "sha256": "21334dec3714555f776477e293049c4432f9ab8cc962df68ee7b8c99f2dbdf2e"
+      },
+      "src/c64/Banks/Bank.h": {
+        "bytes": 1775,
+        "sha256": "53d3e9f84468090c4f4f81cf49a961ccaece2c9fa83c7014e4c3176fbeb964d9"
+      },
+      "src/c64/Banks/ColorRAMBank.h": {
+        "bytes": 1619,
+        "sha256": "2962729fa38e42a5faf7388075ceb251d9e1d10e4a64ecbcc40896c332aa341c"
+      },
+      "src/c64/Banks/DisconnectedBusBank.h": {
+        "bytes": 1697,
+        "sha256": "8c72757baec6b41bc7a6322e237a770de74cd251ff3f568956ddae2946a35c7b"
+      },
+      "src/c64/Banks/ExtraSidBank.h": {
+        "bytes": 2425,
+        "sha256": "a660db81d1df685ce4164104f5b0bf75764792bf1832e7c5e13e3b1626fc65f1"
+      },
+      "src/c64/Banks/IOBank.h": {
+        "bytes": 1573,
+        "sha256": "992411c35166b7cf50f28a554dda5c0b15336b5d72e83b2b1e14b784a282fd44"
+      },
+      "src/c64/Banks/NullSid.h": {
+        "bytes": 1524,
+        "sha256": "e931ca6b4e29d61fa740ac432ec77c97a399b22a56e8936d4e0f798478e7e87e"
+      },
+      "src/c64/Banks/SidBank.h": {
+        "bytes": 1711,
+        "sha256": "ff0781f56316b0e1998d264f506cdd39419c95c669b841e5c0a76a2a157d5a7d"
+      },
+      "src/c64/Banks/SystemRAMBank.h": {
+        "bytes": 2101,
+        "sha256": "7253f51115e42212ee36d7acc46096f490f4758c20a9611b1a84a4e4e6445369"
+      },
+      "src/c64/Banks/SystemROMBanks.h": {
+        "bytes": 7422,
+        "sha256": "45991cb6133f42c51dfd47b1978ae220abb20b45c19045175955b75dcbb008c0"
+      },
+      "src/c64/Banks/ZeroRAMBank.h": {
+        "bytes": 8100,
+        "sha256": "3dad600993f66a0073226b851a96e4e7634924f78ae9d2651dd16edb2e0d6d9f"
+      },
+      "src/c64/Banks/pla.h": {
+        "bytes": 1209,
+        "sha256": "700e439de50720af2839cdacd1ceee0e12e5830366ea48a9f04f540bda27d3bc"
+      },
+      "src/c64/CIA/SerialPort.cpp": {
+        "bytes": 3397,
+        "sha256": "456a0c71d98f483c55ed67ebe3a41677ebaac0ecd6b5066fa66c02d613c04b70"
+      },
+      "src/c64/CIA/SerialPort.h": {
+        "bytes": 2383,
+        "sha256": "f408b6b7ea642881b52ee01cabb04ad6cc4e092a255af5dd10e9232f759e3c73"
+      },
+      "src/c64/CIA/interrupt.cpp": {
+        "bytes": 2721,
+        "sha256": "c455f9b2f58603aa5562942b131e9affaa5eec8e4330bc024f54635e60d87900"
+      },
+      "src/c64/CIA/interrupt.h": {
+        "bytes": 5258,
+        "sha256": "d0f3a12e8ff809fb294dbebd75c3489e9d5bf881bf38fcaae0419c9564280891"
+      },
+      "src/c64/CIA/mos652x.cpp": {
+        "bytes": 7499,
+        "sha256": "c821a6fb796e4280321b3843b07b83a3b38baf846e3d24616a8e2dee9c87fcdb"
+      },
+      "src/c64/CIA/mos652x.h": {
+        "bytes": 6596,
+        "sha256": "741f2c81a35b0398365d825cd502e332b211c54a4b29dab40d333d78bfd4dc49"
+      },
+      "src/c64/CIA/timer.cpp": {
+        "bytes": 4290,
+        "sha256": "e7668b8ededa927c841642c45dcd862acabfbab65b4466d42cc94aef0b949d50"
+      },
+      "src/c64/CIA/timer.h": {
+        "bytes": 7624,
+        "sha256": "be98ee2facc868a5c9b25607b94e0dbf64216f07b279c777e748eb99f0e36bce"
+      },
+      "src/c64/CIA/tod.cpp": {
+        "bytes": 6892,
+        "sha256": "5ccec01d1e10f16544be62f5864e930cc788159bb76fa8ee7cf1b98839e2d10c"
+      },
+      "src/c64/CIA/tod.h": {
+        "bytes": 2634,
+        "sha256": "b0c5bd8a418bc1d21dfa392243f861461c03607575bc541b83f1d7c0f4061797"
+      },
+      "src/c64/CPU/flags.h": {
+        "bytes": 2551,
+        "sha256": "eac6bde2c1494e974c9791d6f7e3d8043c32942542776a2ea8aedad3d771c3b3"
+      },
+      "src/c64/CPU/mos6510.cpp": {
+        "bytes": 65983,
+        "sha256": "03d08468224518c466e6e531ff29d634dddc2f5b0cb733fc58650447849ad661"
+      },
+      "src/c64/CPU/mos6510.h": {
+        "bytes": 8777,
+        "sha256": "18794c514a34a9e3e4f25ef965039a3183bb088a91b5601deaa9b6ee89605e23"
+      },
+      "src/c64/CPU/mos6510debug.cpp": {
+        "bytes": 22293,
+        "sha256": "4c4a92e4e7a310b9d993009e48b99466085cb6f758d68a8e0d9d358c48c90370"
+      },
+      "src/c64/CPU/mos6510debug.h": {
+        "bytes": 1199,
+        "sha256": "fef2f71cf3ffa952d845388636ee62eb66ca47eab0a6a3b36873d48fa584911b"
+      },
+      "src/c64/CPU/opcodes.h": {
+        "bytes": 6546,
+        "sha256": "53c7cdcd36ef787b218e26268d2ff85f6340b8fd23deddf1f04cd14c1782a510"
+      },
+      "src/c64/VIC_II/lightpen.h": {
+        "bytes": 3950,
+        "sha256": "7f87d5cb96cbb8584deee110d09ddfb3730640775e1066f750edc54fff2f66dd"
+      },
+      "src/c64/VIC_II/mos656x.cpp": {
+        "bytes": 14372,
+        "sha256": "d918d72c7ff34e00266e86396abefdca0f9f4cf1a3a5e61045a30c1b35126642"
+      },
+      "src/c64/VIC_II/mos656x.h": {
+        "bytes": 8425,
+        "sha256": "4f94e1c1357d5d81982be2fe41932075564fe42a95c63342f03e34affec98ca4"
+      },
+      "src/c64/VIC_II/sprites.h": {
+        "bytes": 4196,
+        "sha256": "ea094e703d3eaeadbdbffa28b0d87a35f7b507ef2d494326a9539126c0d420fb"
+      },
+      "src/c64/c64.cpp": {
+        "bytes": 5426,
+        "sha256": "ea2628331493aa3177ad0479aeba51b92d25c5450c7881ae6bdbfdd5d249c451"
+      },
+      "src/c64/c64.h": {
+        "bytes": 6146,
+        "sha256": "3c5b55669d553e059eab40a8cb98e11979f38503d02da583ae61eac5d318c0bc"
+      },
+      "src/c64/c64cia.h": {
+        "bytes": 3104,
+        "sha256": "75b82c6d8b025d5bb8da6fc2fd25f30b20891245f75c780f99e06e7dae505fe1"
+      },
+      "src/c64/c64cpu.h": {
+        "bytes": 3222,
+        "sha256": "c5a43c2ca6ebef06fd1759b87fc5925db9222187ed0fd20b4fc2fbfea4d2e690"
+      },
+      "src/c64/c64env.h": {
+        "bytes": 1754,
+        "sha256": "a273764ef22d75688cd3f4a9917a687e412ea548df19ee84296b9655d617f84f"
+      },
+      "src/c64/c64sid.h": {
+        "bytes": 1845,
+        "sha256": "1865fb5df4a2d48c84b8b7bd629859d1dd3f0381c786695d65d46b5253d239eb"
+      },
+      "src/c64/c64vic.h": {
+        "bytes": 1898,
+        "sha256": "e3907e48a7634fb0131b6a2f1fd5654ff52c9b9a1b17aac58778673b7718d1a0"
+      },
+      "src/c64/mmu.cpp": {
+        "bytes": 3105,
+        "sha256": "e86d1aecef65c4928e079cb0be57102a5e7a0fa3fe0bca20dd8b85d07a12cf99"
+      },
+      "src/c64/mmu.h": {
+        "bytes": 4255,
+        "sha256": "116aed89a2ea99a8e9849e25807945d289acf945010520ead164428691571685"
+      },
+      "src/config.h.in": {
+        "bytes": 4559,
+        "sha256": "a7fa9ac25b56f7fb7ea6ed557c2f3773b6343cc1124b96235e66d8e36ea45294"
+      },
+      "src/libs/hashlib/LICENSE": {
+        "bytes": 1061,
+        "sha256": "91ac8f42bc825d598d0e2629f41829807d51ba2d299abec9a64eec914835bb7d"
+      },
+      "src/libs/hashlib/README.md": {
+        "bytes": 4653,
+        "sha256": "6ee38fb9d7cd47e859a8b17364e117503bdb95f9242af67c2af234c1ea8039a4"
+      },
+      "src/libs/hashlib/config.hpp": {
+        "bytes": 2125,
+        "sha256": "fb75750e5e90bfe452785601b86fe141b2fdf6558351aab93c91e4cf84bf64d3"
+      },
+      "src/libs/hashlib/core.hpp": {
+        "bytes": 17481,
+        "sha256": "5e1396dae9d5b50d4ffd513cfb62cc87446e56cbc268e871cc47e2659bb3333c"
+      },
+      "src/libs/hashlib/md5.hpp": {
+        "bytes": 7237,
+        "sha256": "cffad1e8b8a167e14186f6de165941f89eb76003dd1d31e3713ab800cf92e69f"
+      },
+      "src/player.cpp": {
+        "bytes": 16545,
+        "sha256": "595c41a5ff09c359a395ff036dc52e120a880d6a89388653e3153a8641230672"
+      },
+      "src/player.h": {
+        "bytes": 4167,
+        "sha256": "10728b82aaece9876887b2996a5525565e0f61e20211def1a2478044e925b1b1"
+      },
+      "src/poweron.bin": {
+        "bytes": 1777,
+        "sha256": "dcb750bd025598645b89d8fc2840eaa809d0c662bbbf77aa6965442a2d3113fb"
+      },
+      "src/properties.h": {
+        "bytes": 1598,
+        "sha256": "2f5f434f1ca57e37c358e9424d212c5e353dfebbfadc5afd3c29c66fbfedabb7"
+      },
+      "src/psiddrv.a65": {
+        "bytes": 4839,
+        "sha256": "d3a86796a3f8328d92fd90b1dbf7bf1e55d5eeb29c5fcfae006a66f14b2d7039"
+      },
+      "src/psiddrv.bin": {
+        "bytes": 1740,
+        "sha256": "e3e9c53867a2af69ad0654aafe50a2a006fb77a98470598e6b1142f2acc088c7"
+      },
+      "src/psiddrv.cpp": {
+        "bytes": 8526,
+        "sha256": "41313e8921ea6047357df47d9161958a7bbae45a088ebd8429a2f9b87a324cab"
+      },
+      "src/psiddrv.h": {
+        "bytes": 2302,
+        "sha256": "1a739344528050f91f09d4a88783372a7ffae8a20cdb0a3d9c2147cae835ac35"
+      },
+      "src/reloc65.cpp": {
+        "bytes": 5174,
+        "sha256": "09052f287f119084aabe10a2332839a703095de775122e8c3df799117efe7d22"
+      },
+      "src/reloc65.h": {
+        "bytes": 2276,
+        "sha256": "abd05a86c2e06305cdd70640013680012f28101968ef15f752abf32c3b6dfb2f"
+      },
+      "src/romCheck.h": {
+        "bytes": 5802,
+        "sha256": "c7d3e7c6a24dfa217a61750e068467d48bb9253cceed7671857893bdc3571591"
+      },
+      "src/sidcxx11.h": {
+        "bytes": 1648,
+        "sha256": "6a568c2d6d04f16475ef9ce8e5b5512145db9c5efed656e9d0b4a9e2b3128101"
+      },
+      "src/sidemu.cpp": {
+        "bytes": 2450,
+        "sha256": "02e50252955ba30087a0bde1cc2fb336506e342b438681b4dec5f08e6381c684"
+      },
+      "src/sidemu.h": {
+        "bytes": 3635,
+        "sha256": "52dd3a227257839f7967f0cef70e7d092eba33a90ae9713a46198eb5deaaf538"
+      },
+      "src/sidendian.h": {
+        "bytes": 6818,
+        "sha256": "ba24e1c23c98d49c02080063ab87296db414777c273f466867c0b64eba9d4540"
+      },
+      "src/sidmd5.h": {
+        "bytes": 1418,
+        "sha256": "5d36c94acba30e87cb749bd9cc71262ec87dfe29e0d6e165c73fd88dd9eae647"
+      },
+      "src/sidmemory.h": {
+        "bytes": 3294,
+        "sha256": "a0a885ad4eb4cc1a6c28d39c44427173e8a652192b397ce51e6955ef3aa177af"
+      },
+      "src/sidplayfp/SidConfig.cpp": {
+        "bytes": 1998,
+        "sha256": "59d8c8e2b8481453176f78b475b2a740f41e6fb6d7fd40016507c2c98a860b37"
+      },
+      "src/sidplayfp/SidConfig.h": {
+        "bytes": 4043,
+        "sha256": "e3852e91f208e88620a2ac78c744f305338cc220c83aaf97a5c779ceccae0892"
+      },
+      "src/sidplayfp/SidInfo.cpp": {
+        "bytes": 1869,
+        "sha256": "e8372a103a39f180b703143389c47477a26bbb6c19b39d648e8ec911d9f9c1fa"
+      },
+      "src/sidplayfp/SidInfo.h": {
+        "bytes": 2777,
+        "sha256": "af3dcc5d0d7b7d2a3185ecbfc8cb1a5db961ac227b8539d9faf6eae0dccaf647"
+      },
+      "src/sidplayfp/SidTune.cpp": {
+        "bytes": 4502,
+        "sha256": "2928cea3203223e2b4b974d5b8bcca761c7a2cf33cc8e8d656b856255ceb60bf"
+      },
+      "src/sidplayfp/SidTune.h": {
+        "bytes": 6465,
+        "sha256": "946e8702228ea994767da4f5e6f7b973d6e978193417a014f96f2558bbc39cb5"
+      },
+      "src/sidplayfp/SidTuneInfo.cpp": {
+        "bytes": 2882,
+        "sha256": "1f08651a704a39299418b2aa22b5199d7d0321e1d6490be94d9b4a728b8bed10"
+      },
+      "src/sidplayfp/SidTuneInfo.h": {
+        "bytes": 6099,
+        "sha256": "552c791addc25bb3dc905825a6296d9638a350e429227ad9e5ca80d851460998"
+      },
+      "src/sidplayfp/sidbuilder.cpp": {
+        "bytes": 1982,
+        "sha256": "aa58661a3b7c1dbd30647a5fa4adc0db8976a10667d94d1d9618cd233e71a473"
+      },
+      "src/sidplayfp/sidbuilder.h": {
+        "bytes": 2777,
+        "sha256": "35bdcb711390a6ff88adc5c6497915a717d06b84ad1b9d49ce945a2ce336a35f"
+      },
+      "src/sidplayfp/siddefs.h": {
+        "bytes": 2063,
+        "sha256": "600da7042e24084c40af22ba581d8f7dd7193f515e13c0c9aab7ec610020a9d3"
+      },
+      "src/sidplayfp/sidplayfp.cpp": {
+        "bytes": 3785,
+        "sha256": "eb9c416fd3da9241aca6832b83aba772d25ae0278b2e06a2aa268a681c25282e"
+      },
+      "src/sidplayfp/sidplayfp.h": {
+        "bytes": 6560,
+        "sha256": "c72879f5eecb26de993699e74d358a6cf9da80bb08ee7d91d1c30e4fc4e41f09"
+      },
+      "src/sidplayfp/sidversion.h.in": {
+        "bytes": 270,
+        "sha256": "80605ec7b3afbb54c3bd1e358f856d54e4f4c2308479a780cd79a967a25ee86d"
+      },
+      "src/sidrandom.h": {
+        "bytes": 1358,
+        "sha256": "d1d6e2113a7e9d59164baf4802e6f1e4bf7513b52aed481bba3a4d1b31bd62c9"
+      },
+      "src/sidtune/MUS.cpp": {
+        "bytes": 8747,
+        "sha256": "88f6869c40a20fe5627e9cdd245fa0a7487289aad022eef1d6bef141355d8043"
+      },
+      "src/sidtune/MUS.h": {
+        "bytes": 2164,
+        "sha256": "e6bdf2011f67fe9abf42aa80c8e225ac07987f310bc81455c0035cb93ec706da"
+      },
+      "src/sidtune/PSID.cpp": {
+        "bytes": 13246,
+        "sha256": "82b544fa3d7baa6ddd15a6b3102c53eda74bd3af1a0869507d15fd76d20df5eb"
+      },
+      "src/sidtune/PSID.h": {
+        "bytes": 1878,
+        "sha256": "ab13800ec978ec3957c1e5b8c88666ecc7508264f336bbb9bcec164625ce45d0"
+      },
+      "src/sidtune/SidTuneBase.cpp": {
+        "bytes": 18589,
+        "sha256": "9bc2761e32c8ffabe5f2800ac2f24672bc639160f1def316b7a7d0ff057d6b7c"
+      },
+      "src/sidtune/SidTuneBase.h": {
+        "bytes": 8660,
+        "sha256": "b96248704793372fb581194606a95141026ba2fb9de49fd48a1deb700fe435d7"
+      },
+      "src/sidtune/SidTuneCfg.h": {
+        "bytes": 609,
+        "sha256": "aca04f42fe4cef2a399040d120412c94feb1462e070ae279928783f237463d98"
+      },
+      "src/sidtune/SidTuneInfoImpl.h": {
+        "bytes": 4889,
+        "sha256": "bb9b75df12b8d68b4d925321a7cd5246c2aeacdffd952250af3e6edca22b3e8a"
+      },
+      "src/sidtune/SidTuneTools.cpp": {
+        "bytes": 2542,
+        "sha256": "02ad2b6d702124eb3c0072b15cc2d027791a83d633b7a92b1c08aeee77f991aa"
+      },
+      "src/sidtune/SidTuneTools.h": {
+        "bytes": 1496,
+        "sha256": "800e8c0f81050d93fa0de0b0861e1939b2c880a1639c4bc0cd73f551fb102b86"
+      },
+      "src/sidtune/SmartPtr.h": {
+        "bytes": 4285,
+        "sha256": "71f2b517b16893f21484209e5fde87c96308dc9a1f2c189f8d22d144dec373a9"
+      },
+      "src/sidtune/p00.cpp": {
+        "bytes": 4893,
+        "sha256": "0a13d685bbd4eec41c9bb9e1d63a48b50f45f9409f79586b857166fb51589c35"
+      },
+      "src/sidtune/p00.h": {
+        "bytes": 1484,
+        "sha256": "9452d12e56c94364c9666cebea0f61bb36e62c4f3f50002adf43ec34d59977e4"
+      },
+      "src/sidtune/prg.cpp": {
+        "bytes": 1924,
+        "sha256": "2699eaa6d0c5d40b0f3f16a1f79ec837a7d76f1983de92dcac2a4a651dd00af2"
+      },
+      "src/sidtune/prg.h": {
+        "bytes": 1419,
+        "sha256": "24a28fc32ee2d51d6cf7b7d0abf83fca9607ff52d97b89942a170cda193d463a"
+      },
+      "src/sidtune/sidplayer1.a65": {
+        "bytes": 18818,
+        "sha256": "3732751fb13e4a6588e1c0173fb5b20e1aa23dee533d85151bb3bfd76c588489"
+      },
+      "src/sidtune/sidplayer1.bin": {
+        "bytes": 19500,
+        "sha256": "8b97065f523fb3402ef0a5646b71802a9fa193c20ed54d9fac548d8449d346d3"
+      },
+      "src/sidtune/sidplayer2.a65": {
+        "bytes": 18787,
+        "sha256": "eb91af5ae8f5102ae3642248eff3c84406e02f3272b9ba05c49600e689f672b8"
+      },
+      "src/sidtune/sidplayer2.bin": {
+        "bytes": 19578,
+        "sha256": "2af3606b95759d998a2558fffb4e8a97a5fc0133b606db93d546168f7553f05c"
+      },
+      "src/simpleMixer.cpp": {
+        "bytes": 2557,
+        "sha256": "1300e905a4f37167389fae08491a928e8e497c850917cd396ae2818a528be635"
+      },
+      "src/simpleMixer.h": {
+        "bytes": 3689,
+        "sha256": "0e21a42d49b8c368ccf938711ae9c28bb5b2f725db05bc92e4cbda498927faa5"
+      },
+      "src/stringutils.h": {
+        "bytes": 2955,
+        "sha256": "a469034c2dd68ad1d1ed0706d8676b8bfe0e13f2be081cbf48d37d621537b2d0"
+      },
+      "src/utils/STILview/stil.cpp": {
+        "bytes": 33491,
+        "sha256": "bbac63619d2fd14c3d233e7c51066ad7f440dda4e1c9db59860384ab23dc8d11"
+      },
+      "src/utils/STILview/stil.h": {
+        "bytes": 14934,
+        "sha256": "635cb863e68ad558b8851beb3a04f8e1c68c9b74092bed47e7a230efca70d0bd"
+      },
+      "src/utils/STILview/stildefs.h": {
+        "bytes": 2350,
+        "sha256": "7e9293505d7468c2896934e56c4b5440e999e61b59688b1d98aa1533bfa5d6c4"
+      },
+      "src/utils/SidDatabase.cpp": {
+        "bytes": 4907,
+        "sha256": "e6cc1a6936e06d199eb6c0f4d52518ce00c56e017c79a7c10c625e0328f1f05c"
+      },
+      "src/utils/SidDatabase.h": {
+        "bytes": 2912,
+        "sha256": "9f4b8467c0827de4b6a66feb96ad1bfe97016b77812240b1c79214b86a1e0dd8"
+      },
+      "src/utils/iniParser.cpp": {
+        "bytes": 3275,
+        "sha256": "24e71724eede268b379b37d2059a59b4c6777ce4bf51b40d4a97a1426919a2dd"
+      },
+      "src/utils/iniParser.h": {
+        "bytes": 1560,
+        "sha256": "2c5d1c1cb66d2a12828a6fe8229e12ff2d776c545af7713c8ac1151a52530987"
+      },
+      "test/demo.cpp": {
+        "bytes": 4778,
+        "sha256": "42204d31cac0e3ee9df3d5a32279d3e8a95fe6220442567ed0ac265aff3bf6e5"
+      },
+      "test/test.cpp": {
+        "bytes": 5750,
+        "sha256": "e660b89bf95ed329c6d740b4fc73f12128e4ad785d7ddcc847f96694ec730d55"
+      },
+      "test/testlist": {
+        "bytes": 35352,
+        "sha256": "f0c5e36b127ad507a0d39957038bb308161ca39c87e20a13a15e28bd931ba63a"
+      },
+      "test/testsuite.sh": {
+        "bytes": 641,
+        "sha256": "5eadeed2297c8234a4f71867e296e587c0fcebd0716ad89c01b8244499c50bd2"
+      },
+      "tests/Main.cpp": {
+        "bytes": 934,
+        "sha256": "29618472e023a625a635572ee635719cadab0aadbd01ffbfc7c4e9a95506a6f1"
+      },
+      "tests/Makefile.am": {
+        "bytes": 494,
+        "sha256": "8bab1981f94384395fad6768fe567ddb6495bcfbae2b42f402315805ebb53559"
+      },
+      "tests/Makefile.in": {
+        "bytes": 37329,
+        "sha256": "8de74695a1ab60d94091fad84324a8f867b0ce3ee3073e89510d2df9ddbf31fa"
+      },
+      "tests/TestMD5.cpp": {
+        "bytes": 1986,
+        "sha256": "9620b7bf8eeaa728c09ef986a2d0330364abf45914713606c0e6431bab571342"
+      },
+      "tests/TestMUS.cpp": {
+        "bytes": 2237,
+        "sha256": "21631ad4dc2f6a3617079c8ffd63b0cd3606b077ea5deeaaaf084549e4a630d2"
+      },
+      "tests/TestMos6510.cpp": {
+        "bytes": 10081,
+        "sha256": "51734e6b36c5bfff1d8e0a63dbcf6c41ad22f0ecc3ed9e980d1c159237dfd733"
+      },
+      "tests/TestPSID.cpp": {
+        "bytes": 8939,
+        "sha256": "b4bff28a14e6468b44463a73a5aa8d5807bb26e5ba3d8f3e37dc9f4a1b91274d"
+      },
+      "tests/utpp/LICENSE": {
+        "bytes": 1727,
+        "sha256": "1c26640ef1cda9be06249137bd6375d399f29150a6363c77052f273afd729df8"
+      },
+      "tests/utpp/README.md": {
+        "bytes": 7601,
+        "sha256": "e6d059f29872d54bf58383ce2c9df0288407aefa87d821f2b8e89a4c9102f2e2"
+      },
+      "tests/utpp/checks.h": {
+        "bytes": 50396,
+        "sha256": "234b0fc47d2aa72f58b9472b176c28b752bab6eaf0e89705bbfca4729afc8ff6"
+      },
+      "tests/utpp/reporter_dbgout.h": {
+        "bytes": 3755,
+        "sha256": "fd7e54805cb1737c13b02389e46c77b616493fdd57f1d640a9922423935584ff"
+      },
+      "tests/utpp/reporter_stream.h": {
+        "bytes": 3473,
+        "sha256": "9becc67cdacaffc2162999ad076db686597d36d4eadbf337ceb8258b80bb2094"
+      },
+      "tests/utpp/reporter_xml.h": {
+        "bytes": 5213,
+        "sha256": "16930013ae872ae388e4c11f4546fda8c5424d59ee1a1f33c1605a8f1f9f686e"
+      },
+      "tests/utpp/utpp.h": {
+        "bytes": 31791,
+        "sha256": "5d332bc4bde535fca61addd70f9bc790a9186d54673dae2a986a01958f20f393"
+      }
+    }
+  },
+  "license_audit_status": "Notice inventory and exclusion manifest retained; legal review and release corresponding-source verification remain required.",
+  "license_inventory": {
+    "libresidfp-1.3.0.tar.gz": [
+      "configure",
+      "docs/mainpage.dox",
+      "m4/ax_append_compile_flags.m4",
+      "m4/sid_x86_simd_supports.m4",
+      "m4/ax_check_compile_flag.m4",
+      "m4/ltsugar.m4",
+      "m4/ltoptions.m4",
+      "m4/ltversion.m4",
+      "m4/lt~obsolete.m4",
+      "m4/ax_cxx_compile_stdcxx.m4",
+      "m4/libtool.m4",
+      "m4/ax_require_defined.m4",
+      "m4/ax_append_flag.m4",
+      "m4/ax_pthread.m4",
+      "build-aux/ltmain.sh",
+      "build-aux/test-driver",
+      "build-aux/compile",
+      "build-aux/install-sh",
+      "build-aux/depcomp",
+      "build-aux/config.guess",
+      "build-aux/missing",
+      "build-aux/config.sub",
+      "AUTHORS",
+      "Makefile.in",
+      "README.md",
+      "COPYING",
+      "aclocal.m4",
+      "src/FilterModelConfig6581.h",
+      "src/Filter6581.h",
+      "src/ExternalFilter.h",
+      "src/Noise.h",
+      "src/version.cc",
+      "src/SID.cpp",
+      "src/Integrator8580.cpp",
+      "src/Dac.cpp",
+      "src/OpAmp.h",
+      "src/EnvelopeGenerator.h",
+      "src/FilterModelConfig.h",
+      "src/Spline.cpp",
+      "src/ExternalFilter.cpp",
+      "src/Filter8580.h",
+      "src/SID.h",
+      "src/Spline.h",
+      "src/siddefs-fp.h.in",
+      "src/State.cpp",
+      "src/Filter6581.cpp",
+      "src/Filter.h",
+      "src/Voice.h",
+      "src/WaveformGenerator.cpp",
+      "src/Integrator6581.h",
+      "src/State.h",
+      "src/Filter.cpp",
+      "src/Integrator8580.h",
+      "src/FilterModelConfig8580.h",
+      "src/array.h",
+      "src/FilterModelConfig8580.cpp",
+      "src/Filter8580.cpp",
+      "src/residfp/residfp_defs.h",
+      "src/residfp/residfp.cpp",
+      "src/residfp/residfp.h",
+      "src/EnvelopeGenerator.cpp",
+      "src/FilterModelConfig.cpp",
+      "src/Dac.h",
+      "src/Integrator.h",
+      "src/Limiter.h",
+      "src/WaveformCalculator.h",
+      "src/resample/PassThrough.h",
+      "src/resample/TwoPassSincResampler.h",
+      "src/resample/test.cpp",
+      "src/resample/SincResampler.h",
+      "src/resample/SincResampler.cpp",
+      "src/resample/Resampler.h",
+      "src/resample/ZeroOrderResampler.h",
+      "src/WaveformCalculator.cpp",
+      "src/WaveformGenerator.h",
+      "src/FilterModelConfig6581.cpp",
+      "src/Integrator6581.cpp",
+      "src/OpAmp.cpp",
+      "tests/utpp/LICENSE",
+      "tests/utpp/reporter_dbgout.h",
+      "tests/utpp/README.md",
+      "tests/utpp/reporter_stream.h",
+      "tests/utpp/checks.h",
+      "tests/utpp/reporter_xml.h",
+      "tests/utpp/utpp.h",
+      "tests/TestWaveformGenerator.cpp",
+      "tests/Main.cpp",
+      "tests/TestDac.cpp",
+      "tests/TestLimiter.cpp",
+      "tests/TestSID.cpp",
+      "tests/TestFilterModelConfig6581.cpp",
+      "tests/Makefile.in",
+      "tests/TestSpline.cpp",
+      "tests/TestEnvelopeGenerator.cpp"
+    ],
+    "libsidplayfp-3.1.2.tar.gz": [
+      "m4/ax_check_compile_flag.m4",
+      "m4/ax_cxx_compile_stdcxx.m4",
+      "m4/ltoptions.m4",
+      "m4/ltversion.m4",
+      "m4/ax_pthread.m4",
+      "m4/ax_append_flag.m4",
+      "m4/ltsugar.m4",
+      "m4/lt~obsolete.m4",
+      "m4/libtool.m4",
+      "m4/ax_require_defined.m4",
+      "m4/ax_append_compile_flags.m4",
+      "AUTHORS.md",
+      "COPYING",
+      "configure",
+      "aclocal.m4",
+      "Makefile.in",
+      "tests/TestPSID.cpp",
+      "tests/utpp/checks.h",
+      "tests/utpp/LICENSE",
+      "tests/utpp/reporter_xml.h",
+      "tests/utpp/reporter_dbgout.h",
+      "tests/utpp/utpp.h",
+      "tests/utpp/reporter_stream.h",
+      "tests/utpp/README.md",
+      "tests/TestMos6510.cpp",
+      "tests/TestMUS.cpp",
+      "tests/Makefile.in",
+      "tests/TestMD5.cpp",
+      "tests/Main.cpp",
+      "test/demo.cpp",
+      "test/test.cpp",
+      "build-aux/depcomp",
+      "build-aux/compile",
+      "build-aux/install-sh",
+      "build-aux/test-driver",
+      "build-aux/missing",
+      "build-aux/config.sub",
+      "build-aux/config.guess",
+      "build-aux/ltmain.sh",
+      "src/psiddrv.a65",
+      "src/sidtune/SidTuneTools.cpp",
+      "src/sidtune/prg.cpp",
+      "src/sidtune/SidTuneInfoImpl.h",
+      "src/sidtune/MUS.h",
+      "src/sidtune/p00.cpp",
+      "src/sidtune/SidTuneTools.h",
+      "src/sidtune/PSID.cpp",
+      "src/sidtune/sidplayer2.a65",
+      "src/sidtune/MUS.cpp",
+      "src/sidtune/sidplayer1.a65",
+      "src/sidtune/SidTuneBase.h",
+      "src/sidtune/prg.h",
+      "src/sidtune/p00.h",
+      "src/sidtune/PSID.h",
+      "src/sidtune/SidTuneBase.cpp",
+      "src/sidmd5.h",
+      "src/EventScheduler.h",
+      "src/sidendian.h",
+      "src/sidrandom.h",
+      "src/properties.h",
+      "src/utils/STILview/stil.cpp",
+      "src/utils/STILview/stildefs.h",
+      "src/utils/STILview/stil.h",
+      "src/utils/iniParser.h",
+      "src/utils/iniParser.cpp",
+      "src/utils/SidDatabase.cpp",
+      "src/utils/SidDatabase.h",
+      "src/EventScheduler.cpp",
+      "src/simpleMixer.h",
+      "src/SidInfoImpl.h",
+      "src/builders/exsid-builder/driver/exSID_ftdiwrap.c",
+      "src/builders/exsid-builder/driver/m4/ax_pthread.m4",
+      "src/builders/exsid-builder/driver/exSID_defs.h",
+      "src/builders/exsid-builder/driver/exSID.h",
+      "src/builders/exsid-builder/driver/exSID_ftdiwrap.h",
+      "src/builders/exsid-builder/driver/docs/mainpage.dox",
+      "src/builders/exsid-builder/driver/exSID.c",
+      "src/builders/exsid-builder/exsid-builder.cpp",
+      "src/builders/exsid-builder/exsid-emu.cpp",
+      "src/builders/exsid-builder/exsid.h",
+      "src/builders/exsid-builder/exsid-emu.h",
+      "src/builders/residfp-builder/residfp.h",
+      "src/builders/residfp-builder/residfp-emu.h",
+      "src/builders/residfp-builder/residfp-builder.cpp",
+      "src/builders/residfp-builder/residfp-emu.cpp",
+      "src/builders/usbsid-builder/driver/src/USBSID.h",
+      "src/builders/usbsid-builder/driver/src/USBSID.cpp",
+      "src/builders/sidlite-builder/sidlite-builder.cpp",
+      "src/builders/sidlite-builder/sidlite.h",
+      "src/builders/sidlite-builder/sidlite-emu.cpp",
+      "src/builders/sidlite-builder/sidlite/cw_tables.h",
+      "src/builders/sidlite-builder/sidlite/SID.h",
+      "src/builders/sidlite-builder/sidlite/Filter.cpp",
+      "src/builders/sidlite-builder/sidlite/SID.cpp",
+      "src/builders/sidlite-builder/sidlite/ADSR.h",
+      "src/builders/sidlite-builder/sidlite/WavGen.cpp",
+      "src/builders/sidlite-builder/sidlite/sl_settings.h",
+      "src/builders/sidlite-builder/sidlite/WavGen.h",
+      "src/builders/sidlite-builder/sidlite/sl_defs.h.in",
+      "src/builders/sidlite-builder/sidlite/Filter.h",
+      "src/builders/sidlite-builder/sidlite/ADSR.cpp",
+      "src/builders/sidlite-builder/sidlite/filt_tables.h",
+      "src/builders/sidlite-builder/sidlite/README",
+      "src/builders/sidlite-builder/sidlite/sl_constants.h",
+      "src/builders/sidlite-builder/sidlite-emu.h",
+      "src/sidcxx11.h",
+      "src/romCheck.h",
+      "src/reloc65.h",
+      "src/stringutils.h",
+      "src/sidmemory.h",
+      "src/reloc65.cpp",
+      "src/EventCallback.h",
+      "src/sidemu.h",
+      "src/sidplayfp/SidConfig.h",
+      "src/sidplayfp/sidbuilder.h",
+      "src/sidplayfp/sidbuilder.cpp",
+      "src/sidplayfp/sidplayfp.h",
+      "src/sidplayfp/SidTuneInfo.cpp",
+      "src/sidplayfp/SidInfo.cpp",
+      "src/sidplayfp/SidTuneInfo.h",
+      "src/sidplayfp/SidTune.cpp",
+      "src/sidplayfp/SidConfig.cpp",
+      "src/sidplayfp/siddefs.h",
+      "src/sidplayfp/SidInfo.h",
+      "src/sidplayfp/sidplayfp.cpp",
+      "src/sidplayfp/SidTune.h",
+      "src/sidemu.cpp",
+      "src/c64/c64vic.h",
+      "src/c64/CIA/timer.cpp",
+      "src/c64/CIA/timer.h",
+      "src/c64/CIA/SerialPort.h",
+      "src/c64/CIA/interrupt.cpp",
+      "src/c64/CIA/tod.cpp",
+      "src/c64/CIA/SerialPort.cpp",
+      "src/c64/CIA/mos652x.cpp",
+      "src/c64/CIA/interrupt.h",
+      "src/c64/CIA/mos652x.h",
+      "src/c64/CIA/tod.h",
+      "src/c64/c64env.h",
+      "src/c64/c64sid.h",
+      "src/c64/c64.cpp",
+      "src/c64/mmu.h",
+      "src/c64/Banks/ExtraSidBank.h",
+      "src/c64/Banks/NullSid.h",
+      "src/c64/Banks/SystemRAMBank.h",
+      "src/c64/Banks/IOBank.h",
+      "src/c64/Banks/DisconnectedBusBank.h",
+      "src/c64/Banks/pla.h",
+      "src/c64/Banks/SystemROMBanks.h",
+      "src/c64/Banks/ZeroRAMBank.h",
+      "src/c64/Banks/ColorRAMBank.h",
+      "src/c64/Banks/Bank.h",
+      "src/c64/Banks/SidBank.h",
+      "src/c64/c64cpu.h",
+      "src/c64/mmu.cpp",
+      "src/c64/c64.h",
+      "src/c64/c64cia.h",
+      "src/c64/VIC_II/mos656x.h",
+      "src/c64/VIC_II/mos656x.cpp",
+      "src/c64/VIC_II/lightpen.h",
+      "src/c64/VIC_II/sprites.h",
+      "src/c64/CPU/mos6510debug.cpp",
+      "src/c64/CPU/mos6510.h",
+      "src/c64/CPU/opcodes.h",
+      "src/c64/CPU/flags.h",
+      "src/c64/CPU/mos6510.cpp",
+      "src/c64/CPU/mos6510debug.h",
+      "src/player.cpp",
+      "src/psiddrv.cpp",
+      "src/Event.h",
+      "src/player.h",
+      "src/psiddrv.h",
+      "src/libs/hashlib/LICENSE",
+      "src/libs/hashlib/README.md",
+      "src/simpleMixer.cpp",
+      "README.md",
+      "docs/mainpage.dox"
+    ]
+  },
+  "player_product_input": {
+    "manifest": "player-source-manifest.json",
+    "manifest_sha256": "f3b2a2e53144d3b087471856d13fb4d89a66ce1f87d1299cc632a853de1ba72c",
+    "path": "upstream/libsidplayfp-3.1.2-no-mus.tar.gz",
+    "raw_archive_in_product": false,
+    "raw_archive_private_retained_sha256": "6d16c20e523ac4d3e385531dafe247a830b59bcb4eb73a557f15cf4e7ae6da84",
+    "recipe": "tools/sanitize-player.py",
+    "recipe_sha256": "9098993b61817e51ab4c52552936e23b6802f62f075c4c6f31dc46b335239287",
+    "reproducibility_status": "source generated; clean consumer rebuild and binary comparison pending",
+    "scope": "no-MUS, no exSID/USBSID; upstream PSID and RSID parser and driver retained",
+    "sha256": "337232064cfc098309237008eb16f583276d741bfc32bdc4d4f09409a8b042ff",
+    "tree_sha256": "d71aa30c26ea031f7d75719873d01bdb51af2c8aa07f7852faab9effe9667e17"
+  },
+  "retrieval_date": "2026-11-28",
+  "signature_verification": "not performed",
+  "verification_receipt": [
+    {
+      "authored_tag_comparison_count": 144,
+      "build_and_license_candidates": [
+        "COPYING",
+        "Makefile.am",
+        "Makefile.in",
+        "build-aux/compile",
+        "configure",
+        "configure.ac",
+        "src/libs/hashlib/LICENSE",
+        "src/libs/hashlib/README.md",
+        "src/libs/hashlib/config.hpp",
+        "src/libs/hashlib/core.hpp",
+        "src/libs/hashlib/md5.hpp",
+        "src/sidtune/sidplayer1.a65",
+        "src/sidtune/sidplayer1.bin",
+        "src/sidtune/sidplayer2.a65",
+        "src/sidtune/sidplayer2.bin",
+        "tests/utpp/LICENSE"
+      ],
+      "bytes": 700830,
+      "differing_authored_files": [],
+      "regular_release_files": 202,
+      "release_only_files": [
+        "Makefile.in",
+        "aclocal.m4",
+        "build-aux/compile",
+        "build-aux/config.guess",
+        "build-aux/config.sub",
+        "build-aux/depcomp",
+        "build-aux/install-sh",
+        "build-aux/ltmain.sh",
+        "build-aux/missing",
+        "build-aux/test-driver",
+        "configure",
+        "m4/libtool.m4",
+        "m4/ltoptions.m4",
+        "m4/ltsugar.m4",
+        "m4/ltversion.m4",
+        "m4/lt~obsolete.m4",
+        "src/builders/exsid-builder/driver/docs/mainpage.dox",
+        "src/builders/exsid-builder/driver/exSID.c",
+        "src/builders/exsid-builder/driver/exSID.h",
+        "src/builders/exsid-builder/driver/exSID_defs.h",
+        "src/builders/exsid-builder/driver/exSID_ftdiwrap.c",
+        "src/builders/exsid-builder/driver/exSID_ftdiwrap.h",
+        "src/builders/exsid-builder/driver/m4/ax_pthread.m4",
+        "src/builders/usbsid-builder/driver/src/USBSID.cpp",
+        "src/builders/usbsid-builder/driver/src/USBSID.h",
+        "src/config.h.in",
+        "src/psiddrv.bin",
+        "src/sidtune/sidplayer1.bin",
+        "src/sidtune/sidplayer2.bin",
+        "tests/Makefile.in"
+      ],
+      "release_url": "https://github.com/libsidplayfp/libsidplayfp/releases/download/v3.1.2/libsidplayfp-3.1.2.tar.gz",
+      "repo": "libsidplayfp",
+      "sha256": "6d16c20e523ac4d3e385531dafe247a830b59bcb4eb73a557f15cf4e7ae6da84",
+      "signature_verification": "not performed",
+      "source": "/Users/jneerdael/.codex/artifacts/android-usbdac/sid-5c-source-20261128/upstream-p94f5c_6/libsidplayfp-3.1.2.tar.gz",
+      "tag_archive": "/Users/jneerdael/.codex/artifacts/android-usbdac/sid-5c-source-20261128/upstream-p94f5c_6/libsidplayfp-b1e8f1deedf41d343123319237c0d008d72cbea7.tar.gz",
+      "tag_archive_sha256": "0e922eba9a232a3da3f8fe2d13d076f7eb6545942bb1c0feda1750a1d8b02f30",
+      "tag_archive_url": "https://codeload.github.com/libsidplayfp/libsidplayfp/tar.gz/b1e8f1deedf41d343123319237c0d008d72cbea7",
+      "tag_commit": "b1e8f1deedf41d343123319237c0d008d72cbea7",
+      "version": "3.1.2"
+    },
+    {
+      "authored_tag_comparison_count": 65,
+      "build_and_license_candidates": [
+        "COPYING",
+        "Makefile.am",
+        "Makefile.in",
+        "build-aux/compile",
+        "configure",
+        "configure.ac",
+        "tests/utpp/LICENSE"
+      ],
+      "bytes": 541111,
+      "differing_authored_files": [],
+      "regular_release_files": 101,
+      "release_only_files": [
+        "Makefile.in",
+        "aclocal.m4",
+        "build-aux/compile",
+        "build-aux/config.guess",
+        "build-aux/config.sub",
+        "build-aux/depcomp",
+        "build-aux/install-sh",
+        "build-aux/ltmain.sh",
+        "build-aux/missing",
+        "build-aux/test-driver",
+        "configure",
+        "m4/libtool.m4",
+        "m4/ltoptions.m4",
+        "m4/ltsugar.m4",
+        "m4/ltversion.m4",
+        "m4/lt~obsolete.m4",
+        "tests/Makefile.in"
+      ],
+      "release_url": "https://github.com/libsidplayfp/libresidfp/releases/download/v1.3.0/libresidfp-1.3.0.tar.gz",
+      "repo": "libresidfp",
+      "sha256": "6de8880dcfc11b993107f71b538262f08ae07fd0e595297ce776f641b5435b38",
+      "signature_verification": "not performed",
+      "source": "/Users/jneerdael/.codex/artifacts/android-usbdac/sid-5c-source-20261128/upstream-p94f5c_6/libresidfp-1.3.0.tar.gz",
+      "tag_archive": "/Users/jneerdael/.codex/artifacts/android-usbdac/sid-5c-source-20261128/upstream-p94f5c_6/libresidfp-5393471a02a505ff43aa710148b2d35289b72c31.tar.gz",
+      "tag_archive_sha256": "0c38824bb51a8c5b62bb5400c290c60cc4f8e7c2d145c559e6449f7d42cf5358",
+      "tag_archive_url": "https://codeload.github.com/libsidplayfp/libresidfp/tar.gz/5393471a02a505ff43aa710148b2d35289b72c31",
+      "tag_commit": "5393471a02a505ff43aa710148b2d35289b72c31",
+      "version": "1.3.0"
+    }
+  ],
+  "verification_receipt_sha256": "20bd9eb96631c7a29c539fb695186c9fb738cd9faa4392acefd28e027531b854"
+}

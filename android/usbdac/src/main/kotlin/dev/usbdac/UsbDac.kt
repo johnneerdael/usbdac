@@ -35,6 +35,8 @@ import dev.usbdac.internal.toNativeJson
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import dev.usbdac.internal.UsbAttachmentOwners
 
 /**
@@ -68,6 +70,15 @@ public class DacPlaybackOpenException(
     public val failure: Throwable,
     public val pendingCleanup: PendingUsbConfigurationRestore,
 ) : Exception("playback open failed; USB configuration hand-back is pending", failure)
+
+/** Host cleanup receipt attached to a failed direct open as a suppressed exception. */
+public class UsbHostOpenHandBack internal constructor(
+    public val attachment: DacDeviceInfo,
+) : Exception("USB direct-open hand-back") {
+    internal val mutableState = MutableStateFlow<UsbHostHandBack>(UsbHostHandBack.Pending)
+    @get:JvmSynthetic
+    public val state: StateFlow<UsbHostHandBack> get() = mutableState
+}
 
 /** Owns the connection and its negotiated playback format. */
 public class DacPlaybackPreparation internal constructor(
@@ -393,6 +404,14 @@ public object UsbDac {
     public fun open(context: Context, device: DacDeviceInfo, config: DacConfig = DacConfig(), configurationId: Int?): DacSession =
         openDevice(context, device, config, configurationId, duplex = false)
 
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    internal fun openPlayer(context: Context, device: DacDeviceInfo, config: DacConfig, attachmentGeneration: Long,
+        ownerId: Long, claimSnapshot: Long): DacSession {
+        require(attachmentGeneration > 0 && ownerId > 0 && claimSnapshot >= 0)
+        return openDevice(context, device, config, null, duplex = false, playerAttachmentGeneration = attachmentGeneration,
+            playerOwnerId = ownerId, playerClaimSnapshot = claimSnapshot)
+    }
+
     /**
      * Explicitly claim playback plus native-supported PCM input in one configuration transaction.
      * USB capture remains subject to Android's permission and microphone privacy policy.
@@ -411,14 +430,21 @@ public object UsbDac {
         config: DacConfig = DacConfig(), configurationId: Int? = null): DacSession =
         openDevice(context, device, config, configurationId, duplex = true, vendorRouting = vendorRouting)
 
-    private fun openDevice(context: Context, device: DacDeviceInfo, config: DacConfig, configurationId: Int?, duplex: Boolean, vendorRouting: VendorRouting? = null, fallbackRequest: StreamRequest? = null, fallbackUsed: BooleanArray? = null): DacSession {
-        val app = context.applicationContext
-        val manager = usbManager(app)
-        if (!manager.hasPermission(device.device)) {
-            throw DacException(DacErrorCode.PERMISSION_DENIED, "no USB permission for ${device.productName}")
+    private fun openDevice(context: Context, device: DacDeviceInfo, config: DacConfig, configurationId: Int?, duplex: Boolean, vendorRouting: VendorRouting? = null, fallbackRequest: StreamRequest? = null, fallbackUsed: BooleanArray? = null,
+        playerAttachmentGeneration: Long? = null, playerOwnerId: Long = 0, playerClaimSnapshot: Long = 0): DacSession {
+        val manager: UsbManager
+        val ownership: UsbAttachmentOwners.Lease
+        try {
+            manager = usbManager(context.applicationContext)
+            if (!manager.hasPermission(device.device)) {
+                throw DacException(DacErrorCode.PERMISSION_DENIED, "no USB permission for ${device.productName}")
+            }
+            ownership = sessionOwners.acquire(device.device.deviceId, device.device.deviceName)
+                ?: throw DacException(DacErrorCode.BUSY, "this USB attachment already has a session")
+        } catch (failure: Exception) {
+            failure.addSuppressed(UsbHostOpenNoResources(device))
+            throw failure
         }
-        val ownership = sessionOwners.acquire(device.device.deviceId, device.device.deviceName)
-            ?: throw DacException(DacErrorCode.BUSY, "this USB attachment already has a session")
         var connection: android.hardware.usb.UsbDeviceConnection? = null
         var claims: ClaimedInterfaces? = null
         var selection: UsbConfigurationSelection? = null
@@ -541,51 +567,97 @@ public object UsbDac {
             nativeRegistrationAttempted = true
             val dac = nativeCall {
                 if (duplex) Native.dacOpenDuplexDevice(fd, infoJson(nativeConfigurationId), config.toNativeJson())
+                else if (playerAttachmentGeneration != null) Native.dacOpenPlayer(fd, infoJson(nativeConfigurationId, unavailable), config.toNativeJson(), playerAttachmentGeneration, playerOwnerId, playerClaimSnapshot)
                 else Native.dacOpen(fd, infoJson(nativeConfigurationId, unavailable), config.toNativeJson())
             }
             nativeDac = dac
-            return DacSession.create(dac, device, config, connection, ownedClaims, selected, duplexEnabled = duplex) { ownership.close() }
+            return DacSession.create(dac, device, config, connection, ownedClaims, selected, duplexEnabled = duplex,
+                attachmentPresent = {
+                    runCatching {
+                        val current = manager.deviceList[device.deviceName]
+                        current != null && current.deviceId == device.device.deviceId &&
+                            current.vendorId == device.vendorId && current.productId == device.productId
+                    }.getOrNull()
+                }) { ownership.close() }
         } catch (error: Throwable) {
+            val handBack = UsbHostOpenHandBack(device)
             if (fallbackUsed?.get(0) == true) {
                 error.addSuppressed(DacException(DacErrorCode.UNSUPPORTED, "active full UAC3 descriptor excludes the exact request"))
             }
-            if (nativeDac != 0L) runCatching { Native.dacClose(nativeDac) }
+            val nativeCloseFailure = if (nativeDac != 0L) runCatching { Native.dacClose(nativeDac) }.exceptionOrNull() else null
             val retainedClaims = claims
             val retainedConnection = connection
             val retainedSelection = selection
             fun release() {
-                retainedClaims?.release()
+                var cleanupFailure: Throwable? = nativeCloseFailure
+                fun record(failure: Throwable) {
+                    if (cleanupFailure == null) cleanupFailure = failure
+                    else if (cleanupFailure !== failure) cleanupFailure?.addSuppressed(failure)
+                }
+                runCatching { retainedClaims?.releaseChecked() }.onFailure(::record)
                 runCatching { retainedSelection?.restore() }.onFailure {
                     error.addSuppressed(it)
                     logWarning("restoring USB configuration after open failed", it)
+                    record(it)
                 }
-                runCatching { retainedConnection?.close() }
-                ownership.close()
+                var connectionFailure: Throwable? = null
+                runCatching { retainedConnection?.close() }.onFailure { connectionFailure = it; record(it) }
+                runCatching { ownership.close() }.onFailure { connectionFailure = it; record(it) }
+                val attachedResult = runCatching { manager.deviceList[device.deviceName] }
+                val attached = attachedResult.getOrNull()
+                val isSameAttachment = attached != null && attached.deviceId == device.device.deviceId &&
+                    attached.vendorId == device.vendorId && attached.productId == device.productId
+                handBack.mutableState.value = when {
+                    connectionFailure != null -> UsbHostHandBack.Failed(connectionFailure?.message ?: "USB connection cleanup failed")
+                    nativeCloseFailure != null -> UsbHostHandBack.Failed(nativeCloseFailure.message ?: "Native close failed")
+                    nativeRegistrationAttempted && error is LinkageError -> UsbHostHandBack.Failed("Native retirement was not verified")
+                    attachedResult.isFailure -> UsbHostHandBack.Failed("USB attachment status unavailable")
+                    !isSameAttachment -> {
+                        cleanupFailure?.let { logWarning("USB control cleanup after confirmed detach", it) }
+                        UsbHostHandBack.Detached(null)
+                    }
+                    cleanupFailure != null -> UsbHostHandBack.Failed(cleanupFailure?.message ?: "USB host cleanup failed")
+                    else -> UsbHostHandBack.Released
+                }
             }
             if (fallbackUsed?.get(0) == true && nativeRegistrationAttempted) {
                 val fd = retainedConnection?.fileDescriptor ?: -1
                 val pending = PendingUsbConfigurationRestore(
                     checkReady = { runCatching { Native.dacAwaitConnectionRetirement(fd) }.getOrDefault(false) },
                     finishRetired = {
+                        var cleanupFailure: Throwable? = nativeCloseFailure
+                        var detached = false
                         try {
                             val attached = manager.deviceList[device.device.deviceName]
                             if (attached == null || attached.deviceId != device.device.deviceId || attached.vendorId != device.vendorId || attached.productId != device.productId || !manager.hasPermission(attached)) {
+                                detached = attached == null || attached.deviceId != device.device.deviceId
                                 throw DacException(DacErrorCode.DEVICE_LOST, "USB attachment lost before configuration hand-back")
                             }
                             retainedClaims?.releaseChecked()
                             val stillAttached = manager.deviceList[device.device.deviceName]
                             if (stillAttached == null || stillAttached.deviceId != device.device.deviceId ||
                                 stillAttached.vendorId != device.vendorId || stillAttached.productId != device.productId || !manager.hasPermission(stillAttached)) {
+                                detached = stillAttached == null || stillAttached.deviceId != device.device.deviceId
                                 throw DacException(DacErrorCode.DEVICE_LOST, "USB attachment lost before configuration restoration")
                             }
                             retainedSelection?.restore()
+                        } catch (failure: Throwable) {
+                            cleanupFailure = failure
+                            throw failure
                         } finally {
-                            runCatching { retainedConnection?.close() }
-                            ownership.close()
+                            var closeFailure: Throwable? = nativeCloseFailure
+                            runCatching { retainedConnection?.close() }.onFailure { closeFailure = it }
+                            runCatching { ownership.close() }.onFailure { closeFailure = it }
+                            handBack.mutableState.value = when {
+                                closeFailure != null -> UsbHostHandBack.Failed(closeFailure?.message ?: "USB connection cleanup failed")
+                                detached -> UsbHostHandBack.Detached(cleanupFailure?.message)
+                                cleanupFailure != null -> UsbHostHandBack.Failed(cleanupFailure?.message ?: "USB host cleanup failed")
+                                else -> UsbHostHandBack.Released
+                            }
                         }
                     },
                 )
-                throw DacPlaybackOpenException(error, pending)
+                throw DacPlaybackOpenException(error, pending).also { it.addSuppressed(handBack) }
             }
             // Open can fail after native registration; the native retirement gate is
             // authoritative even when no public handle was returned.
@@ -594,7 +666,8 @@ public object UsbDac {
                 while (!runCatching { Native.dacAwaitConnectionRetirement(retainedConnection?.fileDescriptor ?: -1) }.getOrDefault(false)) runCatching { Thread.sleep(50) }
                 release()
             }, "usbdac-open-retirement").start()
-            if (error is SecurityException) throw DacException(DacErrorCode.PERMISSION_DENIED, "Android denied USB audio permission", error)
+            if (error is SecurityException) throw DacException(DacErrorCode.PERMISSION_DENIED, "Android denied USB audio permission", error).also { it.addSuppressed(handBack) }
+            error.addSuppressed(handBack)
             throw error
         }
     }

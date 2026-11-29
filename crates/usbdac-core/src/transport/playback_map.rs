@@ -40,6 +40,23 @@ pub(super) fn for_candidate(
     )
 }
 
+/// Strict native DSD projection and original HC channel records for pinning.
+pub(super) fn strict_native_dsd_maps(
+    device: &Device<Context>,
+    handle: &DeviceHandle<Context>,
+    candidate: &IsoStreamCandidate,
+) -> Result<(ChannelMap, ChannelMap), String> {
+    if !candidate
+        .native_dsd
+        .is_some_and(|profile| profile.origin == native_dsd::NativeDsdOrigin::StandardAdc3)
+    {
+        return Err("native DSD alternate lacks explicit ADC3 channel evidence".into());
+    }
+    let route = adc3_route_for_candidate(device, handle, candidate)?
+        .ok_or("native DSD ADC3 route disappeared")?;
+    adc3::strict_dsd_channel_maps(&route)
+}
+
 fn unnamed(channels: u16) -> Result<ChannelMap, String> {
     ChannelMap::uac2(channels, 0).map_err(|e| format!("playback channel map: {e:?}"))
 }
@@ -55,7 +72,31 @@ struct Interface<'a> {
 
 /// Missing or ambiguous identities stay unnamed. Malformed descriptor chains
 /// refuse negotiation rather than letting the map drift at stream open.
-fn from_raw(raw: &[u8], number: u8, alternate: u8, channels: u16) -> Result<ChannelMap, String> {
+pub(super) fn from_raw(
+    raw: &[u8],
+    number: u8,
+    alternate: u8,
+    channels: u16,
+) -> Result<ChannelMap, String> {
+    from_raw_inner(raw, number, alternate, channels, false)
+}
+
+pub(super) fn from_raw_strict(
+    raw: &[u8],
+    number: u8,
+    alternate: u8,
+    channels: u16,
+) -> Result<ChannelMap, String> {
+    from_raw_inner(raw, number, alternate, channels, true)
+}
+
+fn from_raw_inner(
+    raw: &[u8],
+    number: u8,
+    alternate: u8,
+    channels: u16,
+    strict: bool,
+) -> Result<ChannelMap, String> {
     let mut interfaces: Vec<Interface<'_>> = Vec::new();
     let mut at = 0;
     while at < raw.len() {
@@ -108,8 +149,43 @@ fn from_raw(raw: &[u8], number: u8, alternate: u8, channels: u16) -> Result<Chan
         .filter(|d| d.len() >= 3 && d[1..3] == [0x24, 1])
         .collect();
     let [general] = general.as_slice() else {
+        if strict && general.len() > 1 {
+            return Err("duplicate playback general descriptors".into());
+        }
         return unnamed(channels);
     };
+    if strict {
+        let formats: Vec<_> = stream
+            .descriptors
+            .iter()
+            .copied()
+            .filter(|d| d.len() >= 3 && d[1..3] == [0x24, 2])
+            .collect();
+        let [format] = formats.as_slice() else {
+            return Err("missing or duplicate PCM format descriptor".into());
+        };
+        let valid = if stream.protocol == 0 {
+            format.len() >= 8 && format[3] == 1 && {
+                let rates = usize::from(format[7]);
+                format.len() == if rates == 0 { 14 } else { 8 + rates * 3 }
+            }
+        } else {
+            format.len() == 6 && format[3] == 1
+        };
+        if !valid {
+            return Err("malformed PCM Type-I descriptor".into());
+        }
+        if stream.protocol == 0 && !negotiate::complete_uac1_type_i(&stream.descriptors.concat()) {
+            return Err("incomplete UAC1 PCM Type-I descriptor".into());
+        }
+    }
+    if strict
+        && ((stream.protocol == 0 && general.len() != 7)
+            || (stream.protocol == 0x20
+                && (general.len() != 16 || u16::from(general[10]) != channels)))
+    {
+        return Err("malformed playback general descriptor".into());
+    }
     let (terminal, as_mask) = match stream.protocol {
         0 if general.len() == 7 => (general[3], 0),
         0x20 if general.len() == 16 && u16::from(general[10]) == channels => (
@@ -121,6 +197,10 @@ fn from_raw(raw: &[u8], number: u8, alternate: u8, channels: u16) -> Result<Chan
     // FMT-5: masks are read as Linux's convert_chmap reads them, truncated to
     // the channel count with reserved bits ignored (stream.c:303-317).
     if as_mask != 0 {
+        if strict {
+            return ChannelMap::uac2(channels, as_mask)
+                .map_err(|e| format!("malformed playback channel map: {e:?}"));
+        }
         return Ok(ChannelMap::uac2_descriptor(channels, as_mask).unwrap_or(unnamed(channels)?));
     }
     // UAC2 needs one unambiguous owning IAD. UAC1 uses the AC header's
@@ -149,29 +229,57 @@ fn from_raw(raw: &[u8], number: u8, alternate: u8, channels: u16) -> Result<Chan
         .filter(|d| d.len() >= 4 && d[1] == 0x24 && d[2] != 1 && d[3] == terminal)
         .collect();
     let [input] = terminals.as_slice() else {
+        if strict && terminals.len() > 1 {
+            return Err("duplicate playback terminal identity".into());
+        }
         return unnamed(channels);
     };
     if input[2] != 2 || input.get(4..6) != Some(&[1, 1][..]) {
         return unnamed(channels);
     }
     let map = if stream.protocol == 0 && input.len() >= 12 && u16::from(input[7]) == channels {
-        ChannelMap::uac1_descriptor(channels, u16::from_le_bytes([input[8], input[9]])).ok()
+        Some(if strict {
+            ChannelMap::uac1(channels, u16::from_le_bytes([input[8], input[9]]))
+        } else {
+            ChannelMap::uac1_descriptor(channels, u16::from_le_bytes([input[8], input[9]]))
+        })
     } else if stream.protocol == 0x20 && input.len() >= 17 && u16::from(input[8]) == channels {
-        ChannelMap::uac2_descriptor(
-            channels,
-            u32::from_le_bytes(input[9..13].try_into().unwrap()),
-        )
-        .ok()
+        let mask = u32::from_le_bytes(input[9..13].try_into().unwrap());
+        Some(if strict {
+            ChannelMap::uac2(channels, mask)
+        } else {
+            ChannelMap::uac2_descriptor(channels, mask)
+        })
     } else {
         None
     };
-    map.map_or_else(|| unnamed(channels), Ok)
+    match map {
+        Some(Ok(map)) => Ok(map),
+        Some(Err(error)) if strict => Err(format!("malformed playback channel map: {error:?}")),
+        _ => unnamed(channels),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::capture::ChannelPosition::*;
+    #[test]
+    fn strict_snapshot_rejects_malformed_type_and_mask() {
+        let mut raw = uac2(3, 2, 3);
+        raw.extend([6, 0x24, 2, 1, 4, 24]);
+        assert_eq!(
+            from_raw_strict(&raw, 1, 1, 2).unwrap().positions(),
+            &[FrontLeft, FrontRight]
+        );
+        let mut invalid_format = raw.clone();
+        let n = invalid_format.len();
+        invalid_format[n - 3] = 2;
+        assert!(from_raw_strict(&invalid_format, 1, 1, 2).is_err());
+        let mut invalid_mask = uac2(0x8000_0001, 2, 3);
+        invalid_mask.extend([6, 0x24, 2, 1, 4, 24]);
+        assert!(from_raw_strict(&invalid_mask, 1, 1, 2).is_err());
+    }
     fn interface(number: u8, alt: u8, subclass: u8, protocol: u8) -> Vec<u8> {
         vec![9, 4, number, alt, 0, 1, subclass, protocol, 0]
     }

@@ -95,7 +95,7 @@ private fun clockChoice(json: JSONObject?): ClockChoice? = json?.let {
     ClockChoice(
         controlInterface = it.optInt("control_interface"),
         sourceId = it.optInt("source_id"),
-        path = if (hops == null) emptyList() else List(hops.length()) { index -> clockHop(hops.getJSONObject(index)) },
+        path = java.util.Collections.unmodifiableList(if (hops == null) emptyList() else List(hops.length()) { index -> clockHop(hops.getJSONObject(index)) }),
         resolution = when (it.stringOrNull("resolution")) {
             "resolved" -> ClockResolution.RESOLVED
             "fallback_first_source" -> ClockResolution.FALLBACK_FIRST_SOURCE
@@ -200,9 +200,9 @@ internal fun parseStreamFormat(json: String): StreamFormat {
     val value = JSONObject(json)
     return StreamFormat(
         formatId = value.getLong("format_id"),
-        channelMap = if (value.has("channel_map")) parseChannelMap(value).also {
+        channelMap = java.util.Collections.unmodifiableList(if (value.has("channel_map")) parseChannelMap(value).also {
             if (it.size != value.getInt("channels")) throw org.json.JSONException("playback channel count changed")
-        } else List(value.getInt("channels")) { CaptureChannel(it, CaptureChannelPosition.UNSPECIFIED) },
+        } else List(value.getInt("channels")) { CaptureChannel(it, CaptureChannelPosition.UNSPECIFIED) }),
         encoding = when (value.stringOrNull("encoding")) {
             "pcm_u8" -> StreamEncoding.PCM_U8
             "pcm_float32" -> StreamEncoding.PCM_FLOAT32

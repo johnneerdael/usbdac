@@ -1,0 +1,1 @@
+{"distributionAllowed":false,"scope":"private candidate core only","commit":"5bc6ae578876b1e75bec581c8eb264b2cc8a9c66","archiveSha256":"104b73e6c3bf1b815461e9a9047caccd6a71af5650178eab1e3281b0ee456bc2","profiles":["brstm-pcm16","fsb1-2-pcm16","bcstm-pcm16le","bfstm-pcm16le","bfstm-pcm16be","wem-riff-pcm16","wem-rifx-pcm16","adx-fixed2","adx-standard3"]}

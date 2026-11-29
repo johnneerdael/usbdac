@@ -66,6 +66,7 @@ public class DacStream internal constructor(
 ) : PcmOutput {
 
     private val closed = AtomicBoolean(false)
+    private val closeCompleted = java.util.concurrent.CountDownLatch(1)
 
     // Written from one writer thread; only used for heap buffers.
     private var scratch: ByteBuffer? = null
@@ -78,6 +79,32 @@ public class DacStream internal constructor(
     public val state: StateFlow<StreamState> get() = signals.state
 
     override val bitPerfect: StateFlow<BitPerfectState> get() = signals.bitPerfect
+
+    /** Direct-buffer write receipt for the Player-owned physical leg. Native stream writes
+     * either fail before enqueue or return their exact accepted prefix. */
+    private var playerWriteSequence = 0L
+    private val playerOutputEpoch = nextPlayerOutputEpoch.updateAndGet { Math.addExact(it, 1L) }
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun playerPhysicalEpoch(): Long = playerOutputEpoch
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    @Synchronized public fun playerWriteReceipt(buffer: ByteBuffer): PlayerStreamWriteReceipt {
+        require(buffer.isDirect) { "Player physical receipts require direct storage" }
+        val outputEpoch = playerOutputEpoch
+        val before = buffer.position()
+        val limit = buffer.limit()
+        val sequence = Math.addExact(playerWriteSequence, 1L)
+        playerWriteSequence = sequence
+        return try {
+            val accepted = write(buffer)
+            PlayerStreamWriteReceipt(outputEpoch, sequence, before, limit, accepted, null, buffer,
+                accepted >= 0 && accepted <= limit - before && buffer.position() - before == accepted)
+        } catch (error: DacException) {
+            // Native stream_write checks errors before the single ring enqueue; a moved
+            // position would contradict that contract and must remain unresolved.
+            PlayerStreamWriteReceipt(outputEpoch, sequence, before, limit, 0, error, buffer, buffer.position() == before)
+        }
+    }
 
     override fun write(buffer: ByteBuffer): Int {
         checkOpen()
@@ -174,12 +201,27 @@ public class DacStream internal constructor(
         if (!closed.compareAndSet(false, true)) return
         try {
             nativeCall { Native.streamClose(handle) }
+        } catch (failure: Throwable) {
+            playerCloseFailure = failure
+            throw failure
         } finally {
             signals.state.value = StreamState.CLOSED
             signals.statsSource = null
-            onClosed()
+            try { onClosed() } finally { closeCompleted.countDown() }
         }
     }
+
+    /** Internal playback hand-back waits for the actual stream close, including concurrent close. */
+    @JvmSynthetic
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun terminateForPlayerHandBack() {
+        close()
+        closeCompleted.await()
+        playerCloseFailure?.let { throw it }
+    }
+
+    @Volatile internal var playerCloseFailure: Throwable? = null
+        private set
 
     internal fun handleForReconfigure(): Long { checkOpen(); return handle }
 
@@ -188,7 +230,7 @@ public class DacStream internal constructor(
         if (!closed.compareAndSet(false, true)) return
         signals.state.value = StreamState.CLOSED
         signals.statsSource = null
-        onClosed()
+        try { onClosed() } finally { closeCompleted.countDown() }
     }
 
     private fun checkOpen() {
@@ -198,7 +240,24 @@ public class DacStream internal constructor(
     private inline fun <T> ifOpen(whenClosed: T, block: () -> T): T = if (closed.get()) whenClosed else block()
 
     private companion object {
+        val nextPlayerOutputEpoch = java.util.concurrent.atomic.AtomicLong(0L)
         /** Staging buffer for heap buffers: about 220 ms of 24-bit stereo at 192 kHz per copy. */
         const val HEAP_COPY_BYTES = 256 * 1024
     }
+}
+
+/** Result of a single Player-owned physical write; unknown acceptance cannot be replayed. */
+@androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+public class PlayerStreamWriteReceipt internal constructor(
+    public val outputEpoch: Long,
+    public val sequence: Long,
+    public val offeredPosition: Int,
+    public val offeredLimit: Int,
+    public val acceptedBytes: Int,
+    public val failure: DacException?,
+    private val offeredBuffer: ByteBuffer,
+    public val acceptanceCertain: Boolean,
+) {
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun isForOfferedBuffer(buffer: ByteBuffer): Boolean = offeredBuffer === buffer
 }

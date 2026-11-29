@@ -29,7 +29,14 @@ internal object Capture {
     private var permissionReceiver: BroadcastReceiver? = null
     private var grant: ShizukuUsbGrant? = null
     @Volatile var shizukuBusy = false
-    val waitingPermission: Boolean get() = active && !finishing && permissionPending && selected != null
+    private enum class PermissionPurpose { GENERATED_CAPTURE, FILE_PREFLIGHT }
+    private var permissionPurpose = PermissionPurpose.GENERATED_CAPTURE
+    @Volatile var fileDevice: DacDeviceInfo? = null
+        private set
+    @Volatile var filePermissionGranted = false
+        private set
+    val waitingPermission: Boolean get() = permissionPending && selected != null &&
+        (permissionPurpose == PermissionPurpose.FILE_PREFLIGHT || (active && !finishing))
     private var permissionAttempt = 0
     private var nextPermissionRequest = 0
     private var windowForeground = false
@@ -57,6 +64,7 @@ internal object Capture {
     var choosing = false
     @Volatile private var cancelled = false
     @Volatile private var deviceLost = false
+    @Volatile private var fileRun: FileFormatRun? = null
     private const val PERMISSION = "dev.usbdac.validator.USB_PERMISSION"
     private val timeout = Runnable { if (active && selected == null) finish("Timed out waiting for a new DAC") }
     data class DisplayProgress(val completed: Int, val total: Int, val message: String)
@@ -82,20 +90,65 @@ internal object Capture {
     fun initialize(context: Context) {
         if (::app.isInitialized) return
         app = context
-        archive = app.filesDir.listFiles()?.filter { it.name.matches(Regex("archive-[0-9]+-[0-9]+\\.zip")) }?.maxByOrNull { it.lastModified() }
-        if (archive != null) status = "Previous archive available to save or share."
-        val pending = app.filesDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("run-") && File(it, "pending.json").isFile }
-            ?.sortedByDescending { it.name }.orEmpty()
-        val interrupted = pending.firstOrNull { dir ->
-            val marker = runCatching { JSONObject(File(dir, "pending.json").readText()) }.getOrNull()
-            val expected = marker?.optString("published_archive").orEmpty()
-            val published = expected.takeIf { it.matches(Regex("archive-[0-9]+-[0-9]+\\.zip")) }?.let { File(app.filesDir, it) }
-            if (published?.isFile == true) { File(dir, "pending.json").delete(); false } else true
-        } ?: return
-        directory = interrupted
-        active = true; finishing = true; nativeStarted = false; archiveBelongsToDirectory = false
-        status = "Recovering an interrupted capture…"
+        active = true; finishing = true; status = "Checking previous evidence…"
         worker.execute {
+            // A filename alone cannot establish that a file-format archive is valid.
+            archive = app.filesDir.listFiles()?.filter { file ->
+                file.isFile && file.name.matches(Regex("archive-[0-9]+-[0-9]+\\.zip")) && runCatching {
+                    java.util.zip.ZipFile(file).use { zip ->
+                        zip.getEntry("file-format-plan.json") == null && zip.getEntry("file-format-events.jsonl") == null &&
+                            zip.getEntry("file-format-archive-manifest.json") == null
+                    }
+                }.getOrDefault(false)
+            }?.maxByOrNull { it.lastModified() }
+            val directories = app.filesDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("run-") }
+                ?.sortedByDescending { it.name }.orEmpty()
+            fun isFileRun(dir: File): Boolean {
+                if (File(dir, "file-format-plan.json").exists() || File(dir, "file-format-events.jsonl").exists()) return true
+                return runCatching { JSONObject(File(dir, "pending.json").readText()).optString("suite") == "file_formats" }.getOrDefault(false)
+            }
+            val fileRecovery = directories.filter(::isFileRun).firstOrNull { dir ->
+                val store = runCatching { FileFormatStore.open(dir) }.getOrNull() ?: return@firstOrNull true
+                val published = store.publishedArchive(app.filesDir)
+                if (published != null) {
+                    val marker = File(dir, "pending.json")
+                    if (marker.exists() && marker.delete()) runCatching { FileFormatJournal.syncDirectory(dir) }
+                    if (archive == null || published.lastModified() > archive!!.lastModified()) archive = published
+                    false
+                } else true
+            }
+            if (fileRecovery != null) {
+                directory = fileRecovery; nativeStarted = false; archiveBelongsToDirectory = false
+                val result = runCatching {
+                    val store = FileFormatStore.open(fileRecovery)
+                    val recovered = store.recover()
+                    ValidatorBridge.writeHtml(fileRecovery.absolutePath)
+                    val target = File(app.filesDir, "archive-${System.currentTimeMillis()}-${System.nanoTime()}.zip")
+                    if (recovered.getBoolean("journal_corrupt")) store.publishIncomplete(target) else store.publish(target)
+                }
+                main.post {
+                    active = false; finishing = false
+                    result.onSuccess {
+                        archive = it
+                        val corrupt = runCatching { JSONObject(File(fileRecovery, "file-format-results.json").readText()).getBoolean("journal_corrupt") }.getOrDefault(true)
+                        status = if (corrupt) "File-format evidence incomplete: journal corrupt. Save or share the raw evidence archive."
+                            else "Interrupted file-format run recovered. Save or share the archive."
+                    }
+                        .onFailure { status = "File-format recovery incomplete: ${it.message}. Raw evidence remains on this device." }
+                }
+                return@execute
+            }
+            val interrupted = directories.filter { !isFileRun(it) && File(it, "pending.json").isFile }.firstOrNull { dir ->
+                val marker = runCatching { JSONObject(File(dir, "pending.json").readText()) }.getOrNull()
+                val expected = marker?.optString("published_archive").orEmpty()
+                val published = expected.takeIf { it.matches(Regex("archive-[0-9]+-[0-9]+\\.zip")) }?.let { File(app.filesDir, it) }
+                if (published?.isFile == true) { File(dir, "pending.json").delete(); false } else true
+            }
+            if (interrupted == null) {
+                main.post { active = false; finishing = false; status = if (archive != null) "Previous archive available to save or share." else "Ready. Start, then connect a DAC." }
+                return@execute
+            }
+            directory = interrupted; nativeStarted = false; archiveBelongsToDirectory = false
             val result = runCatching {
                 record("finished", JSONObject().put("status", "interrupted").put("reason", "app process stopped before archive publication"))
                 File(directory, "interrupted.json").writeText(JSONObject().put("status", "interrupted").put("reason", "app process stopped before archive publication").toString())
@@ -118,7 +171,7 @@ internal object Capture {
         check(temporary.renameTo(marker)) { "Cannot persist capture state" }
     }
     @Synchronized private fun record(kind: String, data: JSONObject = JSONObject()) {
-        if (!::directory.isInitialized) return
+        if (!::directory.isInitialized || permissionPurpose == PermissionPurpose.FILE_PREFLIGHT) return
         runCatching { File(directory, "android-events.jsonl").appendText(JSONObject().put("time_ms", System.currentTimeMillis()).put("kind", kind).put("data", data).toString() + "\n") }
     }
     // Same shape as the macOS worker's host record, which the HTML report reads for host identity.
@@ -127,6 +180,37 @@ internal object Capture {
             .put("os_version", "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})").put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL)
             .put("app_version", runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull())
             .put("driver_version", UsbDac.nativeVersion).put("driver_version_source", "native library"))
+    }
+    fun startFileFormats() {
+        if (active || waitingPermission) return
+        val frozenDevice = fileDevice
+        if (frozenDevice != null) {
+            val manager = app.getSystemService(Context.USB_SERVICE) as UsbManager
+            val current = manager.deviceList[frozenDevice.deviceName]
+            if (!filePermissionGranted || current == null || current.deviceId != frozenDevice.device.deviceId ||
+                current.vendorId != frozenDevice.vendorId || current.productId != frozenDevice.productId || !manager.hasPermission(current)) {
+                filePermissionGranted = false; status = "Selected DAC requires USB access before file tests."; return
+            }
+        }
+        cancelFilePreflight()
+        directory = File(app.filesDir, "run-${System.currentTimeMillis()}-${System.nanoTime()}")
+        active = true; finishing = false; nativeStarted = false; archiveBelongsToDirectory = false
+        status = "Preparing development WAV, FLAC, ALAC, WavPack and tracker file tests…"
+        val targetDirectory = directory
+        val run = FileFormatRun(app, targetDirectory, frozenDevice) { message -> main.post { status = message } }
+        fileRun = run
+        worker.execute {
+            val result = runCatching {
+                val store = run.execute()
+                ValidatorBridge.writeHtml(targetDirectory.absolutePath)
+                store.publish(File(app.filesDir, "archive-${System.currentTimeMillis()}-${System.nanoTime()}.zip"))
+            }
+            main.post {
+                fileRun = null; active = false; finishing = false
+                result.onSuccess { archive = it; status = "File-format evidence archived. Save or share; mandatory coverage remains incomplete." }
+                    .onFailure { status = "File-format run incomplete: ${it.message}. Raw evidence remains for recovery." }
+            }
+        }
     }
     fun start(includeCompatibility: Boolean) {
         if (active) return
@@ -137,6 +221,7 @@ internal object Capture {
             check(directory.mkdirs()) { "Cannot create capture directory" }
             writeMarker(JSONObject().put("state", "pending").put("created_ms", System.currentTimeMillis()))
         } catch (e: Throwable) { status = "Cannot start capture: ${e.message}. ${previousArchiveMessage()}"; return }
+        cancelFilePreflight(); permissionPurpose = PermissionPurpose.GENERATED_CAPTURE
         generation++; val runId = generation
         cancelled = false; deviceLost = false; active = true; choices = emptyList(); selected = null; choosing = false; permissionAnswered = false; permissionPending = false; permissionAttempt = 0; requestSawFocusLoss = false; autoRetried = false; explicitPermissionDenial = false; shizukuBusy = false; grant = null; permissionNote = ""; connected = emptyList(); nativeStarted = false; finishing = false
         archiveBelongsToDirectory = false; archiveWarning = null
@@ -200,6 +285,7 @@ internal object Capture {
         val manager = app.getSystemService(Context.USB_SERVICE) as UsbManager
         val runId = generation
         if (manager.hasPermission(info.device)) {
+            permissionPending = true
             permissionNote = "USB permission was already granted; Android did not need another dialog."
             record("permission", JSONObject().put("granted", true).put("already_granted", true)); permissionGranted(info, "existing")
         } else {
@@ -214,6 +300,7 @@ internal object Capture {
         explicitPermissionDenial = false
         cancelFocusRetry()
         requestAndroidPermission(info, generation)
+        pollPermission(generation, info, permissionAttempt)
     }
     fun windowResumed(hasFocus: Boolean) {
         windowForeground = true
@@ -244,6 +331,7 @@ internal object Capture {
             autoRetried = true; requestSawFocusLoss = false
             record("permission_auto_retry", JSONObject().put("reason", "validator_window_regained_focus").put("previous_attempt", attempt))
             requestAndroidPermission(candidate, runId)
+            pollPermission(runId, candidate, permissionAttempt)
         }
         focusRetry = retry
         main.postDelayed(retry, 700)
@@ -260,7 +348,7 @@ internal object Capture {
         val manager = app.getSystemService(Context.USB_SERVICE) as UsbManager
         val current = manager.deviceList[info.deviceName]
         if (current == null || current.deviceId != info.device.deviceId || current.vendorId != info.vendorId || current.productId != info.productId) {
-            record("permission_device_lost"); finish("Selected DAC disconnected or changed"); return
+            record("permission_device_lost"); permissionFailure("Selected DAC disconnected or changed"); return
         }
         if (manager.hasPermission(current)) { permissionGranted(info, "Android permission check"); return }
         val requestId = ++nextPermissionRequest
@@ -273,7 +361,9 @@ internal object Capture {
                 record("permission_result", JSONObject().put("attempt", attempt).put("confirmed", granted).put("callback_granted", intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)))
                 permissionReceiver?.let { runCatching { app.unregisterReceiver(it) } }; permissionReceiver = null
                 if (granted) permissionGranted(info, "Android")
-                else { explicitPermissionDenial = intent.hasExtra(UsbManager.EXTRA_PERMISSION_GRANTED) && !intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false); cancelFocusRetry(); status = "Android did not confirm USB permission. Retry or cancel to save the archive." }
+                else { explicitPermissionDenial = intent.hasExtra(UsbManager.EXTRA_PERMISSION_GRANTED) && !intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false); cancelFocusRetry();
+                    if (permissionPurpose == PermissionPurpose.FILE_PREFLIGHT) permissionFailure("Android did not confirm USB permission")
+                    else status = "Android did not confirm USB permission. Retry or cancel to save the archive." }
             }
         }
         try {
@@ -284,37 +374,75 @@ internal object Capture {
             manager.requestPermission(current, android.app.PendingIntent.getBroadcast(app, requestId, intent, flags))
         } catch (e: Throwable) {
             permissionReceiver?.let { runCatching { app.unregisterReceiver(it) } }; permissionReceiver = null
-            failure("permission_request", e); status = "Android permission request failed: ${e.message}. Retry or cancel to save."
+            failure("permission_request", e)
+            if (permissionPurpose == PermissionPurpose.FILE_PREFLIGHT) permissionFailure("Android permission request failed: ${e.message}")
+            else status = "Android permission request failed: ${e.message}. Retry or cancel to save."
         }
-        main.postDelayed({ if (runId == generation && active && !permissionAnswered && permissionAttempt == attempt) { record("permission_timed_out"); finish("USB permission timed out; no confirmed access") } }, 120_000)
+        main.postDelayed({ if (runId == generation && waitingPermission && !permissionAnswered && permissionAttempt == attempt) { record("permission_timed_out"); permissionFailure("USB permission timed out; no confirmed access") } }, 120_000)
     }
-    private fun pollPermission(runId: Long, info: DacDeviceInfo) {
-        if (runId != generation || !waitingPermission || permissionAnswered) return
+    private fun pollPermission(runId: Long, info: DacDeviceInfo, attempt: Int = permissionAttempt) {
+        if (runId != generation || attempt != permissionAttempt || !waitingPermission || permissionAnswered) return
         val manager = app.getSystemService(Context.USB_SERVICE) as UsbManager
         val current = manager.deviceList[info.deviceName]
-        if (current == null || current.deviceId != info.device.deviceId || current.vendorId != info.vendorId || current.productId != info.productId) { record("permission_device_lost"); finish("Selected DAC disconnected or changed"); return }
+        if (current == null || current.deviceId != info.device.deviceId || current.vendorId != info.vendorId || current.productId != info.productId) { record("permission_device_lost"); permissionFailure("Selected DAC disconnected or changed"); return }
         if (manager.hasPermission(current)) { permissionGranted(info, "Android permission check"); return }
-        main.postDelayed({ pollPermission(runId, info) }, 1000)
+        main.postDelayed({ pollPermission(runId, info, attempt) }, 1000)
+    }
+    private fun permissionFailure(message: String) {
+        if (permissionPurpose == PermissionPurpose.GENERATED_CAPTURE) { finish(message); return }
+        permissionPending = false; filePermissionGranted = false; cancelFocusRetry()
+        permissionReceiver?.let { runCatching { app.unregisterReceiver(it) } }; permissionReceiver = null
+        grant?.cancel(); grant = null; shizukuBusy = false; status = message
     }
     private fun permissionGranted(info: DacDeviceInfo, source: String) {
-        if (!active || finishing || permissionAnswered || selected?.deviceName != info.deviceName) return
+        if (permissionAnswered || !waitingPermission || selected?.deviceName != info.deviceName) return
+        val manager = app.getSystemService(Context.USB_SERVICE) as UsbManager
+        val current = manager.deviceList[info.deviceName]
+        if (current == null || current.deviceId != info.device.deviceId || current.vendorId != info.vendorId ||
+            current.productId != info.productId || !manager.hasPermission(current)) { permissionFailure("Selected DAC disconnected or permission was not confirmed"); return }
         permissionAnswered = true; permissionPending = false; cancelFocusRetry()
         permissionReceiver?.let { runCatching { app.unregisterReceiver(it) } }; permissionReceiver = null
         grant?.cancel(); grant = null; shizukuBusy = false
+        if (permissionPurpose == PermissionPurpose.FILE_PREFLIGHT) {
+            filePermissionGranted = true; status = "USB access granted for ${info.productName}. Start file tests when ready."
+            return
+        }
         if (source != "existing" && source != "privileged manager") permissionNote = "USB permission confirmed via $source."
         record("permission_confirmed", JSONObject().put("source", source))
         run(info)
+    }
+    fun cancelFilePreflight() {
+        if (permissionPurpose != PermissionPurpose.FILE_PREFLIGHT) return
+        generation++; permissionPending = false; cancelFocusRetry()
+        permissionReceiver?.let { runCatching { app.unregisterReceiver(it) } }; permissionReceiver = null
+        grant?.cancel(); grant = null; shizukuBusy = false; selected = null
+        permissionPurpose = PermissionPurpose.GENERATED_CAPTURE
+    }
+    fun clearFileDevice() {
+        cancelFilePreflight(); fileDevice = null; filePermissionGranted = false
+        status = "File formats: software-only plan ready."
+    }
+    fun preflightFileDevice(info: DacDeviceInfo) {
+        if (active) return
+        cancelFilePreflight(); generation++; permissionPurpose = PermissionPurpose.FILE_PREFLIGHT
+        fileDevice = info; filePermissionGranted = false; selected = info
+        permissionAnswered = false; permissionPending = true; permissionAttempt = 0
+        requestSawFocusLoss = false; autoRetried = false; explicitPermissionDenial = false
+        val manager = app.getSystemService(Context.USB_SERVICE) as UsbManager
+        if (manager.hasPermission(info.device)) permissionGranted(info, "existing")
+        else { requestAndroidPermission(info, generation); pollPermission(generation, info) }
     }
     fun useShizuku() {
         val info = selected ?: return
         if (!waitingPermission || shizukuBusy) return
         val runId = generation
+        val attempt = permissionAttempt
         cancelFocusRetry(); shizukuBusy = true; status = "Checking Shizuku for ${info.productName}; approve its access prompt if shown…"
         grant = ShizukuUsbGrant(app, info.device,
-            { runId == generation && active && !finishing && permissionPending && selected?.deviceName == info.deviceName },
+            { runId == generation && attempt == permissionAttempt && waitingPermission && selected?.deviceName == info.deviceName },
             { stage, detail -> record("privileged_$stage", JSONObject().put("detail", detail)) },
             { ok, message ->
-                if (runId == generation && waitingPermission) {
+                if (runId == generation && attempt == permissionAttempt && waitingPermission) {
                     shizukuBusy = false; grant = null
                     if (ok) { permissionNote = message; permissionGranted(info, "privileged manager") }
                     else status = message
@@ -463,6 +591,7 @@ internal object Capture {
     }
     fun cancel() {
         if (!active || finishing) return
+        fileRun?.let { it.cancel(); status = "Cancelling file-format playback…"; return }
         cancelled = true; record("cancel_requested"); runCatching { ValidatorBridge.cancel() }
         if (selected == null || permissionPending) finish("Cancelled") else status = "Cancelling and releasing DAC…"
     }

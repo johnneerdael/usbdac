@@ -11,7 +11,7 @@
   <a href="https://johnneerdael.github.io/usbdac/"><img alt="SDK guide" src="https://img.shields.io/badge/SDK%20guide-online-11151C?style=flat-square"></a>
   <a href="https://github.com/johnneerdael/usbdac/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/johnneerdael/usbdac/ci.yml?branch=main&style=flat-square&label=CI"></a>
   <img alt="Android 8.0+ and Rust" src="https://img.shields.io/badge/Android%208.0%2B%20%C2%B7%20Rust-11151C?style=flat-square">
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-11151C?style=flat-square"></a>
+  <a href="LICENSE"><img alt="GPLv3 license" src="https://img.shields.io/badge/license-GPLv3-11151C?style=flat-square"></a>
 </p>
 
 **usbdac** adds direct USB DAC playback to Android and Rust audio apps. It sends
@@ -37,11 +37,17 @@ and permissions allow, and says which route it opened and what it could verify.
 
 | You are building | Add | Start with |
 |---|---|---|
-| An Android player in Kotlin (Android 8.0+) | `dev.usbdac:usbdac` from GitHub Packages. The AAR bundles native code for all four Android ABIs. | [Android quickstart](https://johnneerdael.github.io/usbdac/getting-started.html) · [Kotlin guide](https://johnneerdael.github.io/usbdac/guide-kotlin.html) |
+| An Android player with its own backend in Kotlin (Android 8.0+) | `dev.usbdac:usbdac` from GitHub Packages. The AAR bundles native code for all four Android ABIs. | [Android quickstart](https://johnneerdael.github.io/usbdac/getting-started.html) · [Kotlin guide](https://johnneerdael.github.io/usbdac/guide-kotlin.html) |
 | AutoEq headphone correction or listener profiles | The same `dev.usbdac:usbdac` AAR (0.1.26+); no extra dependency | [Passage Profiles](https://johnneerdael.github.io/usbdac/passage-profiles.html) |
 | A Media3 / ExoPlayer app | `dev.usbdac:usbdac-media3`, at the same version as the base artifact | [Media3 integration](https://johnneerdael.github.io/usbdac/media3.html) |
-| A Rust engine on Android or Linux | [`usbdac-core` from crates.io](https://crates.io/crates/usbdac-core). Your app handles USB access and passes an open file descriptor. | [Rust guide](https://johnneerdael.github.io/usbdac/guide-rust.html) · [docs.rs](https://docs.rs/usbdac-core) |
+| A Rust engine with its own backend on Android or Linux | [`usbdac-core` from crates.io](https://crates.io/crates/usbdac-core). Your app handles USB access and passes an open file descriptor. | [Rust guide](https://johnneerdael.github.io/usbdac/guide-rust.html) · [docs.rs](https://docs.rs/usbdac-core) |
 | A test of your own DAC | The Android or Apple Silicon macOS validator from the [latest release](https://github.com/johnneerdael/usbdac/releases/latest) | [Validator guide](https://johnneerdael.github.io/usbdac/validator.html) · [Hardware results](https://johnneerdael.github.io/usbdac/hardware.html) · [macOS notes](macos/validator/README.md) |
+
+The optional standard playback layer for Android is in development. It takes
+files and streams and handles decoding and routing to Media3 or a selected USB
+DAC. Kotlin uses the `usbdac-player` module. Rust uses the `usbdac-player` crate
+with its matching Android runtime. Apps that provide their own decoded audio can
+continue to use the driver packages above directly.
 
 ## Why usbdac
 
@@ -389,7 +395,10 @@ reserved commit.
 
 ## License
 
-MIT. Copyright (c) 2026 Flick Player Contributors and usbdac contributors. See
-[LICENSE](LICENSE) and [NOTICE](NOTICE). The brand fonts in `branding/fonts`
+GNU General Public License, version 3 only (`GPL-3.0-only`).
+Copyright (c) 2026 Flick Player Contributors and usbdac contributors. See
+[LICENSE](LICENSE) and [NOTICE](NOTICE), including the original MIT notice for
+the Flick-derived code. Previously distributed MIT versions retain their original
+terms. The brand fonts in `branding/fonts`
 (Manrope and IBM Plex Mono) are under the SIL Open Font License; their license
 files sit next to them.

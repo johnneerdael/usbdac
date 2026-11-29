@@ -3094,6 +3094,69 @@ pub(super) fn select_standalone_adc3_capture(
     adc3_no_route(passed_over)
 }
 
+/// Project only explicit full-ADC3 generic-audio identities for strict DSD.
+/// The raw HC cluster is retained separately and rechecked with this projection.
+pub(super) fn strict_dsd_channel_maps(
+    route: &Adc3Route,
+) -> Result<(crate::ChannelMap, crate::ChannelMap), String> {
+    use crate::capture::{ChannelMap, ChannelPosition as P};
+    use wire::{Channel, ChannelRelationship as R, SpatialPosition as S};
+    let cluster = route
+        .cluster
+        .as_ref()
+        .ok_or("native DSD needs an explicit HC cluster")?;
+    let mut positions = Vec::with_capacity(cluster.channels.len());
+    let mut group = None;
+    let mut relative_stereo = 0usize;
+    for channel in &cluster.channels {
+        let Channel::Information {
+            purpose: 1,
+            relationship,
+            group: id,
+        } = channel
+        else {
+            return Err("DSD HC channel purpose or type is not generic audio".into());
+        };
+        if group.is_some_and(|previous| previous != *id) {
+            return Err("DSD HC channel groups differ".into());
+        }
+        group = Some(*id);
+        if matches!(relationship, R::Left | R::Right) {
+            relative_stereo += 1;
+        }
+        let position = match relationship {
+            R::Mono if cluster.channels.len() == 1 => P::FrontCenter,
+            R::Left if cluster.channels.len() == 2 => P::FrontLeft,
+            R::Right if cluster.channels.len() == 2 => P::FrontRight,
+            R::Spatial(S::FrontLeft) => P::FrontLeft,
+            R::Spatial(S::FrontRight) => P::FrontRight,
+            R::Spatial(S::FrontCenter) => P::FrontCenter,
+            R::Spatial(S::LowFrequencyEffects) => P::LowFrequency,
+            R::Spatial(S::BackLeft) => P::BackLeft,
+            R::Spatial(S::BackRight) => P::BackRight,
+            R::Spatial(S::BackCenter) => P::BackCenter,
+            R::Spatial(S::SideLeft) => P::SideLeft,
+            R::Spatial(S::SideRight) => P::SideRight,
+            R::Spatial(S::FrontLeftOfCenter) => P::FrontLeftOfCenter,
+            R::Spatial(S::FrontRightOfCenter) => P::FrontRightOfCenter,
+            _ => return Err("DSD HC channel relationship is not an exact speaker position".into()),
+        };
+        if positions.contains(&position) {
+            return Err("duplicate DSD HC speaker position".into());
+        }
+        positions.push(position);
+    }
+    if positions.is_empty()
+        || positions.len() != usize::from(route.pcm.0)
+        || (relative_stereo != 0 && relative_stereo != 2)
+    {
+        return Err("DSD HC channel count or relationship mismatch".into());
+    }
+    let projected =
+        ChannelMap::from_positions(positions).map_err(|e| format!("DSD HC map: {e:?}"))?;
+    Ok((projected, capture_channel_map(route)?))
+}
+
 pub(super) fn capture_channel_map(route: &Adc3Route) -> Result<crate::capture::ChannelMap, String> {
     use crate::capture::{ChannelMap, ChannelPosition};
     let positions = if let Some(cluster) = &route.cluster {

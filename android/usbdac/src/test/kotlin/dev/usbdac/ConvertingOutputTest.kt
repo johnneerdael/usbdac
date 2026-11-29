@@ -38,6 +38,43 @@ private class Rig(backend: FakeConvertBackend = FakeConvertBackend()) {
 }
 
 class ConvertingOutputTest {
+    @Test
+    fun retainedConverterFreezesAndTransfersPendingOutputOnce() {
+        val backend = FakeConvertBackend()
+        val first = RecordingOutput().apply { room = 0 }
+        val converter = PcmConverter.create(planFor(backend))
+        val output = ConvertingOutput(first, converter, true)
+        output.setPlayerControlledPump(true)
+        output.write(directOf(1, 2, 3, 4))
+        val token = output.freezeForPlayer()
+        val processCalls = backend.calls.count { it == "process" }
+        assertEquals(0, output.writableBytes)
+        expectCode(DacErrorCode.INVALID_STATE) { output.write(directOf(5, 6)) }
+        assertEquals(processCalls, backend.calls.count { it == "process" })
+        output.retireTransferredTarget(token)
+        output.markTransferRetired(token)
+        val second = RecordingOutput()
+        val continuation = token.attach(object : PlayerPcmContinuationTarget {
+            override val output: PcmOutput = second
+            override val format = WriteFormat(48_000, 1, 2, 16, 48_000)
+            override fun isCurrent() = true
+            override fun prepareWrite(buffer: ByteBuffer, block: PlayerPcmGeneratedBlock) = Unit
+            override fun lastWriteReceipt(): PlayerPcmWriteReceipt? = null
+        })
+        continuation.pump(1024)
+        assertTrue(first.closed)
+        assertTrue(second.received.isNotEmpty())
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            token.attach(object : PlayerPcmContinuationTarget {
+                override val output: PcmOutput = RecordingOutput()
+                override val format = WriteFormat(48_000, 1, 2, 16, 48_000)
+                override fun isCurrent() = true
+            override fun prepareWrite(buffer: ByteBuffer, block: PlayerPcmGeneratedBlock) = Unit
+            override fun lastWriteReceipt(): PlayerPcmWriteReceipt? = null
+            })
+        }
+        output.close()
+    }
     // ---- bit-perfect ----
 
     @Test

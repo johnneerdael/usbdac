@@ -66,6 +66,13 @@ internal object Native {
     @JvmStatic external fun captureRead(capture: Long, buffer: ByteBuffer, offset: Int, count: Int): Int
     @JvmStatic external fun captureClose(capture: Long)
     @JvmStatic external fun dacOpen(fd: Int, deviceInfoJson: String, configJson: String?): Long
+    @JvmStatic external fun playerOriginalOwnerCreate(): Long
+    @JvmStatic external fun playerOriginalOwnerRelease(ownerId: Long)
+    @JvmStatic external fun playerOriginalOwnerRetired(ownerId: Long): Boolean
+    @JvmStatic external fun playerOriginalId(dac: Long, ownerId: Long, attachmentGeneration: Long): Long
+    @JvmStatic external fun playerOriginalControls(dac: Long, ownerId: Long, snapshotId: Long, attachmentGeneration: Long): String
+    @JvmStatic external fun playerRestoreOriginal(dac: Long, ownerId: Long, snapshotId: Long, attachmentGeneration: Long, expectedJson: String): String
+    @JvmStatic external fun dacOpenPlayer(fd: Int, deviceInfoJson: String, configJson: String?, attachmentGeneration: Long, ownerId: Long, claimSnapshot: Long): Long
     @JvmStatic external fun dacSetCloseHandBack(dac: Long, restoreVolume: Boolean, restoreRouting: Boolean)
     @JvmStatic external fun dacClose(dac: Long)
     @JvmStatic external fun dacAwaitRetirement(): Boolean
@@ -100,10 +107,15 @@ internal object Native {
     @JvmStatic external fun playbackU8ToI16(input: ByteBuffer, output: ByteBuffer, count: Int): Int
     @JvmStatic external fun playbackResolve(dac: Long, requestJson: String, policyJson: String): String
     @JvmStatic external fun dacNegotiate(dac: Long, requestJson: String): String
+    @JvmStatic external fun dacNegotiateDsdLayout(dac: Long, requestJson: String, constraintJson: String): String
+    @JvmStatic external fun dacNegotiatePcmLayout(dac: Long, requestJson: String, constraintJson: String): String
+    @JvmStatic external fun dacNegotiatePcmLayoutCandidates(dac: Long, requestsJson: String, constraintJson: String): String
     @JvmStatic external fun dacNegotiateCandidates(dac: Long, requestsJson: String): String
     @JvmStatic external fun dacSetListener(dac: Long, listener: Any?)
 
     @JvmStatic external fun streamOpen(dac: Long, formatId: Long, listener: Any): Long
+    @JvmStatic external fun streamOpenDsdLayout(dac: Long, receiptId: Long, listener: Any): Long
+    @JvmStatic external fun streamOpenPcmLayout(dac: Long, receiptId: Long, listener: Any): Long
     @JvmStatic external fun streamReconfigure(dac: Long, current: Long, requestJson: String, timeoutMs: Long, listener: Any): String
     @JvmStatic external fun streamReconfigureCandidates(dac: Long, current: Long, requestsJson: String, timeoutMs: Long, listener: Any): String
     @JvmStatic external fun streamClose(stream: Long)

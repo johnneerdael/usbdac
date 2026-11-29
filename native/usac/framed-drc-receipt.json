@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "upstream_commit": "2fbadd57bca46693b7a077bcf1513131106d960c",
+  "patch": "patches/framed-drc-v1.patch",
+  "patch_sha256": "7644c82a5b8605a800724f48ac14a17449b6c6068234f020ff77a70282641eea",
+  "compile_definitions": [
+    "USBDAC_DRC_FRAMED_INPUT",
+    "LOUDNESS_LEVELING_SUPPORT"
+  ],
+  "files": {
+    "decoder/drc_src/impd_drc_api_struct_def.h": {
+      "before": "5a720f125de7b4468d70fcf628d131f3b3e8ad9fd8f1d652b6edc7426ee7658e",
+      "after": "fe39fa8a1ab0b3296f991b59ad27c46b5081b66696ab3009a5bb7e8e372e3732"
+    },
+    "decoder/drc_src/impd_drc_bitbuffer.c": {
+      "before": "9dcb291b85d2062cf9b10fdfc36b2e1268a820fa035ffd4c84506daf68c66ccd",
+      "after": "b87ba72854ce77cd73ae9d7d1bc697ca49525fc42368ee34c2bb4cf892c06dcf"
+    },
+    "decoder/drc_src/impd_drc_dynamic_payload.c": {
+      "before": "f296db610d65359ff34c79d69a42b14ea38ccb4218ba972c66d218043c64713a",
+      "after": "96baf0d5e01c6175677619f0733e17d771c1cde600bd39d92168a6f2dd6fd077"
+    },
+    "decoder/drc_src/impd_drc_main_td_process.c": {
+      "before": "7d6e0f129b6db6f1575f2e750d43819294f5686722aa475561ab73111bd03911",
+      "after": "b90311eda77c01343c13b5747f40282f2e72efc32d502b972cb3760ff9276092"
+    },
+    "decoder/drc_src/impd_drc_struct.h": {
+      "before": "5adaac9e26843fc61df77f4747d96f617be70b4fb6278cf3967565d1dfe9a4c3",
+      "after": "6b39d23fa9c2a8f9432344919ee1b61e6bc7af3b78c043528d1a592c3cd0ef38"
+    },
+    "decoder/ixheaacd_api.c": {
+      "before": "3ff02d01571726bf0a0a1ad7e74a76d8a4067fda0329776d0832031ce095294b",
+      "after": "ffc1d347ae541f3142aacb8315fb03f287641a9229348eb0f74062ea4498b93b"
+    },
+    "decoder/ixheaacd_config.h": {
+      "before": "a0f86b09778c25483fa004032df52f9216062131078ab0d901df530c09fdb263",
+      "after": "445d8f77add5e647f6bcc55d06db0d7f5bafb5e3f21e31ad1c8e6a4f04dab462"
+    },
+    "decoder/ixheaacd_decode_main.c": {
+      "before": "10e97471098750fc140ff93543e9ed22b1acd139b8f2e4611b4c27cb7b04ad11",
+      "after": "72ca0f0f758d4b67d974cc0d950f2b4c775e86cf04c09aeef42b215f3457b163"
+    },
+    "decoder/ixheaacd_process.c": {
+      "before": "f5010bdbe81c810c3223a852504fc16a6854a4ed6f63d61ad016ffaec6f89a8d",
+      "after": "c3ea26734befe082ea66500ba3506e9f58dd81f95e8586d6fc88b420f9a8becc"
+    }
+  },
+  "shim": {
+    "src/usac_drc_frame.c": "0fad56c73b8bbd3a565dc572220f3653827aa5fc58e4eba193dd778d1ae73c32",
+    "src/usac_drc_frame.h": "a14fe294f3d6fc9677f107b05e3564209eceeae884857ea8ec0fede731a4a3a9",
+    "src/usac_drc_slice.c": "15b3aba3c6b2d46b24cf9ff3c9d32a8e3e7ccb304b5ac48152ff482dff08b695",
+    "src/usac_drc_slice.h": "936b036b1709932658ca47ff188b517e15e1ce510beeb87b8d8f5ad6765cb99a"
+  }
+}

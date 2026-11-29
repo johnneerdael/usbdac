@@ -1,0 +1,759 @@
+--- a/libavcodec/ac3dec.c
++++ b/libavcodec/ac3dec.c
+@@ -103,9 +103,8 @@
+ /**
+  * AVCodec initialization
+  */
+-static av_cold int ac3_decode_init(AVCodecContext *avctx)
++static av_cold int ac3_state_init(AVCodecContext *avctx, AC3DecodeContext *s, int presentation)
+ {
+-    AC3DecodeContext *s = avctx->priv_data;
+     const float scale = 1.0f;
+     int i, ret;
+ 
+@@ -131,12 +130,10 @@
+     ff_ac3dsp_init(&s->ac3dsp);
+     av_lfg_init(&s->dith_state, 0);
+ 
+-    if (USE_FIXED)
+-        avctx->sample_fmt = AV_SAMPLE_FMT_S16P;
+-    else
+-        avctx->sample_fmt = AV_SAMPLE_FMT_FLTP;
+-
+-    ac3_downmix(avctx);
++    if (!presentation) {
++        avctx->sample_fmt = USE_FIXED ? AV_SAMPLE_FMT_S16P : AV_SAMPLE_FMT_FLTP;
++        ac3_downmix(avctx);
++    }
+     s->downmixed = 1;
+ 
+     for (i = 0; i < AC3_MAX_CHANNELS; i++) {
+@@ -154,14 +151,22 @@
+     return 0;
+ }
+ 
+-static av_cold void ac3_decode_flush(AVCodecContext *avctx)
++static av_cold int ac3_decode_init(AVCodecContext *avctx)
+ {
+-    AC3DecodeContext *s = avctx->priv_data;
++    return ac3_state_init(avctx, avctx->priv_data, 0);
++}
+ 
++static av_cold void ac3_state_flush(AC3DecodeContext *s)
++{
+     memset(&s->frame_type, 0, sizeof(*s) - offsetof(AC3DecodeContext, frame_type));
+ 
+     AC3_RENAME(ff_kbd_window_init)(s->window, 5.0, 256);
+     av_lfg_init(&s->dith_state, 0);
++}
++
++static av_cold void ac3_decode_flush(AVCodecContext *avctx)
++{
++    ac3_state_flush(avctx->priv_data);
+ }
+ 
+ /**
+@@ -172,7 +177,8 @@
+     AC3HeaderInfo hdr;
+     int err;
+ 
+-    err = ff_ac3_parse_header(&s->gbc, &hdr);
++    err = s->usbdac_presentation_bank ? ff_usbdac_ac3_parse_header(&s->gbc, &hdr)
++                                      : ff_ac3_parse_header(&s->gbc, &hdr);
+     if (err)
+         return err;
+ 
+@@ -1405,18 +1411,466 @@
+ /**
+  * Decode a single AC-3 frame.
+  */
++/* Ordinary channel_map maps output slots to coded indices: transform writes
++ * outptr[coded], so the ordinary assignment outptr[channel_map[slot]] =
++ * output_buffer[slot] publishes canonical-order planes. Presentation mode
++ * uses the identity map instead, publishing coded-index planes for its named
++ * coordinator; it never labels the ordinary canonical planes as coded. */
++static int ac3_decode_bank_blocks(AC3DecodeContext *s, AVCodecContext *avctx,
++                                  const uint8_t *channel_map, int offset, int err,
++                                  int coded_planes)
++{
++    static const uint8_t identity[AC3_MAX_CHANNELS] = { 0, 1, 2, 3, 4, 5 };
++    const SHORTFLOAT *output[AC3_MAX_CHANNELS];
++    int ch, blk;
++    if (coded_planes)
++        channel_map = identity;
++#if USE_FIXED
++    /* delay[] holds overlap samples scaled by the coefficient format that was
++     * in use when they were produced. The independent and the dependent
++     * substream own disjoint delay slots and may legitimately use different
++     * formats, so only drop the overlap of the substream whose format really
++     * changed, as happens when a malformed or explicitly forced stream
++     * switches between E-AC-3 and AC-3. */
++    if (!err) {
++        const int coeff_bits = fixed_coeff_bits(s);
++        const int slot       = offset ? 1 : 0;
++
++        if (s->delay_coeff_bits[slot] != coeff_bits) {
++            memset(s->delay[offset], 0, AC3_MAX_CHANNELS * sizeof(s->delay[0]));
++            s->delay_coeff_bits[slot] = coeff_bits;
++        }
++    }
++#endif
++    for (ch = 0; ch < AC3_MAX_CHANNELS; ch++) {
++        output[ch] = s->output[ch + offset];
++        s->outptr[ch] = s->output[ch + offset];
++    }
++    for (ch = 0; ch < s->channels; ch++) {
++        if (ch < s->out_channels)
++            s->outptr[channel_map[ch]] = s->output_buffer[ch + offset];
++    }
++    for (blk = 0; blk < s->num_blocks; blk++) {
++        if (!err && decode_audio_block(s, blk, offset)) {
++            av_log(avctx, AV_LOG_ERROR, "error decoding the audio block\n");
++            err = 1;
++        }
++        if (err)
++            for (ch = 0; ch < s->out_channels; ch++)
++                memcpy(s->output_buffer[ch + offset] + AC3_BLOCK_SIZE*blk, output[ch], AC3_BLOCK_SIZE*sizeof(SHORTFLOAT));
++        for (ch = 0; ch < s->out_channels; ch++)
++            output[ch] = s->outptr[channel_map[ch]];
++        for (ch = 0; ch < s->out_channels; ch++) {
++            if (!ch || channel_map[ch])
++                s->outptr[channel_map[ch]] += AC3_BLOCK_SIZE;
++        }
++    }
++
++    /* keep last block for error concealment in next frame */
++    for (ch = 0; ch < s->out_channels; ch++)
++        memcpy(s->output[ch + offset], output[ch], AC3_BLOCK_SIZE*sizeof(SHORTFLOAT));
++
++    return err;
++}
++
++#if !USE_FIXED
++/* Caller validates the entire AU and owns failure poisoning. No scanning,
++ * output AVFrame, following-dependent traversal, downmix or concealment is
++ * published here. output_buffer[ch] is the coded-channel plane. */
++static int usbdac_decode_exact_frame(AC3DecodeContext *s, const uint8_t *buf,
++                                     int size, int type, int id,
++                                     int blocks, int rate, int acmod, int lfe,
++                                     int map_present, unsigned chanmap, int coded_channels)
++{
++    int ret;
++    AC3HeaderInfo hdr;
++    GetBitContext proof_bits;
++    const uint8_t *channel_map;
++    if (!s->usbdac_presentation_bank || !buf || size < 6 ||
++        size > 4096 || size > sizeof(s->input_buffer) - AV_INPUT_BUFFER_PADDING_SIZE ||
++        AV_RB16(buf) != 0x0b77)
++        return AVERROR_INVALIDDATA;
++    memcpy(s->input_buffer, buf, size);
++    memset(s->input_buffer + size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
++    if ((ret = init_get_bits8(&proof_bits, s->input_buffer, size)) < 0 ||
++        ff_usbdac_ac3_parse_header(&proof_bits, &hdr) < 0 ||
++        hdr.frame_size != size || hdr.frame_type != type || hdr.substreamid != id ||
++        hdr.num_blocks != blocks || hdr.sample_rate != rate ||
++        hdr.channel_mode != acmod || hdr.lfe_on != lfe || hdr.channels != coded_channels ||
++        hdr.channel_map_present != map_present ||
++        (map_present && hdr.channel_map != chanmap))
++        return AVERROR_INVALIDDATA;
++    if (av_crc(av_crc_get_table(AV_CRC_16_ANSI), 0, buf + 2, size - 2))
++        return AVERROR_INVALIDDATA;
++    if ((ret = init_get_bits8(&s->gbc, s->input_buffer, size)) < 0)
++        return ret;
++    s->superframe_size = 0;
++    if ((ret = parse_frame_header(s)) < 0)
++        return AVERROR_INVALIDDATA;
++    if (s->frame_size != size || s->frame_type != type || s->substreamid != id ||
++        s->num_blocks != blocks || s->sample_rate != rate ||
++        (type != EAC3_FRAME_TYPE_INDEPENDENT && type != EAC3_FRAME_TYPE_DEPENDENT) ||
++        (type == EAC3_FRAME_TYPE_INDEPENDENT && id != 0) || id < 0 || id > 7)
++        return AVERROR_INVALIDDATA;
++    s->out_channels = s->channels;
++    s->output_mode = s->channel_mode | (s->lfe_on ? AC3_OUTPUT_LFEON : 0);
++    channel_map = ff_ac3_dec_channel_map[s->channel_mode][s->lfe_on];
++    if (ac3_decode_bank_blocks(s, s->avctx, channel_map, 0, 0, 1))
++        return AVERROR_INVALIDDATA;
++    return 0;
++}
++#endif
++
++#if !USE_FIXED
++#include "usbdac_eac3_presentation.h"
++#include "libavutil/sha.h"
++#include "libavutil/intreadwrite.h"
++/* output_buffer is normally canonical: outptr[channel_map[slot]] points to
++ * output_buffer[slot]. Exact-frame mode uses identity outptr assignments so
++ * the coordinator receives coded-index planes and applies role ownership once. */
++struct UsbDacEac3Presentation {
++    AVCodecContext *outer;
++    AC3DecodeContext *banks[9];
++    uint8_t *config;
++    size_t config_size, owned_bytes;
++    uint32_t config_kind, description_index;
++    uint64_t source_generation, track_id;
++    uint8_t initialization_digest[32];
++    int poisoned, finished, topology_count;
++    UsbDacEac3FramePlan topology[9];
++    float assembly[USBDAC_EAC3_MAX_CHANNELS][USBDAC_EAC3_MAX_SAMPLES];
++};
++static av_cold void ac3_state_end(AC3DecodeContext *s);
++
++typedef struct UsbDacLane { uint8_t role, bank, channel; } UsbDacLane;
++static int usbdac_roles(const UsbDacEac3FramePlan *f, uint8_t *roles)
++{
++    static const uint8_t base[8][5] = {
++        {U_FL,U_FR}, {U_FC}, {U_FL,U_FR}, {U_FL,U_FC,U_FR},
++        {U_FL,U_FR,U_BC}, {U_FL,U_FC,U_FR,U_BC},
++        {U_FL,U_FR,U_SL,U_SR}, {U_FL,U_FC,U_FR,U_SL,U_SR}
++    };
++    static const uint8_t count[8] = {2,1,2,3,3,4,4,5};
++    static const uint8_t mapped[16][2] = {
++        {U_FL,0},{U_FC,0},{U_FR,0},{U_SL,0},{U_SR,0},
++        {U_FLC,U_FRC},{U_BL,U_BR},{U_BC,0},{U_TC,0},{U_SDL,U_SDR},
++        {U_WL,U_WR},{U_TFL,U_TFR},{U_TFC,0},{U_TBL,U_TBR},{U_LFE2,0},{U_LFE,0}
++    };
++    int n = 0;
++    if (f->acmod > 7 || f->lfe > 1 || f->channels != count[f->acmod] + f->lfe)
++        return AVERROR_INVALIDDATA;
++    if (f->chanmape) {
++        if (f->type != EAC3_FRAME_TYPE_DEPENDENT) return AVERROR_INVALIDDATA;
++        for (int i = 0; i < 16; i++) if (f->chanmap & (1 << (15-i))) {
++            for (int j = 0; j < 2 && mapped[i][j]; j++) {
++                if (n >= f->channels) return AVERROR_INVALIDDATA;
++                roles[n++] = mapped[i][j];
++            }
++        }
++    } else {
++        for (int i = 0; i < count[f->acmod]; i++) roles[n++] = base[f->acmod][i];
++        if (f->lfe) roles[n++] = U_LFE;
++    }
++    if (n != f->channels) return AVERROR_INVALIDDATA;
++    for (int i = 0; i < n; i++) for (int j = 0; j < i; j++)
++        if (roles[i] == roles[j]) return AVERROR_INVALIDDATA;
++    return n;
++}
++static int usbdac_validate_frame(const AVPacket *packet, const UsbDacEac3FramePlan *f)
++{
++    uint8_t padded[4096 + AV_INPUT_BUFFER_PADDING_SIZE] = {0};
++    GetBitContext bits;
++    AC3HeaderInfo h;
++    uint8_t roles[6];
++    if (f->length < 6 || f->length > 4096 || f->offset > packet->size ||
++        f->length > packet->size - f->offset || usbdac_roles(f, roles) < 0)
++        return AVERROR_INVALIDDATA;
++    memcpy(padded, packet->data + f->offset, f->length);
++    if (init_get_bits8(&bits, padded, f->length) < 0 ||
++        ff_usbdac_ac3_parse_header(&bits, &h) < 0 || h.frame_size != f->length ||
++        h.frame_type != f->type || h.substreamid != f->id || h.num_blocks != f->blocks ||
++        h.sample_rate != f->rate || h.channel_mode != f->acmod || h.lfe_on != f->lfe ||
++        h.channels != f->channels || h.bitstream_id != f->bsid || h.channel_map_present != f->chanmape ||
++        (f->chanmape && h.channel_map != f->chanmap) ||
++        av_crc(av_crc_get_table(AV_CRC_16_ANSI), 0, padded + 2, f->length - 2))
++        return AVERROR_INVALIDDATA;
++    return 0;
++}
++static int usbdac_bank(UsbDacEac3Presentation *o, int id)
++{
++    AC3DecodeContext *s;
++    int ret;
++    if (o->banks[id]) return 0;
++    if (o->owned_bytes > SIZE_MAX - sizeof(*s)) return AVERROR(ENOMEM);
++    s = av_mallocz(sizeof(*s));
++    if (!s) return AVERROR(ENOMEM);
++    s->class = o->outer->codec->priv_class;
++    if (!s->class) { av_free(s); return AVERROR(EINVAL); }
++    av_opt_set_defaults(s);
++    s->usbdac_presentation_bank = 1;
++    if (av_opt_set_double(s, "drc_scale", 0, 0) < 0 ||
++        av_opt_set_int(s, "heavy_compr", 0, 0) < 0 ||
++        av_opt_set_int(s, "target_level", 0, 0) < 0 ||
++        s->drc_scale != 0 || s->heavy_compression != 0 || s->target_level != 0 ||
++        s->downmix_layout.nb_channels != 0) {
++        av_opt_free(s); av_free(s); return AVERROR(EINVAL);
++    }
++    ret = ac3_state_init(o->outer, s, 1);
++    if (ret < 0) { ac3_state_end(s); av_opt_free(s); av_free(s); return ret; }
++    /* Private banks never downmix and therefore have no downmixed delay. */
++    s->downmixed = 0;
++    o->banks[id] = s;
++    o->owned_bytes += sizeof(*s);
++    return 0;
++}
++int ff_usbdac_eac3_presentation_create(AVCodecContext *outer, const UsbDacEac3Config *config,
++                                       UsbDacEac3Presentation **out)
++{
++    UsbDacEac3Presentation *o;
++    if (!out || !outer || !outer->codec || outer->codec_id != AV_CODEC_ID_EAC3 || !config || config->program_id != 0 ||
++        (config->config_kind < 1 || config->config_kind > 4) ||
++        config->source_config_size > 65536 ||
++        (config->source_config_size && !config->source_config) ||
++        (config->config_kind == 1 && (!config->source_config_size || !config->track_id || !config->description_index))) return AVERROR(EINVAL);
++    *out = NULL;
++    o = av_mallocz(sizeof(*o));
++    if (!o) return AVERROR(ENOMEM);
++    if (config->source_config_size) {
++        o->config = av_memdup(config->source_config, config->source_config_size);
++        if (!o->config) { av_free(o); return AVERROR(ENOMEM); }
++    }
++    o->config_size = config->source_config_size;
++    o->config_kind = config->config_kind;
++    o->source_generation = config->source_generation; o->track_id = config->track_id;
++    o->description_index = config->description_index;
++    memcpy(o->initialization_digest, config->initialization_digest, 32);
++    o->owned_bytes = sizeof(*o) + o->config_size;
++    o->outer = outer;
++    *out = o;
++    return 0;
++}
++int ff_usbdac_eac3_presentation_decode(UsbDacEac3Presentation *o, const AVPacket *packet,
++                                       const UsbDacEac3AuPlan *plan, UsbDacEac3DecodedAu *out)
++{
++    uint32_t offset = 0, rate = 0, samples = 0;
++    int next = 0, ret;
++    UsbDacLane plans[USBDAC_EAC3_MAX_SLICES][USBDAC_EAC3_MAX_CHANNELS];
++    int lane_counts[USBDAC_EAC3_MAX_SLICES] = {0};
++    if (!o || !packet || !packet->data || packet->size <= 0 || packet->size > 221184 || !plan || !out ||
++        o->poisoned || o->finished ||
++        (o->config_kind != 2 && (plan->source_generation != o->source_generation || plan->track_id != o->track_id ||
++         plan->description_index != o->description_index || memcmp(plan->initialization_digest, o->initialization_digest, 32))) ||
++        !plan->frame_count || plan->frame_count > USBDAC_EAC3_MAX_FRAMES ||
++        !plan->slice_count || plan->slice_count > USBDAC_EAC3_MAX_SLICES) return AVERROR_INVALIDDATA;
++    memset(out, 0, sizeof(*out));
++    /* Validate the entire original packet and all ownership before any bank is advanced. */
++    for (int si = 0; si < plan->slice_count; si++) {
++        const UsbDacEac3SlicePlan *slice = &plan->slices[si];
++        const UsbDacEac3FramePlan *ind;
++        if (slice->first_frame != next || !slice->frame_count || slice->frame_count > 9 ||
++            next + slice->frame_count > plan->frame_count) return AVERROR_INVALIDDATA;
++        ind = &plan->frames[next];
++        if ((si && slice->frame_count != plan->slices[0].frame_count) ||
++            (o->topology_count && slice->frame_count != o->topology_count)) return AVERROR_INVALIDDATA;
++        if (ind->type != EAC3_FRAME_TYPE_INDEPENDENT || ind->id != 0 ||
++            (ind->blocks != 1 && ind->blocks != 2 && ind->blocks != 3 && ind->blocks != 6) ||
++            (rate && rate != ind->rate)) return AVERROR_INVALIDDATA;
++        rate = ind->rate;
++        if (samples > USBDAC_EAC3_MAX_SAMPLES - 256U * ind->blocks) return AVERROR_INVALIDDATA;
++        samples += 256U * ind->blocks;
++        for (int j = 0; j < slice->frame_count; j++) {
++            const UsbDacEac3FramePlan *f = &plan->frames[next + j];
++            uint8_t roles[6];
++            int n;
++            if (f->offset != offset || f->rate != rate || f->blocks != ind->blocks ||
++                (j && (f->type != EAC3_FRAME_TYPE_DEPENDENT || f->id != j-1)) ||
++                usbdac_validate_frame(packet, f) < 0 || (n = usbdac_roles(f, roles)) < 0)
++                return AVERROR_INVALIDDATA;
++            {
++                const UsbDacEac3FramePlan *expected = o->topology_count ? &o->topology[j] :
++                    (si ? &plan->frames[plan->slices[0].first_frame + j] : f);
++                if (f->type != expected->type || f->id != expected->id || f->rate != expected->rate ||
++                    f->acmod != expected->acmod || f->lfe != expected->lfe || f->bsid != expected->bsid ||
++                    f->chanmape != expected->chanmape || f->channels != expected->channels ||
++                    (f->chanmape && f->chanmap != expected->chanmap)) return AVERROR_INVALIDDATA;
++            }
++            offset += f->length;
++            for (int k = 0; k < n; k++) {
++                int existing = -1;
++                for (int l = 0; l < lane_counts[si]; l++)
++                    if (plans[si][l].role == roles[k]) { existing = l; break; }
++                if (existing >= 0 && plans[si][existing].bank != 0) return AVERROR_INVALIDDATA;
++                if (existing < 0) {
++                    if (lane_counts[si] == USBDAC_EAC3_MAX_CHANNELS) return AVERROR_INVALIDDATA;
++                    existing = lane_counts[si]++;
++                }
++                plans[si][existing] = (UsbDacLane){ roles[k], j ? f->id + 1 : 0, k };
++            }
++        }
++        if (si && lane_counts[si] != lane_counts[0]) return AVERROR_INVALIDDATA;
++        for (int l = 0; si && l < lane_counts[0]; l++)
++            if (plans[si][l].role != plans[0][l].role) return AVERROR_INVALIDDATA;
++        next += slice->frame_count;
++    }
++    if (next != plan->frame_count || offset != packet->size) return AVERROR_INVALIDDATA;
++    /* ISO dec3 is original source evidence, not a synthesized decoder config.
++     * TS needs a separately specified and corroborated in-band receipt. */
++    if (o->config_kind == 1) {
++        const uint8_t *d = o->config;
++        const UsbDacEac3FramePlan *ind = &plan->frames[0];
++        int frequency, bsid, raw, locations = 0, expected_locations, dep_count;
++        int required, count_coded, final_id;
++        static const int rates[3] = {48000, 44100, 32000};
++        if (samples != 1536 || o->config_size < 5 || (d[1] & 7) ||
++            (d[2] & 1) || (d[4] & 0xe0)) return AVERROR_INVALIDDATA;
++        frequency = d[2] >> 6; bsid = (d[2] >> 1) & 31;
++        raw = (d[4] >> 1) & 15;
++        required = raw ? 6 : 5;
++        if (frequency >= 3 || bsid < 11 || bsid > 16 || o->config_size < required ||
++            (o->config_size != required &&
++             !(o->config_size == required + 2 && d[required] == 1)) ||
++            (!raw && (d[4] & 1)) || ind->rate != rates[frequency] || ind->bsid != bsid ||
++            ind->acmod != ((d[3] >> 1) & 7) || ind->lfe != (d[3] & 1)) return AVERROR_INVALIDDATA;
++        dep_count = plan->slices[0].frame_count - 1;
++        count_coded = raw == dep_count;
++        final_id = dep_count > 0 && raw == dep_count - 1;
++        if (count_coded == final_id) return AVERROR_INVALIDDATA;
++        for (int j = 1; j <= dep_count; j++) {
++            const UsbDacEac3FramePlan *f = &plan->frames[j];
++            if (!f->chanmape) continue;
++            for (int i = 5; i <= 12; i++) if (f->chanmap & (1 << (15-i))) locations |= 1 << (i-5);
++            if (f->chanmap & (1 << 1)) locations |= 256;
++        }
++        expected_locations = raw ? ((d[4] & 1) << 8) | d[5] : 0;
++        if (locations != expected_locations) return AVERROR_INVALIDDATA;
++    } else if (o->config_kind == 2) {
++        const uint8_t *d = o->config, *top, *payload;
++        uint32_t count, sizes[3];
++        uint64_t total;
++        struct AVSHA *sha;
++        if (o->config_size < 140 || memcmp(d, "E3TS", 4) || AV_RL32(d+4) != 1 ||
++            !AV_RL64(d+8) || !AV_RL32(d+16) || !AV_RL32(d+20) || AV_RL32(d+20) >= 8191 ||
++            (count = AV_RL32(d+24)) != plan->slices[0].frame_count ||
++            AV_RL32(d+28) != rate) return AVERROR_INVALIDDATA;
++        sizes[0] = AV_RL32(d+32); sizes[1] = AV_RL32(d+36); sizes[2] = AV_RL32(d+40);
++        if (!sizes[0] || !sizes[1] || sizes[0] > 4096 || sizes[1] > 4096 || sizes[2] > 4096)
++            return AVERROR_INVALIDDATA;
++        total = 140ULL + 12ULL * count + sizes[0] + sizes[1] + sizes[2];
++        if (total != o->config_size) return AVERROR_INVALIDDATA;
++        top = d + 140; payload = top + 12 * count;
++        for (int i = 0; i < count; i++) {
++            const UsbDacEac3FramePlan *f = &plan->frames[i];
++            const uint8_t *p = top + 12*i;
++            if (p[0] != f->type || p[1] != f->id || p[2] != f->acmod || p[3] != f->lfe ||
++                p[4] != f->bsid || p[5] != f->chanmape || p[6] != f->channels || p[7] ||
++                AV_RL16(p+8) != f->chanmap || p[10] || p[11]) return AVERROR_INVALIDDATA;
++        }
++        sha = av_sha_alloc();
++        if (!sha) return AVERROR(ENOMEM);
++        for (int i = 0; i < 3; i++) {
++            uint8_t digest[32];
++            av_sha_init(sha, 256); av_sha_update(sha, payload, sizes[i]); av_sha_final(sha, digest);
++            if (memcmp(digest, d + 44 + 32*i, 32)) { av_free(sha); return AVERROR_INVALIDDATA; }
++            payload += sizes[i];
++        }
++        av_free(sha);
++    } else {
++        const uint8_t *d = o->config;
++        uint32_t count, metadata_size;
++        if (o->config_size < 68 || memcmp(d, "E3IB", 4) || AV_RL32(d+4) != 1 ||
++            AV_RL64(d+8) != o->source_generation || AV_RL64(d+16) != o->track_id ||
++            memcmp(d+24, o->initialization_digest, 32) ||
++            (o->config_kind == 3 && o->track_id != 0) || (o->config_kind == 4 && o->track_id == 0) ||
++            (count = AV_RL32(d+56)) != plan->slices[0].frame_count || AV_RL32(d+60) != rate)
++            return AVERROR_INVALIDDATA;
++        metadata_size = AV_RL32(d+64);
++        if (68ULL + 12ULL*count + metadata_size != o->config_size || (o->config_kind == 3 && metadata_size))
++            return AVERROR_INVALIDDATA;
++        for (int i = 0; i < count; i++) {
++            const UsbDacEac3FramePlan *f = &plan->frames[i]; const uint8_t *p = d + 68 + 12*i;
++            if (p[0] != f->type || p[1] != f->id || p[2] != f->acmod || p[3] != f->lfe ||
++                p[4] != f->bsid || p[5] != f->chanmape || p[6] != f->channels || p[7] ||
++                AV_RL16(p+8) != f->chanmap || p[10] || p[11]) return AVERROR_INVALIDDATA;
++        }
++    }
++    o->poisoned = 1;
++    samples = 0;
++    for (int si = 0; si < plan->slice_count; si++) {
++        const UsbDacEac3SlicePlan *slice = &plan->slices[si];
++        const UsbDacEac3FramePlan *ind = &plan->frames[slice->first_frame];
++        for (int j = 0; j < slice->frame_count; j++) {
++            const UsbDacEac3FramePlan *f = &plan->frames[slice->first_frame + j];
++            int bank = j ? f->id + 1 : 0;
++            if ((ret = usbdac_bank(o, bank)) < 0 ||
++                (ret = usbdac_decode_exact_frame(o->banks[bank], packet->data + f->offset,
++                    f->length, f->type, f->id, f->blocks, f->rate, f->acmod, f->lfe,
++                    f->chanmape, f->chanmap, f->channels)) < 0) return ret;
++        }
++        {
++            const UsbDacEac3FramePlan *last = &plan->frames[slice->first_frame + slice->frame_count - 1];
++            AC3DecodeContext *state = o->banks[slice->frame_count > 1 ? last->id + 1 : 0];
++            UsbDacEac3ProgrammeMetadata *meta = &out->programme[si];
++            AC3HeaderInfo metadata_header;
++            GetBitContext metadata_bits;
++            if (init_get_bits8(&metadata_bits, state->input_buffer, last->length) < 0 ||
++                ff_usbdac_ac3_parse_header(&metadata_bits, &metadata_header) < 0) return AVERROR_INVALIDDATA;
++            meta->frame_type = last->type; meta->substream_id = last->id; meta->channels = last->channels;
++            for (int k = 0; k < 2; k++) {
++                meta->dialog_normalization[k] = metadata_header.dialog_normalization[k];
++                meta->compression_exists[k] = metadata_header.compression_exists[k];
++                meta->compression_code[k] = metadata_header.heavy_dynamic_range[k];
++                meta->dynamic_range[k] = state->dynamic_range[k];
++            }
++        }
++        unsigned count = ind->blocks * 256;
++        for (int l = 0; l < lane_counts[si]; l++) {
++            UsbDacLane lane = plans[si][l];
++            memcpy(o->assembly[l] + samples, o->banks[lane.bank]->output_buffer[lane.channel], count * sizeof(float));
++        }
++        out->slice_samples[si] = count;
++        samples += count;
++    }
++    out->sample_rate = rate; out->samples = samples; out->channels = lane_counts[0];
++    out->slice_count = plan->slice_count;
++    for (int l = 0; l < lane_counts[0]; l++) { out->roles[l] = plans[0][l].role; out->planes[l] = o->assembly[l]; }
++    if (!o->topology_count) {
++        o->topology_count = plan->slices[0].frame_count;
++        for (int i = 0; i < o->topology_count; i++) o->topology[i] = plan->frames[i];
++    }
++    o->poisoned = 0;
++    return 0;
++}
++int ff_usbdac_eac3_presentation_finish(UsbDacEac3Presentation *o, UsbDacEac3DecodedAu *out)
++{
++    if (!o || !out || o->poisoned || o->finished) return AVERROR_INVALIDDATA;
++    memset(out, 0, sizeof(*out)); o->finished = 1; return 0;
++}
++void ff_usbdac_eac3_presentation_flush(UsbDacEac3Presentation *o)
++{
++    if (!o) return;
++    for (int i = 0; i < 9; i++) if (o->banks[i]) ac3_state_flush(o->banks[i]);
++    o->poisoned = 0; o->finished = 0; o->topology_count = 0;
++}
++void ff_usbdac_eac3_presentation_free(UsbDacEac3Presentation **owner)
++{
++    UsbDacEac3Presentation *o;
++    if (!owner || !(o = *owner)) return;
++    for (int i = 0; i < 9; i++) if (o->banks[i]) { ac3_state_end(o->banks[i]); av_opt_free(o->banks[i]); av_free(o->banks[i]); }
++    av_free(o->config); av_free(o); *owner = NULL;
++}
++#endif
++
+ static int ac3_decode_frame(AVCodecContext *avctx, AVFrame *frame,
+                             int *got_frame_ptr, AVPacket *avpkt)
+ {
+     const uint8_t *buf = avpkt->data;
+     int buf_size, full_buf_size = avpkt->size;
+     AC3DecodeContext *s = avctx->priv_data;
+-    int blk, ch, err, offset, ret;
++    int ch, err, offset, ret;
+     int i;
+     int skip = 0, got_independent_frame = 0;
+     const uint8_t *channel_map;
+     uint8_t extended_channel_map[EAC3_MAX_CHANNELS];
+-    const SHORTFLOAT *output[AC3_MAX_CHANNELS];
+     enum AVMatrixEncoding matrix_encoding;
+     uint64_t mask;
+ 
+@@ -1575,51 +2029,8 @@
+     /* decode the audio blocks */
+     channel_map = ff_ac3_dec_channel_map[s->output_mode & ~AC3_OUTPUT_LFEON][s->lfe_on];
+     offset = s->frame_type == EAC3_FRAME_TYPE_DEPENDENT ? AC3_MAX_CHANNELS : 0;
+-#if USE_FIXED
+-    /* delay[] holds overlap samples scaled by the coefficient format that was
+-     * in use when they were produced. The independent and the dependent
+-     * substream own disjoint delay slots and may legitimately use different
+-     * formats, so only drop the overlap of the substream whose format really
+-     * changed, as happens when a malformed or explicitly forced stream
+-     * switches between E-AC-3 and AC-3. */
+-    if (!err) {
+-        const int coeff_bits = fixed_coeff_bits(s);
+-        const int slot       = offset ? 1 : 0;
+-
+-        if (s->delay_coeff_bits[slot] != coeff_bits) {
+-            memset(s->delay[offset], 0, AC3_MAX_CHANNELS * sizeof(s->delay[0]));
+-            s->delay_coeff_bits[slot] = coeff_bits;
+-        }
+-    }
+-#endif
+-    for (ch = 0; ch < AC3_MAX_CHANNELS; ch++) {
+-        output[ch] = s->output[ch + offset];
+-        s->outptr[ch] = s->output[ch + offset];
+-    }
+-    for (ch = 0; ch < s->channels; ch++) {
+-        if (ch < s->out_channels)
+-            s->outptr[channel_map[ch]] = s->output_buffer[ch + offset];
+-    }
+-    for (blk = 0; blk < s->num_blocks; blk++) {
+-        if (!err && decode_audio_block(s, blk, offset)) {
+-            av_log(avctx, AV_LOG_ERROR, "error decoding the audio block\n");
+-            err = 1;
+-        }
+-        if (err)
+-            for (ch = 0; ch < s->out_channels; ch++)
+-                memcpy(s->output_buffer[ch + offset] + AC3_BLOCK_SIZE*blk, output[ch], AC3_BLOCK_SIZE*sizeof(SHORTFLOAT));
+-        for (ch = 0; ch < s->out_channels; ch++)
+-            output[ch] = s->outptr[channel_map[ch]];
+-        for (ch = 0; ch < s->out_channels; ch++) {
+-            if (!ch || channel_map[ch])
+-                s->outptr[channel_map[ch]] += AC3_BLOCK_SIZE;
+-        }
+-    }
++    err = ac3_decode_bank_blocks(s, avctx, channel_map, offset, err, 0);
+ 
+-    /* keep last block for error concealment in next frame */
+-    for (ch = 0; ch < s->out_channels; ch++)
+-        memcpy(s->output[ch + offset], output[ch], AC3_BLOCK_SIZE*sizeof(SHORTFLOAT));
+-
+     /* check if there is dependent frame */
+     if (buf_size > s->frame_size) {
+         AC3HeaderInfo hdr;
+@@ -1809,14 +2220,17 @@
+ /**
+  * Uninitialize the AC-3 decoder.
+  */
+-static av_cold int ac3_decode_end(AVCodecContext *avctx)
++static av_cold void ac3_state_end(AC3DecodeContext *s)
+ {
+-    AC3DecodeContext *s = avctx->priv_data;
+     av_tx_uninit(&s->tx_256);
+     av_tx_uninit(&s->tx_128);
+     av_freep(&s->fdsp);
+     av_freep(&s->downmix_coeffs[0]);
++}
+ 
++static av_cold int ac3_decode_end(AVCodecContext *avctx)
++{
++    ac3_state_end(avctx->priv_data);
+     return 0;
+ }
+ 
+--- a/libavcodec/ac3dec.h
++++ b/libavcodec/ac3dec.h
+@@ -107,6 +107,7 @@
+     int target_level;                       ///< target level in dBFS
+     INTFLOAT drc_scale;                     ///< percentage of dynamic range compression to be applied
+     int heavy_compression;                  ///< apply heavy compression
++    int usbdac_presentation_bank;           ///< private exact-frame decode mode
+     int consistent_noise_generation;        ///< seed noise generation with AC-3 frame on decode
+ ///@}
+ 
+--- a/libavcodec/eac3dec.c
++++ b/libavcodec/eac3dec.c
+@@ -304,7 +304,8 @@
+     /* The substream id indicates which substream this frame belongs to. each
+        independent stream has its own substream id, and the dependent streams
+        associated to an independent stream have matching substream id's. */
+-    if (s->substreamid) {
++    if (s->substreamid && !(s->usbdac_presentation_bank &&
++                            s->frame_type == EAC3_FRAME_TYPE_DEPENDENT)) {
+         /* only decode substream with id=0. skip any additional substreams. */
+         if (!s->eac3_subsbtreamid_found) {
+             s->eac3_subsbtreamid_found = 1;
+--- a/libavcodec/ac3_parser.c
++++ b/libavcodec/ac3_parser.c
+@@ -127,11 +127,11 @@
+     return 0;
+ }
+ 
+-static int eac3_parse_header(GetBitContext *gbc, AC3HeaderInfo *hdr)
++static int eac3_parse_header(GetBitContext *gbc, AC3HeaderInfo *hdr, int presentation)
+ {
+     if (hdr->frame_type == EAC3_FRAME_TYPE_RESERVED)
+         return AC3_PARSE_ERROR_FRAME_TYPE;
+-    if (hdr->substreamid)
++    if (hdr->substreamid && !(presentation && hdr->frame_type == EAC3_FRAME_TYPE_DEPENDENT))
+         return AC3_PARSE_ERROR_FRAME_TYPE;
+ 
+     skip_bits(gbc, 5); // skip bitstream id
+@@ -285,7 +285,7 @@
+     return 0;
+ }
+ 
+-int ff_ac3_parse_header(GetBitContext *gbc, AC3HeaderInfo *hdr)
++static int ac3_parse_header_mode(GetBitContext *gbc, AC3HeaderInfo *hdr, int presentation)
+ {
+     int frame_size_code;
+ 
+@@ -382,7 +382,7 @@
+                         (hdr->num_blocks * 256);
+         hdr->channels = ff_ac3_channels_tab[hdr->channel_mode] + hdr->lfe_on;
+ 
+-        int ret = eac3_parse_header(gbc, hdr);
++        int ret = eac3_parse_header(gbc, hdr, presentation);
+         if (ret < 0)
+             return ret;
+     }
+@@ -394,6 +394,16 @@
+ }
+ 
+ // TODO: Better way to pass AC3HeaderInfo fields to mov muxer.
++int ff_ac3_parse_header(GetBitContext *gbc, AC3HeaderInfo *hdr)
++{
++    return ac3_parse_header_mode(gbc, hdr, 0);
++}
++
++int ff_usbdac_ac3_parse_header(GetBitContext *gbc, AC3HeaderInfo *hdr)
++{
++    return ac3_parse_header_mode(gbc, hdr, 1);
++}
++
+ int avpriv_ac3_parse_header(AC3HeaderInfo **phdr, const uint8_t *buf,
+                             size_t size)
+ {
+--- a/libavcodec/ac3_parser_internal.h
++++ b/libavcodec/ac3_parser_internal.h
+@@ -101,6 +101,8 @@
+  * @return 0 on success and AC3_PARSE_ERROR_* values otherwise.
+  */
+ int ff_ac3_parse_header(GetBitContext *gbc, AC3HeaderInfo *hdr);
++/* Presentation-only parser: permits dependent IDs 0..7, never other independent IDs. */
++int ff_usbdac_ac3_parse_header(GetBitContext *gbc, AC3HeaderInfo *hdr);
+ 
+ int avpriv_ac3_parse_header(AC3HeaderInfo **hdr, const uint8_t *buf,
+                             size_t size);
+--- /dev/null
++++ b/libavcodec/usbdac_eac3_presentation.h
+@@ -0,0 +1,65 @@
++/* Private static-link interface; not part of the FFmpeg public API. */
++#ifndef AVCODEC_USBDAC_EAC3_PRESENTATION_H
++#define AVCODEC_USBDAC_EAC3_PRESENTATION_H
++#include <stdint.h>
++#include "libavcodec/avcodec.h"
++#define USBDAC_EAC3_MAX_FRAMES 54
++#define USBDAC_EAC3_MAX_SLICES 6
++#define USBDAC_EAC3_MAX_CHANNELS 16
++#define USBDAC_EAC3_MAX_SAMPLES 1536
++/* Stable private role IDs; bridge maps these to typed-wire channel IDs. */
++enum UsbDacEac3Role { U_FL=1,U_FR,U_FC,U_LFE,U_BL,U_BR,U_FLC,U_FRC,U_BC,U_SL,U_SR,
++    U_TC,U_TFL,U_TFR,U_TFC,U_TBL,U_TBR,U_SDL,U_SDR,U_WL,U_WR,U_LFE2 };
++typedef struct UsbDacEac3FramePlan {
++    uint32_t offset, length;
++    uint8_t type, id, blocks, acmod, lfe, chanmape, channels, bsid;
++    uint16_t chanmap;
++    uint32_t rate;
++} UsbDacEac3FramePlan;
++typedef struct UsbDacEac3SlicePlan { uint8_t first_frame, frame_count; } UsbDacEac3SlicePlan;
++typedef struct UsbDacEac3AuPlan {
++    uint8_t frame_count, slice_count;
++    uint64_t source_generation, track_id;
++    uint32_t description_index;
++    uint8_t initialization_digest[32];
++    UsbDacEac3FramePlan frames[USBDAC_EAC3_MAX_FRAMES];
++    UsbDacEac3SlicePlan slices[USBDAC_EAC3_MAX_SLICES];
++} UsbDacEac3AuPlan;
++typedef struct UsbDacEac3Config {
++    const uint8_t *source_config;
++    uint32_t source_config_size;
++    /* 1 = original ISO dec3. 2 = E3TS v1: magic, LE u32 version,
++     * LE u64 source epoch, LE u32 program/PID/count/rate and PAT/PMT/
++     * descriptor lengths; three SHA-256 digests; count 12-byte topology
++     * records (type,id,acmod,lfe,bsid,chanmape,channels,reserved, LE
++     * u16 chanmap, two reserved); then the three exact source byte strings.
++     * The source owner proves their actual PAT/PMT/PID binding. */
++    /* 3 = RAW_IN_BAND, 4 = MKV_IN_BAND; E3IB v1 carries source generation,
++     * actual track (zero for raw), source identity digest, topology records,
++     * and unchanged optional original container CodecPrivate. */
++    uint32_t config_kind;
++    uint32_t program_id; /* independent presentation 0 */
++    uint64_t source_generation, track_id;
++    uint32_t description_index;
++    uint8_t initialization_digest[32];
++} UsbDacEac3Config;
++typedef struct UsbDacEac3ProgrammeMetadata {
++    uint8_t frame_type, substream_id, channels;
++    int8_t dialog_normalization[2];
++    uint8_t compression_exists[2], compression_code[2];
++    float dynamic_range[2];
++} UsbDacEac3ProgrammeMetadata;
++typedef struct UsbDacEac3DecodedAu {
++    uint32_t sample_rate, samples, channels, slice_count;
++    uint8_t roles[USBDAC_EAC3_MAX_CHANNELS];
++    uint16_t slice_samples[USBDAC_EAC3_MAX_SLICES];
++    UsbDacEac3ProgrammeMetadata programme[USBDAC_EAC3_MAX_SLICES];
++    const float *planes[USBDAC_EAC3_MAX_CHANNELS];
++} UsbDacEac3DecodedAu;
++typedef struct UsbDacEac3Presentation UsbDacEac3Presentation;
++int ff_usbdac_eac3_presentation_create(AVCodecContext *, const UsbDacEac3Config *, UsbDacEac3Presentation **);
++int ff_usbdac_eac3_presentation_decode(UsbDacEac3Presentation *, const AVPacket *, const UsbDacEac3AuPlan *, UsbDacEac3DecodedAu *);
++int ff_usbdac_eac3_presentation_finish(UsbDacEac3Presentation *, UsbDacEac3DecodedAu *);
++void ff_usbdac_eac3_presentation_flush(UsbDacEac3Presentation *);
++void ff_usbdac_eac3_presentation_free(UsbDacEac3Presentation **);
++#endif

@@ -26,6 +26,9 @@ on:
       reservation_run_id:
         required: true
         type: string
+      profile:
+        required: true
+        type: string
     outputs:
       artifact_id:
         value: ${{ jobs.android.outputs.artifact_id }}
@@ -188,9 +191,12 @@ jobs:
 
       - name: Install the Android SDK components
         run: |
+          sudo apt-get update
+          sudo apt-get install --yes patch
+          case "$(patch --version | sed -n '1p')" in 'GNU patch 2.7.6'|'GNU patch 2.8') ;; *) echo "Unsupported GNU patch version"; exit 1 ;; esac
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-            "ndk;$NDK_VERSION" "platforms;android-36" "build-tools;36.0.0"
+            "ndk;$NDK_VERSION" "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1"
 
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
@@ -211,6 +217,9 @@ jobs:
         run: cargo build --locked -p usbdac-jni
 
       # The :usbdac build runs `cargo ndk` for arm64-v8a, armeabi-v7a, x86_64 and x86.
+      - name: Check selected-source sample build prerequisites
+        run: python3 -I .github/scripts/playback_build_inputs.py
+
       - name: Build the AAR, run the unit tests, build the sample
         working-directory: android
         env:
@@ -231,12 +240,25 @@ jobs:
           VERSION: ${{ inputs.version }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           RESERVATION_RUN_ID: ${{ inputs.reservation_run_id }}
+          RELEASE_PROFILE: ${{ inputs.profile }}
         run: |
           set -euo pipefail
           git show "$GITHUB_SHA:.github/scripts/release_artifact.py" > "$RUNNER_TEMP/release_artifact.py"
-          (cd android && ./gradlew :usbdac:publishReleasePublicationToStagingRepository :usbdac-media3:publishReleasePublicationToStagingRepository --console=plain)
+          git show "$GITHUB_SHA:.github/scripts/release_inventory.py" > "$RUNNER_TEMP/release_inventory.py"
+          git show "$GITHUB_SHA:.github/scripts/release_inventory.json" > "$RUNNER_TEMP/release_inventory.json"
+          git show "$GITHUB_SHA:.github/scripts/standard_release.py" > "$RUNNER_TEMP/standard_release.py"
+          case "$RELEASE_PROFILE" in
+            driver) (cd android && ./gradlew :usbdac:publishReleasePublicationToStagingRepository :usbdac-media3:publishReleasePublicationToStagingRepository --console=plain) ;;
+            standard)
+              specialist_stage="$RUNNER_TEMP/usbdac-specialist-inputs"
+              USBDAC_RELEASE_MAVEN="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import standard_release; print(standard_release.prepare_standard_build(sys.argv[2]))' "$RUNNER_TEMP" "$specialist_stage")"
+              export USBDAC_RELEASE_MAVEN
+              (cd android && ./gradlew "-Pusbdac.specialistInputs=$specialist_stage" --dependency-verification=strict --no-build-cache --rerun-tasks publishReleasePublicationToStagingRepository attestReleaseResolution --console=plain)
+              ;;
+            *) echo "Unknown release profile"; exit 1 ;;
+          esac
           cargo package --locked -p usbdac-core --no-verify
-          python3 -I "$RUNNER_TEMP/release_artifact.py" stage release-payload --version "$VERSION"
+          python3 -I "$RUNNER_TEMP/release_artifact.py" stage release-payload --version "$VERSION" --profile "$RELEASE_PROFILE"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: release_payload

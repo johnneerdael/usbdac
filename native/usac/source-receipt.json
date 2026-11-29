@@ -1,0 +1,13 @@
+{
+  "name": "libxaac decoder",
+  "commit": "2fbadd57bca46693b7a077bcf1513131106d960c",
+  "url": "https://codeload.github.com/ittiam-systems/libxaac/tar.gz/2fbadd57bca46693b7a077bcf1513131106d960c",
+  "archive": "vendor/libxaac-2fbadd57.tar.gz",
+  "sha256": "9154b93812a11ea9352c609077fc0c276914dd1fbaf0173f0d859529763f8844",
+  "license": "Apache-2.0",
+  "license_file": "LICENSE",
+  "notice_file": "NOTICE",
+  "private_patch_receipt": "framed-drc-receipt.json",
+  "curated_source_manifest": "source-files.json",
+  "status": "source integration in progress, decoder and build unverified"
+}

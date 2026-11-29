@@ -1,0 +1,1 @@
+USBDAC_IEC_1 { global: Java_dev_usbdac_player_iec_IecNative_*; local: *; };

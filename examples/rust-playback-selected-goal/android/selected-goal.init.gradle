@@ -1,0 +1,7 @@
+// Include the private debug app in the existing Android root without modifying its settings.
+settingsEvaluated { settings ->
+    def goalPath = settings.providers.gradleProperty('usbdacSelectedGoalProject').orNull
+    if (goalPath == null) throw new GradleException('Supply -PusbdacSelectedGoalProject=<absolute app directory>')
+    settings.include(':rust-selected-goal')
+    settings.project(':rust-selected-goal').projectDir = new File(goalPath)
+}

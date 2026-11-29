@@ -1,0 +1,2 @@
+-keep class dev.usbdac.player.HlsAdaptiveProvenanceAdapter { <init>(); }
+-keep class dev.usbdac.player.DashAdaptiveProvenanceAdapter { <init>(); }

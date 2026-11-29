@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import re
 import subprocess
 import io
@@ -12,7 +14,7 @@ import zipfile
 
 from release_artifact import receipt_attempt
 from prepare_release import (HISTORICAL_WORKFLOWS, RELEASE_IMPLEMENTATION, STABLE_VERSION,
-                             version_files, git, require_latest_reservation, matches_adapter, reviewed_adapters)
+                             version_files, git, require_latest_reservation, matches_adapter, reviewed_adapters, reservation_profile)
 
 GATES = {
     "release-gates / Guide code samples",
@@ -70,7 +72,10 @@ def verify_staged(run, jobs, artifacts, repo, version, candidate, run_id, attemp
             return all(subprocess.check_output(['git', 'show', f"{run['head_sha']}:{path}"])
                        == (Path(path).read_bytes() if ref is None else
                            subprocess.check_output(['git', 'show', f'{ref}:{path}']))
-                       for path in RELEASE_IMPLEMENTATION)
+                       for path in (RELEASE_IMPLEMENTATION if ref is None else tuple(
+                           path for path in RELEASE_IMPLEMENTATION if path not in (
+                               '.github/scripts/release_inventory.py', '.github/scripts/release_inventory.json',
+                               '.github/scripts/standard_release.py', '.github/scripts/playback_build_inputs.py'))))
         except subprocess.CalledProcessError:
             return False
     schema_two = any(matches(ref) for ref in ('16e5dc4d2d16304a8feab8ad54f774eda3f04a54', '6255d00b83408d81dacfa3faff615dd99cd08ecd'))
@@ -144,6 +149,8 @@ def verify_staged(run, jobs, artifacts, repo, version, candidate, run_id, attemp
                     workflow_sha=run['head_sha'], run_id=run_id, run_attempt=payload_attempt,
                     artifact_id=payload['id'], artifact_digest=payload.get('digest'),
                     reservation_run_id=reservation_run_id)
+    if evidence.get('profile', 'driver') != reservation_profile(candidate):
+        fail('Gate receipt profile does not match reservation')
     if any(evidence.get(k) != v for k, v in expected.items()):
         fail('Gate receipt does not bind the original payload and reservation')
     return payload, receipt, evidence
@@ -200,7 +207,8 @@ def main():
     parent = one(parents, "reserved commit parent")
     versions = []
     has_validator = subprocess.run(["git", "cat-file", "-e", f"{candidate}:crates/usbdac-validator/Cargo.toml"], check=False).returncode == 0
-    for path, (pattern, count) in version_files(has_validator).items():
+    has_player = subprocess.run(["git", "cat-file", "-e", f"{candidate}:crates/usbdac-player/Cargo.toml"], check=False).returncode == 0
+    for path, (pattern, count) in version_files(has_validator, has_player).items():
         content = git("show", f"{candidate}:{path}")
         values = [match[2] for match in pattern.finditer(content)]
         if len(values) != count:
@@ -210,7 +218,7 @@ def main():
     verify_reservation(run, prepare, log, run_id, args.version, repo, candidate, parent, declared)
     if args.regate_run_id:
         with args.output.open('a') as output:
-            print(f'version={declared}', f'commit={candidate}', f'reservation_run_id={reservation_run_id}', sep='\n', file=output)
+            print(f'version={declared}', f'commit={candidate}', f'reservation_run_id={reservation_run_id}', f'profile={reservation_profile(candidate)}', sep='\n', file=output)
         print(f'Re-gating reserved release {declared} from {candidate}; all five gates will run')
         return
     if args.gate_run_id is not None:
@@ -277,7 +285,7 @@ def main():
                   f'receipt_run_attempt={evidence_attempt}',
                   f'source_repository={evidence["repository"]}',
                   f'workflow_sha={run["head_sha"]}', f'reservation_run_id={reservation_run_id}', f'artifact_id={payload["id"]}',
-                  f'receipt_id={receipt["id"]}', sep='\n', file=output)
+                  f'receipt_id={receipt["id"]}', f'profile={reservation_profile(candidate)}', sep='\n', file=output)
             for kind, artifact_id in validators.items():
                 print(f'{kind}_validator_id={artifact_id}', file=output)
         return

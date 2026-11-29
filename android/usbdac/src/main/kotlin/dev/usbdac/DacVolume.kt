@@ -4,6 +4,7 @@ import dev.usbdac.internal.VolumeBackend
 import dev.usbdac.internal.VolumeOp
 import dev.usbdac.internal.VolumeWriteQueue
 import dev.usbdac.internal.logWarning
+import dev.usbdac.internal.VolumeWriteOrigin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.concurrent.Executor
@@ -20,6 +21,15 @@ import java.util.concurrent.Executor
  * @property muted `null` when the DAC has no writable mute, or its read-back failed.
  */
 public data class VolumeState(val db: Double, val fraction: Double, val muted: Boolean?)
+
+@androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+public data class PlayerVolumeBoundary(val ownerToken: Any, val sequence: Long, val writeSequenceAtEnqueue: Long,
+    val writeSequenceAtReadback: Long, val state: VolumeState,
+    val lastLevelWrite: PlayerVolumeObservation?, val lastMuteWrite: PlayerVolumeObservation?)
+
+@androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+public data class PlayerVolumeObservation(val ownerToken: Any?, val intentSequence: Long, val enqueueSequence: Long,
+    val state: VolumeState?, val failure: Throwable?)
 
 /**
  * What [UsbDac.open] did with the DAC's level before any stream could start
@@ -120,18 +130,34 @@ public class DacVolume internal constructor(
      * (the last route's while [control] is `null`).
      */
     public val startup: StartupVolumeReport get() = lastControl.startup
+    private val mutablePlayerObservation = MutableStateFlow<PlayerVolumeObservation?>(null)
+    @Volatile private var lastPlayerLevelWrite: PlayerVolumeObservation? = null
+    @Volatile private var lastPlayerMuteWrite: PlayerVolumeObservation? = null
+    private val playerWriteSequence = java.util.concurrent.atomic.AtomicLong()
+    private val playerEnqueueLock = Any()
+    @Volatile private var trackedOriginalFence: PlayerOriginalControlFence? = null
 
     @Volatile
     private var closed = false
 
     private val queue = VolumeWriteQueue(executor) { op ->
-        if (!closed) {
+        if (op is VolumeOp.Barrier) {
+            if (closed) op.cancel() else op.run()
+        } else if (!closed) {
             try {
-                val result = synchronized(deviceLock) { apply(op) }
+                val result = synchronized(deviceLock) {
+                    val checked = checkOriginalBeforeOwnedWrite(op.origin()?.ownerToken)
+                    val applied = apply(op)
+                    finishOriginalOwnedWrite(checked, op is VolumeOp.SetDb || op is VolumeOp.SetFraction || op is VolumeOp.Step, op is VolumeOp.SetMute)
+                    applied
+                }
+                recordPlayerWrite(op, result, null)
                 publish(result)
             } catch (error: DacException) {
+                recordPlayerWrite(op, null, error)
                 onWriteFailed(error)
             } catch (error: RuntimeException) {
+                recordPlayerWrite(op, null, error)
                 onWriteFailed(DacException(DacErrorCode.UNKNOWN, error.message ?: error.toString(), error))
             }
         }
@@ -150,6 +176,8 @@ public class DacVolume internal constructor(
      * is no route ([control] is `null`), this keeps the last level read and [knownState] is `null`.
      */
     public val state: StateFlow<VolumeState> get() = mutableState
+    @get:androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public val playerObservations: StateFlow<PlayerVolumeObservation?> get() = mutablePlayerObservation
 
     /**
      * The level of the route in use as read back from the DAC, or `null` while it is not known:
@@ -165,12 +193,12 @@ public class DacVolume internal constructor(
 
     /** Sets the level in dB. Clamped to [range] and snapped to the nearest step the DAC supports. */
     public fun setDb(db: Double) {
-        queue.submit(VolumeOp.SetDb(db))
+        synchronized(playerEnqueueLock) { queue.submit(VolumeOp.SetDb(db, origin(null, 0))) }
     }
 
     /** Sets the level on the 0..1 curve described at [VolumeState.fraction]. */
     public fun setFraction(fraction: Double) {
-        queue.submit(VolumeOp.SetFraction(fraction.coerceIn(0.0, 1.0)))
+        synchronized(playerEnqueueLock) { queue.submit(VolumeOp.SetFraction(fraction.coerceIn(0.0, 1.0), origin(null, 0))) }
     }
 
     /**
@@ -181,18 +209,246 @@ public class DacVolume internal constructor(
     public fun step(direction: Int, steps: Int = DEFAULT_STEPS) {
         if (direction == 0) return
         val size = if (steps <= 0) DEFAULT_STEPS else steps.coerceAtMost(MAX_STEPS)
-        queue.submit(VolumeOp.Step(if (direction > 0) 1 else -1, size, 1))
+        synchronized(playerEnqueueLock) { queue.submit(VolumeOp.Step(if (direction > 0) 1 else -1, size, 1, origin(null, 0))) }
     }
 
     /** Mutes or unmutes. Does nothing useful when [hasMute] is false: the write fails and is reported. */
     public fun setMute(muted: Boolean) {
-        queue.submit(VolumeOp.SetMute(muted))
+        synchronized(playerEnqueueLock) { queue.submit(VolumeOp.SetMute(muted, origin(null, 0))) }
+    }
+
+    private fun origin(owner: Any?, sequence: Long) = VolumeWriteOrigin(owner, sequence, playerWriteSequence.incrementAndGet())
+    private fun VolumeOp.origin(): VolumeWriteOrigin? = when (this) {
+        is VolumeOp.SetDb -> origin
+        is VolumeOp.SetFraction -> origin
+        is VolumeOp.Step -> origin
+        is VolumeOp.SetMute -> origin
+        is VolumeOp.Barrier -> null
+    }
+    private fun recordPlayerWrite(op: VolumeOp, state: VolumeState?, failure: Throwable?) {
+        val origin = op.origin() ?: return
+        val observation = PlayerVolumeObservation(origin.ownerToken, origin.intentSequence, origin.enqueueSequence, state, failure)
+        if (op is VolumeOp.SetMute) lastPlayerMuteWrite = observation else lastPlayerLevelWrite = observation
+        mutablePlayerObservation.value = observation
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun setPlayerDb(owner: Any, sequence: Long, db: Double) {
+        synchronized(playerEnqueueLock) { queue.submit(VolumeOp.SetDb(db, origin(owner, sequence))) }
+    }
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun setPlayerMute(owner: Any, sequence: Long, muted: Boolean) {
+        synchronized(playerEnqueueLock) { queue.submit(VolumeOp.SetMute(muted, origin(owner, sequence))) }
     }
 
     /** Reads the level from the DAC (blocking) and updates [state]. Use it to notice a physical knob. */
     public fun refresh(): VolumeState = synchronized(deviceLock) {
         checkOpen()
         backend.get().also(::publish)
+    }
+
+    /** Queue-fenced hardware readback. The caller polls completion and enforces its deadline. */
+    /** Capture the sealed native Player original and the initial queue-fenced current state. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun capturePlayerOriginal(owner: PlayerOriginalOwner, generation: Long, writeOwner: Any): java.util.concurrent.CompletableFuture<PlayerOriginalControlFence> =
+        originalControlOperation { sequence ->
+            owner.requireOpen(); require(generation > 0)
+            val id = backend.playerOriginalId(owner.id, generation)
+            val current = org.json.JSONObject(backend.playerOriginalControls(owner.id, id, generation))
+            PlayerOriginalControlFence(owner, writeOwner, id, generation, sequence, buildOriginalFence(current, null, false, false)).also { trackedOriginalFence = it }
+        }
+
+    /** Compare a fresh exclusive-session read against the retained owned fence. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun refreshPlayerOriginal(previous: PlayerOriginalControlFence, explicitLevel: Boolean = false,
+        explicitMute: Boolean = false): java.util.concurrent.CompletableFuture<PlayerOriginalControlFence> =
+        originalControlOperation { sequence ->
+            previous.owner.requireOpen()
+            val current = org.json.JSONObject(backend.playerOriginalControls(previous.owner.id, previous.snapshotId, previous.attachmentGeneration))
+            val effective = trackedOriginalFence?.takeIf { it.owner === previous.owner && it.snapshotId == previous.snapshotId } ?: previous
+            PlayerOriginalControlFence(previous.owner, previous.writeOwner, previous.snapshotId, previous.attachmentGeneration, sequence,
+                buildOriginalFence(current, org.json.JSONObject(effective.expectedJson), explicitLevel, explicitMute)).also { trackedOriginalFence = it }
+        }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun currentPlayerOriginalFence(): PlayerOriginalControlFence? = trackedOriginalFence
+
+    private fun checkOriginalBeforeOwnedWrite(writeOwner: Any?): PlayerOriginalControlFence? {
+        val previous = trackedOriginalFence ?: return null
+        if (writeOwner == null || previous.writeOwner !== writeOwner) return null
+        return try {
+            val current = org.json.JSONObject(backend.playerOriginalControls(previous.owner.id, previous.snapshotId, previous.attachmentGeneration))
+            PlayerOriginalControlFence(previous.owner, previous.writeOwner, previous.snapshotId, previous.attachmentGeneration,
+                previous.writeSequence, buildOriginalFence(current, org.json.JSONObject(previous.expectedJson), false, false)).also { trackedOriginalFence = it }
+        } catch (_: Exception) { trackedOriginalFence = null; null }
+    }
+    private fun finishOriginalOwnedWrite(previous: PlayerOriginalControlFence?, level: Boolean, mute: Boolean) {
+        if (previous == null) return
+        try {
+            val current = org.json.JSONObject(backend.playerOriginalControls(previous.owner.id, previous.snapshotId, previous.attachmentGeneration))
+            trackedOriginalFence = PlayerOriginalControlFence(previous.owner, previous.writeOwner, previous.snapshotId, previous.attachmentGeneration,
+                playerWriteSequence.get(), buildOriginalFence(current, org.json.JSONObject(previous.expectedJson), false, false, level, mute))
+        } catch (_: Exception) { trackedOriginalFence = null }
+    }
+
+    /** Preserve a positively observed external change even if the value later returns. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun excludePlayerOriginalControls(level: Boolean, mute: Boolean) {
+        if (!level && !mute) return
+        synchronized(playerEnqueueLock) {
+            val sequence = playerWriteSequence.incrementAndGet()
+            val op = VolumeOp.Barrier(run = {
+                val prior = trackedOriginalFence ?: return@Barrier
+                val json = org.json.JSONObject(prior.expectedJson)
+                val routes = json.getJSONArray("controls")
+                for (index in 0 until routes.length()) {
+                    val route = routes.getJSONObject(index)
+                    if (level) {
+                        val channels = route.getJSONArray("channels")
+                        for (channel in 0 until channels.length()) channels.getJSONObject(channel).put("restore", false)
+                    }
+                    if (mute) route.put("restoreMute", false)
+                }
+                trackedOriginalFence = PlayerOriginalControlFence(prior.owner, prior.writeOwner, prior.snapshotId,
+                    prior.attachmentGeneration, sequence, json.toString())
+            }, cancel = {})
+            queue.submit(op)
+        }
+    }
+
+    /** Compare again and restore raw controls on the same serialized control worker. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun restorePlayerOriginal(fence: PlayerOriginalControlFence, expectedRevision: Long,
+        revisionCurrent: () -> Boolean): java.util.concurrent.CompletableFuture<PlayerControlRestoration> =
+        originalControlOperation { sequence ->
+            fence.owner.requireOpen(); require(expectedRevision >= 0)
+            check(sequence == fence.writeSequence && revisionCurrent()) { "Player original restoration fence changed" }
+            val result = org.json.JSONObject(backend.playerRestoreOriginal(fence.owner.id, fence.snapshotId,
+                fence.attachmentGeneration, fence.expectedJson))
+            check(revisionCurrent() && playerWriteSequence.get() == sequence) { "Player original restoration revision changed" }
+            val controls = ArrayList<PlayerControlRestoreEntry>()
+            fun status(value: String): PlayerControlRestoreStatus = when (value) {
+                "restored" -> PlayerControlRestoreStatus.RESTORED
+                "unchanged" -> PlayerControlRestoreStatus.UNCHANGED
+                "not_present" -> PlayerControlRestoreStatus.NOT_PRESENT
+                "external_change" -> PlayerControlRestoreStatus.EXTERNAL_CHANGE
+                "read_failed" -> PlayerControlRestoreStatus.READ_FAILED
+                "write_or_readback_failed" -> PlayerControlRestoreStatus.WRITE_OR_READBACK_FAILED
+                else -> PlayerControlRestoreStatus.UNAVAILABLE_OR_EXCLUDED
+            }
+            val routes = result.getJSONArray("controls")
+            for (index in 0 until routes.length()) {
+                val route = routes.getJSONObject(index); val entries = route.getJSONArray("channels")
+                val protocol = route.getString("protocol"); val intf = route.getInt("interface"); val unit = route.getInt("unit")
+                for (channel in 0 until entries.length()) {
+                    val item = entries.getJSONObject(channel)
+                    controls.add(PlayerControlRestoreEntry(PlayerControlAddress(protocol, intf, unit, route.getInt("volumeSelector"), item.getInt("channel")), status(item.getString("status"))))
+                }
+                controls.add(PlayerControlRestoreEntry(PlayerControlAddress(protocol, intf, unit, route.getInt("muteSelector"),
+                    if (route.isNull("muteChannel")) null else route.getInt("muteChannel")), status(route.getString("muteStatus"))))
+            }
+            PlayerControlRestoration(controls, result.optBoolean("captureCapacityExceeded", true), result.optBoolean("topologyCovered", false))
+        }
+
+    private fun <T> originalControlOperation(block: (Long) -> T): java.util.concurrent.CompletableFuture<T> {
+        val future = java.util.concurrent.CompletableFuture<T>()
+        synchronized(playerEnqueueLock) {
+            val sequence = playerWriteSequence.get()
+            val op = VolumeOp.Barrier(run = {
+                if (!future.isDone) try {
+                    val value = synchronized(deviceLock) {
+                        checkOpen(); check(playerWriteSequence.get() == sequence) { "Player control fence changed" }
+                        block(sequence).also { check(playerWriteSequence.get() == sequence) { "Player control fence changed" } }
+                    }
+                    future.complete(value)
+                } catch (failure: Throwable) { future.completeExceptionally(failure) }
+            }, cancel = { future.completeExceptionally(DacException(DacErrorCode.INVALID_STATE, "Player original control operation cancelled")) })
+            try { queue.submit(op) } catch (failure: Throwable) { future.completeExceptionally(failure) }
+        }
+        return future
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun readPlayerBoundary(ownerToken: Any, sequence: Long): java.util.concurrent.CompletableFuture<PlayerVolumeBoundary> {
+        val future = java.util.concurrent.CompletableFuture<PlayerVolumeBoundary>()
+        synchronized(playerEnqueueLock) {
+        val begin = playerWriteSequence.get()
+        val op = VolumeOp.Barrier(run = {
+            if (!future.isDone) try {
+                val observed = refresh()
+                future.complete(PlayerVolumeBoundary(ownerToken, sequence, begin, playerWriteSequence.get(), observed,
+                    lastPlayerLevelWrite, lastPlayerMuteWrite))
+            } catch (failure: Throwable) { future.completeExceptionally(failure) }
+        }, cancel = { future.completeExceptionally(DacException(DacErrorCode.INVALID_STATE, "volume boundary was cancelled")) })
+        try { queue.submit(op) } catch (failure: Throwable) { future.completeExceptionally(failure) }
+        }
+        return future
+    }
+
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun playerWriteSequence(): Long = playerWriteSequence.get()
+
+    /** Invalidate an in-flight Player fence when intent changes without a physical write. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun invalidatePlayerFence() { synchronized(playerEnqueueLock) { playerWriteSequence.incrementAndGet() } }
+
+    /** Apply a fenced Player intent on the serialized worker, without dropping queued writes. */
+    @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+    public fun applyPlayerBoundary(owner: Any, intentSequence: Long, expectedSequence: Long, expectedState: VolumeState, db: Double,
+        muted: Boolean?): java.util.concurrent.CompletableFuture<PlayerVolumeBoundary> {
+        require(db.isFinite() && db in range.minDb..range.maxDb)
+        val future = java.util.concurrent.CompletableFuture<PlayerVolumeBoundary>()
+        synchronized(playerEnqueueLock) {
+            if (playerWriteSequence.get() != expectedSequence) {
+                future.completeExceptionally(DacException(DacErrorCode.INVALID_STATE, "volume intent fence changed"))
+                return future
+            }
+            val tagged = origin(owner, intentSequence)
+            val op = VolumeOp.Barrier(run = {
+                if (!future.isDone) try {
+                    val state = synchronized(deviceLock) {
+                        checkOpen()
+                        val checkedOriginal = checkOriginalBeforeOwnedWrite(owner)
+                        if (playerWriteSequence.get() != tagged.enqueueSequence) throw DacException(DacErrorCode.INVALID_STATE, "volume intent fence changed")
+                        var value = backend.get()
+                        if (kotlin.math.abs(value.db - expectedState.db) > range.resDb.coerceAtLeast(0.01) || value.muted != expectedState.muted)
+                            throw DacException(DacErrorCode.VOLUME_UNAVAILABLE, "hardware level changed after boundary readback")
+                        if (kotlin.math.abs(value.db - db) > range.resDb.coerceAtLeast(0.01)) value = backend.setDb(db)
+                        if (muted != null && hasMute && value.muted != muted) backend.setMute(muted)
+                        val confirmed = backend.get()
+                        if (playerWriteSequence.get() != tagged.enqueueSequence || kotlin.math.abs(confirmed.db - db) > range.resDb.coerceAtLeast(0.01) ||
+                            muted != null && hasMute && confirmed.muted != muted)
+                            throw DacException(DacErrorCode.VOLUME_UNAVAILABLE, "volume intent could not be confirmed")
+                        finishOriginalOwnedWrite(checkedOriginal, true, muted != null && hasMute)
+                        confirmed
+                    }
+                    recordPlayerWrite(VolumeOp.SetDb(db, tagged), state, null)
+                    if (muted != null && hasMute) recordPlayerWrite(VolumeOp.SetMute(muted, tagged), state, null)
+                    mutableState.value = state
+                    future.complete(PlayerVolumeBoundary(owner, intentSequence, tagged.enqueueSequence, tagged.enqueueSequence, state,
+                        lastPlayerLevelWrite, lastPlayerMuteWrite))
+                } catch (failure: Throwable) {
+                    recordPlayerWrite(VolumeOp.SetDb(db, tagged), null, failure)
+                    future.completeExceptionally(failure)
+                }
+            }, cancel = { future.completeExceptionally(DacException(DacErrorCode.INVALID_STATE, "volume intent cancelled")) })
+            try { queue.submit(op) } catch (failure: Throwable) { future.completeExceptionally(failure) }
+        }
+        return future
+    }
+
+    /** Apply a retained logical level before a newly opened session is exposed to playback. */
+    @JvmSynthetic
+    public fun applyInitialHandoff(db: Double, muted: Boolean?): VolumeState = synchronized(deviceLock) {
+        require(db.isFinite() && db in range.minDb..range.maxDb)
+        checkOpen()
+        queue.clear()
+        var state = backend.get()
+        if (kotlin.math.abs(state.db - db) > range.resDb.coerceAtLeast(0.01)) state = backend.setDb(db)
+        if (muted != null && hasMute && state.muted != muted) state = backend.setMute(muted)
+        state = backend.get()
+        mutableState.value = state
+        state
     }
 
     /**
@@ -284,6 +540,7 @@ public class DacVolume internal constructor(
             repeat(op.count - 1) { result = backend.step(op.direction, op.steps) }
             result
         }
+        is VolumeOp.Barrier -> error("barrier cannot be applied as a volume write")
     }
 
     public companion object {
@@ -350,3 +607,35 @@ internal fun sessionDeviceEvent(type: Int, a: Long, b: Double, message: String?,
  */
 internal fun unknownLevel(range: VolumeRange): VolumeState =
     VolumeState(db = range.maxDb, fraction = 1.0, muted = null)
+private fun buildOriginalFence(current: org.json.JSONObject, previous: org.json.JSONObject?, explicitLevel: Boolean, explicitMute: Boolean,
+    ownedLevelWrite: Boolean = false, ownedMuteWrite: Boolean = false): String {
+    val routes = current.getJSONArray("controls")
+    require(routes.length() <= 32)
+    val oldRoutes = previous?.optJSONArray("controls")
+    fun routeKey(route: org.json.JSONObject): String = "${route.getInt("interface")}:${route.getInt("unit")}:${route.getString("protocol")}:${route.optInt("volumeSelector", -1)}:${route.optInt("muteSelector", -1)}:${route.opt("muteChannel")}:${route.opt("ranges") }"
+    val prior = HashMap<String, org.json.JSONObject>()
+    if (oldRoutes != null) for (index in 0 until oldRoutes.length()) oldRoutes.getJSONObject(index).let { prior[routeKey(it)] = it }
+    for (index in 0 until routes.length()) {
+        val route = routes.getJSONObject(index)
+        val old = prior[routeKey(route)]
+        val topology = route.optBoolean("topologyMatches", false)
+        val oldChannels = old?.optJSONArray("channels")
+        val channels = route.getJSONArray("channels")
+        require(channels.length() <= 32)
+        for (channelIndex in 0 until channels.length()) {
+            val channel = channels.getJSONObject(channelIndex)
+            val number = channel.getInt("channel")
+            val oldChannel = if (oldChannels == null) null else (0 until oldChannels.length()).asSequence()
+                .map(oldChannels::getJSONObject).firstOrNull { it.getInt("channel") == number }
+            val known = topology && channel.optBoolean("originalKnown", false) && !channel.isNull("currentRaw")
+            val unchanged = oldChannel != null && oldChannel.optBoolean("restore", false) && !oldChannel.isNull("currentRaw") &&
+                oldChannel.getInt("currentRaw") == channel.optInt("currentRaw", Int.MIN_VALUE)
+            channel.put("restore", known && (previous == null || explicitLevel || unchanged || ownedLevelWrite && oldChannel?.optBoolean("restore", false) == true))
+        }
+        val muteKnown = topology && route.optBoolean("originalMuteKnown", false) && !route.isNull("currentMute")
+        val muteUnchanged = old != null && old.optBoolean("restoreMute", false) && !old.isNull("currentMute") &&
+            old.getBoolean("currentMute") == route.optBoolean("currentMute")
+        route.put("restoreMute", muteKnown && (previous == null || explicitMute || muteUnchanged || ownedMuteWrite && old?.optBoolean("restoreMute", false) == true))
+    }
+    return current.toString().also { require(it.length <= 65_536) }
+}

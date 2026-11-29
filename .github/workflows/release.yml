@@ -25,7 +25,7 @@ on:
         required: false
         type: string
       skip_package:
-        description: Skip both Android Maven uploads if GitHub Packages already has this version
+        description: Skip all Android Maven uploads if GitHub Packages already has this version
         required: false
         type: boolean
         default: false
@@ -54,6 +54,7 @@ jobs:
       packages: read
     outputs:
       version: ${{ steps.source.outputs.version }}
+      profile: ${{ steps.source.outputs.profile }}
       commit: ${{ steps.source.outputs.commit }}
       recovered: ${{ steps.source.outputs.recovered }}
       source_run_id: ${{ steps.source.outputs.source_run_id }}
@@ -138,6 +139,7 @@ jobs:
     with:
       source_sha: ${{ needs.prepare.outputs.commit }}
       version: ${{ needs.prepare.outputs.version }}
+      profile: ${{ needs.prepare.outputs.profile }}
       reservation_run_id: ${{ needs.prepare.outputs.reservation_run_id }}
     permissions:
       contents: read
@@ -250,11 +252,14 @@ jobs:
           echo 'distributionSha256Sum=17f277867f6914d61b1aa02efab1ba7bb439ad652ca485cd8ca6842fccec6e43' >> android/gradle/wrapper/gradle-wrapper.properties
       - name: Install Rust and Android toolchains
         run: |
+          sudo apt-get update
+          sudo apt-get install --yes patch
+          case "$(patch --version | sed -n '1p')" in 'GNU patch 2.7.6'|'GNU patch 2.8') ;; *) echo "Unsupported GNU patch version"; exit 1 ;; esac
           rustup toolchain install 1.91.1 --profile minimal
           rustup default 1.91.1
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" "platforms;android-36" "build-tools;36.0.0"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Cache cargo-ndk
         id: cargo-ndk
@@ -282,10 +287,14 @@ jobs:
           umask 077
           printf '%s' "$VALIDATOR_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/usbdac-validator.jks"
           echo "VALIDATOR_KEYSTORE=$RUNNER_TEMP/usbdac-validator.jks" >> "$GITHUB_ENV"
+
+      - name: Check selected-source validator build prerequisites
+        run: python3 -I .github/scripts/playback_build_inputs.py --validator
       - name: Build and verify the validator APK
         working-directory: android
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_PROFILE: ${{ needs.prepare.outputs.profile }}
           SOURCE_SHA: ${{ needs.prepare.outputs.commit }}
           VALIDATOR_KEYSTORE_PASSWORD: ${{ secrets.VALIDATOR_KEYSTORE_PASSWORD }}
           VALIDATOR_CERT_SHA256: 2989c5a437b291934721da53a4ed68a7860679c5e0d2831bfaca74253a46588e
@@ -341,6 +350,7 @@ jobs:
       - name: Verify and record the immutable gate payload
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_PROFILE: ${{ needs.prepare.outputs.profile }}
           SOURCE_SHA: ${{ needs.prepare.outputs.commit }}
           WORKFLOW_SHA: ${{ github.sha }}
           SOURCE_RUN_ID: ${{ github.run_id }}
@@ -361,7 +371,7 @@ jobs:
           MAC_VALIDATOR_ATTEMPT: ${{ needs.mac-validator.outputs.artifact_attempt }}
           VALIDATOR: ${{ needs.prepare.outputs.validator }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I .github/scripts/release_artifact.py seal release-payload --version "$VERSION" --receipt gate-receipt/receipt.json
+        run: python3 -I .github/scripts/release_artifact.py seal release-payload --version "$VERSION" --profile "$RELEASE_PROFILE" --receipt gate-receipt/receipt.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
@@ -390,6 +400,7 @@ jobs:
       actions: read
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_PROFILE: ${{ needs.prepare.outputs.profile }}
       SOURCE_SHA: ${{ needs.prepare.outputs.commit }}
       WORKFLOW_SHA: ${{ needs.prepare.outputs.workflow_sha || github.sha }}
       SOURCE_RUN_ID: ${{ needs.prepare.outputs.source_run_id || github.run_id }}
@@ -434,7 +445,7 @@ jobs:
           artifact-ids: ${{ env.RECEIPT_ID }}
           path: gate-receipt
       - name: Verify gate receipt and payload
-        run: python3 -I .github/scripts/release_artifact.py check-receipt release-payload --version "$VERSION" --receipt gate-receipt/receipt.json
+        run: python3 -I .github/scripts/release_artifact.py check-receipt release-payload --version "$VERSION" --profile "$RELEASE_PROFILE" --receipt gate-receipt/receipt.json
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -492,7 +503,7 @@ jobs:
           set -euo pipefail
           mkdir release-assets
           cp release-payload/assets/* release-payload/crates/*.crate release-payload/manifest.json gate-receipt/receipt.json release-assets/
-          for artifact in usbdac usbdac-media3; do
+          for artifact in $(python3 -c 'import sys; sys.path.insert(0,".github/scripts"); from release_inventory import coordinates; print(" ".join(coordinates(sys.argv[1])[0]))' "$RELEASE_PROFILE"); do
             cp release-payload/maven/dev/usbdac/"$artifact"/"$VERSION"/* release-assets/
           done
           if [ "$VALIDATOR" = true ]; then

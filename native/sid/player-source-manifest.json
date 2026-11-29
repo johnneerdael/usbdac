@@ -1,0 +1,2506 @@
+{
+  "generated": {},
+  "generated_payloads": {
+    "Makefile.in": {
+      "sha256": "f6683ec77ffa7f533457db5cc4e263c3842cf02c3b1188f462142903f9349959",
+      "size": 131747
+    },
+    "aclocal.m4": {
+      "sha256": "8ac74525f270ef78e38cb5e36c086079c07da892156db93ae395d49e3cb129a0",
+      "size": 63288
+    },
+    "build-aux/compile": {
+      "sha256": "92ed7feeda61ad958dc3c4cc4efd724e1414482f1cad60b74b09e0633a93dfd6",
+      "size": 8064
+    },
+    "build-aux/config.guess": {
+      "sha256": "50205cf3ec5c7615b17f937a0a57babf4ec5cd0aade3d7b3cccbe5f1bf91a7ef",
+      "size": 50850
+    },
+    "build-aux/config.sub": {
+      "sha256": "26b852f75a637448360a956931439f7e818bf63150eaadb9b85484347628d1fd",
+      "size": 39943
+    },
+    "build-aux/depcomp": {
+      "sha256": "ac3ae010382a83144ff6ec1a4c368a3f16a14ea2b12751aa73ddfb548d931574",
+      "size": 23700
+    },
+    "build-aux/install-sh": {
+      "sha256": "776876b3909b096439109a4c7642eb0f9100f6ba3fb42fa93d05351e50a0a7ef",
+      "size": 15442
+    },
+    "build-aux/ltmain.sh": {
+      "sha256": "1473fd999be7bb9a36d9d6eeac9fbfe4ed63902fc8c0a64c722559da4a46da95",
+      "size": 343548
+    },
+    "build-aux/missing": {
+      "sha256": "4f17c4a66ec5b8000d44573a576f6b5d9c0c84848e8fd1286f84a52f439db4e9",
+      "size": 7733
+    },
+    "build-aux/test-driver": {
+      "sha256": "f5031431dfc824ee2f012950aef35530e5acf3eb412421c8050662b616deaded",
+      "size": 5220
+    },
+    "configure": {
+      "sha256": "016768d6ff4efc2b2aa2cacb9f81e395637a9a166080ca628dee3f9c49a924f9",
+      "size": 832130
+    },
+    "src/poweron.bin": {
+      "sha256": "dcb750bd025598645b89d8fc2840eaa809d0c662bbbf77aa6965442a2d3113fb",
+      "size": 1777
+    },
+    "src/psiddrv.a65": {
+      "sha256": "d3a86796a3f8328d92fd90b1dbf7bf1e55d5eeb29c5fcfae006a66f14b2d7039",
+      "size": 4839
+    },
+    "src/psiddrv.bin": {
+      "sha256": "e3e9c53867a2af69ad0654aafe50a2a006fb77a98470598e6b1142f2acc088c7",
+      "size": 1740
+    },
+    "tests/Makefile.in": {
+      "sha256": "1201be8636835bf035494c917bde3df66cbc93bc6a56be362c5920ae8e86d982",
+      "size": 37330
+    }
+  },
+  "invocation": "python3 tools/sanitize-player.py PRIVATE_RELEASE OUTPUT_TAR OUTPUT_MANIFEST",
+  "members": {
+    "AUTHORS.md": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "3fec87a106ca1e325540b5718e37438b2298b57099ca6b87f2eddb4e7888a4be",
+      "original_size": 2393,
+      "reason": "upstream corresponding source",
+      "result_sha256": "3fec87a106ca1e325540b5718e37438b2298b57099ca6b87f2eddb4e7888a4be",
+      "result_size": 2393
+    },
+    "COPYING": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "original_size": 18092,
+      "reason": "upstream corresponding source",
+      "result_sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "result_size": 18092
+    },
+    "Doxyfile.in": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "d0556ecfda09973ffac5717f9448080c8ac8a60c9b79c668adacbda6c5eae72d",
+      "original_size": 110636,
+      "reason": "remove unsupported loader/build/test references",
+      "result_sha256": "d8012ff167ed529ff112a69b02a6f4a1ac0dbc905178fbca4e20953281919be6",
+      "result_size": 110577
+    },
+    "Makefile.am": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "6f9293b09b47c303dfe46fa29cea2375e6efcbfae8c4e1b190e6032e0f479828",
+      "original_size": 10108,
+      "reason": "remove unsupported loader/build/test references",
+      "result_sha256": "f0dad7a74d3924d43adf1d2d08917a98818f0ad9bf2fa518ccaf2e9afa325b92",
+      "result_size": 7664
+    },
+    "Makefile.in": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "0aa18475f407717d1beb6c970028b49de126aa0a6ea23206e2840ed8253e34bf",
+      "original_size": 164247,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "f6683ec77ffa7f533457db5cc4e263c3842cf02c3b1188f462142903f9349959",
+      "result_size": 131747
+    },
+    "NEWS.md": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "f8ae69cb87a59666991f1bc535650fc05872a11c463d5a2a9ba9584971ddc2ce",
+      "original_size": 18743,
+      "reason": "upstream corresponding source",
+      "result_sha256": "f8ae69cb87a59666991f1bc535650fc05872a11c463d5a2a9ba9584971ddc2ce",
+      "result_size": 18743
+    },
+    "README.md": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "4efe4099e883a565df5113d30dcc89288a8fa19b02e77235e915ea3190ad2867",
+      "original_size": 3269,
+      "reason": "upstream corresponding source",
+      "result_sha256": "4efe4099e883a565df5113d30dcc89288a8fa19b02e77235e915ea3190ad2867",
+      "result_size": 3269
+    },
+    "TODO": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "974564161e9938d4bc6270adad33764298b59c5adb6db128ae691461617139fb",
+      "original_size": 229,
+      "reason": "upstream corresponding source",
+      "result_sha256": "974564161e9938d4bc6270adad33764298b59c5adb6db128ae691461617139fb",
+      "result_size": 229
+    },
+    "aclocal.m4": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "23700a7a552060780010c1bc480616df1ef832bccbfc061b5e2e5790636dc236",
+      "original_size": 56462,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "8ac74525f270ef78e38cb5e36c086079c07da892156db93ae395d49e3cb129a0",
+      "result_size": 63288
+    },
+    "build-aux": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "build-aux/compile": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "c207b390aac6323062b982214a6c63448e53e6911107993abe96f35fe7a30a18",
+      "original_size": 7400,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "92ed7feeda61ad958dc3c4cc4efd724e1414482f1cad60b74b09e0633a93dfd6",
+      "result_size": 8064
+    },
+    "build-aux/config.guess": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "cf610daf8afdedbf2110abd79bdd4121d59080cab5ec46deaf67f97273bb6bda",
+      "original_size": 49482,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "50205cf3ec5c7615b17f937a0a57babf4ec5cd0aade3d7b3cccbe5f1bf91a7ef",
+      "result_size": 50850
+    },
+    "build-aux/config.sub": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "deb02c26f43b2ea64276c9ede77ec0f53d08e6256710f3c0a12275712085c348",
+      "original_size": 35406,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "26b852f75a637448360a956931439f7e818bf63150eaadb9b85484347628d1fd",
+      "result_size": 39943
+    },
+    "build-aux/depcomp": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "e44b49f71b265788187993090027193a6cd2b4718f9aa7be34412f537bce6873",
+      "original_size": 23568,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "ac3ae010382a83144ff6ec1a4c368a3f16a14ea2b12751aa73ddfb548d931574",
+      "result_size": 23700
+    },
+    "build-aux/install-sh": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "3d7488bebd0cfc9b5c440c55d5b44f1c6e2e3d3e19894821bae4a27f9307f1d2",
+      "original_size": 15358,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "776876b3909b096439109a4c7642eb0f9100f6ba3fb42fa93d05351e50a0a7ef",
+      "result_size": 15442
+    },
+    "build-aux/ltmain.sh": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "579a1445e6a9a8b0809a44aa9f908387d4a43a2a440c9b84ea979f2b4f17816c",
+      "original_size": 333053,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "1473fd999be7bb9a36d9d6eeac9fbfe4ed63902fc8c0a64c722559da4a46da95",
+      "result_size": 343548
+    },
+    "build-aux/missing": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "a9865db4f39574ff128c0312c367f070d20f81847817021ecce95fd70a610c9d",
+      "original_size": 6878,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "4f17c4a66ec5b8000d44573a576f6b5d9c0c84848e8fd1286f84a52f439db4e9",
+      "result_size": 7733
+    },
+    "build-aux/test-driver": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "08ff8986c3a0ce8bf32d25ec7e4752ffbce9c89589f018836c97a08b6573ac2c",
+      "original_size": 4879,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "f5031431dfc824ee2f012950aef35530e5acf3eb412421c8050662b616deaded",
+      "result_size": 5220
+    },
+    "configure": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "3f08cfa40695d5fbca73d32c9e5989dbe6239a61f2463d00bb47df86ce7c8fed",
+      "original_size": 773165,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "016768d6ff4efc2b2aa2cacb9f81e395637a9a166080ca628dee3f9c49a924f9",
+      "result_size": 832130
+    },
+    "configure.ac": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "71dea73308ed4b7bfb0143e07c5b93d9671a4b33c7e4d3eba098b5dea6defe34",
+      "original_size": 9340,
+      "reason": "remove deleted hardware macro directory",
+      "result_sha256": "cc712eb6957dcad7b670088eb1008de46afc5a0156ba513cd7e63d87ea9513dc",
+      "result_size": 9303
+    },
+    "docs": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "docs/mainpage.dox": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "6c656f4dcb5c5a28bfd83eeb4b9c0fa6d78e4a381f60315e9a34c6aca97096af",
+      "original_size": 1978,
+      "reason": "upstream corresponding source",
+      "result_sha256": "6c656f4dcb5c5a28bfd83eeb4b9c0fa6d78e4a381f60315e9a34c6aca97096af",
+      "result_size": 1978
+    },
+    "libsidplayfp.pc.in": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "56bc6d5909f832734a49f69dea3d03436517078afd3e9aeeb4b320bc35343e7a",
+      "original_size": 309,
+      "reason": "upstream corresponding source",
+      "result_sha256": "56bc6d5909f832734a49f69dea3d03436517078afd3e9aeeb4b320bc35343e7a",
+      "result_size": 309
+    },
+    "libstilview.pc.in": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "384d03779e6df63aea5d4e755a5f85e55296ba69381fb79e837b87ba1ec47c86",
+      "original_size": 212,
+      "reason": "upstream corresponding source",
+      "result_sha256": "384d03779e6df63aea5d4e755a5f85e55296ba69381fb79e837b87ba1ec47c86",
+      "result_size": 212
+    },
+    "m4": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "m4/ax_append_compile_flags.m4": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "ecbcac20f9872c57e7615d57874b3798b809288a48602b790b2977446e272323",
+      "original_size": 1765,
+      "reason": "upstream corresponding source",
+      "result_sha256": "ecbcac20f9872c57e7615d57874b3798b809288a48602b790b2977446e272323",
+      "result_size": 1765
+    },
+    "m4/ax_append_flag.m4": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "392cb0e965351b1d6a9847cf165dc4092fb1853fd63dbe010ac8b21c286f5e16",
+      "original_size": 1552,
+      "reason": "upstream corresponding source",
+      "result_sha256": "392cb0e965351b1d6a9847cf165dc4092fb1853fd63dbe010ac8b21c286f5e16",
+      "result_size": 1552
+    },
+    "m4/ax_check_compile_flag.m4": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "be21ce9e7bdc5826e00709d4163cd7bf46faff8a0fae3fcfa86b1ee17a18ea6e",
+      "original_size": 2480,
+      "reason": "upstream corresponding source",
+      "result_sha256": "be21ce9e7bdc5826e00709d4163cd7bf46faff8a0fae3fcfa86b1ee17a18ea6e",
+      "result_size": 2480
+    },
+    "m4/ax_cxx_compile_stdcxx.m4": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "8eda66b2f8ae37847e1890cf5d26beea988a5638487ef0eab9d4f489d294e9d4",
+      "original_size": 23061,
+      "reason": "upstream corresponding source",
+      "result_sha256": "8eda66b2f8ae37847e1890cf5d26beea988a5638487ef0eab9d4f489d294e9d4",
+      "result_size": 23061
+    },
+    "m4/ax_pthread.m4": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "4fa6c352f1fb33147947ead61f9b12537f3d146ce068c003552d3b9582a7a406",
+      "original_size": 22556,
+      "reason": "upstream corresponding source",
+      "result_sha256": "4fa6c352f1fb33147947ead61f9b12537f3d146ce068c003552d3b9582a7a406",
+      "result_size": 22556
+    },
+    "m4/ax_require_defined.m4": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "d870b21e817747c6a61a9dd72e06ea45f87e012c7a1a9aa5ff90cd3af89b3774",
+      "original_size": 1218,
+      "reason": "upstream corresponding source",
+      "result_sha256": "d870b21e817747c6a61a9dd72e06ea45f87e012c7a1a9aa5ff90cd3af89b3774",
+      "result_size": 1218
+    },
+    "m4/libtool.m4": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "38a99c1d5072c1e0e1f45da415d39143d529b1052b73a60477e1bd6badf7e99f",
+      "original_size": 308138,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "3ab7a300db14a3aa7d1986dcec78ec21fbaaea614ca7d82c2f39a73ba0552c4a",
+      "result_size": 324139
+    },
+    "m4/ltoptions.m4": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "f3d4ed0426501308028dd7690cf343cb280479d637a2ebee6c289ec2e708df3b",
+      "original_size": 14525,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "2b725d300784a63d5e71aaeac011e11b5b22f6f6017c29967085447632a7e0ae",
+      "result_size": 17520
+    },
+    "m4/ltsugar.m4": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "0896f153a5a40546566028a4272642ae291532f3e65c25fcae950c8812b8c265",
+      "original_size": 4395,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "8a19df00dbbbb911d0e633d88e53c1bdce4b722469d43a105ed2d77e8a7b4dd8",
+      "result_size": 4395
+    },
+    "m4/ltversion.m4": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "2a6baf40b64f34234e0b76c7ff62b01a1f6bbf60089f4f74506b49f800ffaf9e",
+      "original_size": 714,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "0275a2fb0b5f0cf402a9e03bfa99722da9f603ca03d81ba911ae7573558577dc",
+      "result_size": 714
+    },
+    "m4/lt~obsolete.m4": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "8533006830e1ea9625fc5e4c060e653eedf9d5464a9b2f5f494244ee272e2e2f",
+      "original_size": 6151,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "e35bdbd17dcd0216a2b8a6148ffb5edb941e27f8f90eba8ba7c520043821af4e",
+      "result_size": 6151
+    },
+    "src": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/Event.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "d0464fadfaaa5f194e6dd552df198af3a4bf17db026acd19858ee4356eb05892",
+      "original_size": 1934,
+      "reason": "upstream corresponding source",
+      "result_sha256": "d0464fadfaaa5f194e6dd552df198af3a4bf17db026acd19858ee4356eb05892",
+      "result_size": 1934
+    },
+    "src/EventCallback.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "ad5632d56cb79cb6a264e541142135a385041611cda8619e0f71497676d55abf",
+      "original_size": 1782,
+      "reason": "upstream corresponding source",
+      "result_sha256": "ad5632d56cb79cb6a264e541142135a385041611cda8619e0f71497676d55abf",
+      "result_size": 1782
+    },
+    "src/EventScheduler.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "6aec97bf26f4c4300668a94bfa5eb2a396d22189b68b2873db5c771d8f2cd204",
+      "original_size": 1576,
+      "reason": "upstream corresponding source",
+      "result_sha256": "6aec97bf26f4c4300668a94bfa5eb2a396d22189b68b2873db5c771d8f2cd204",
+      "result_size": 1576
+    },
+    "src/EventScheduler.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "0b672882e3d0f61c8fa030120ca6e16ea784e3aa23a33fc3c1580293613dea98",
+      "original_size": 4828,
+      "reason": "upstream corresponding source",
+      "result_sha256": "0b672882e3d0f61c8fa030120ca6e16ea784e3aa23a33fc3c1580293613dea98",
+      "result_size": 4828
+    },
+    "src/SidInfoImpl.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "5ed5fd3e6b752864370de2eb973d304f2ce7f9f9ae4973f4907ebbb0e53154db",
+      "original_size": 3393,
+      "reason": "upstream corresponding source",
+      "result_sha256": "5ed5fd3e6b752864370de2eb973d304f2ce7f9f9ae4973f4907ebbb0e53154db",
+      "result_size": 3393
+    },
+    "src/builders": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder": {
+      "action": "remove",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/driver": {
+      "action": "remove",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/driver/docs": {
+      "action": "remove",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/driver/docs/mainpage.dox": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "2d9bbbf3e8b3ac0fd1e1b4b93b6a01ee914f97bfd68c52a01d16100cf9aef3db",
+      "original_size": 1074,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/driver/exSID.c": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "f554c26a256bec93436c9f733eb7f1dad4c6fefbb1a74158bc3de7e3cb0aa26e",
+      "original_size": 27538,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/driver/exSID.h": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "2438acadeb921377b38d45ab588f3b5f8cda78d4545b1709a542b27d1282b5d3",
+      "original_size": 2310,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/driver/exSID_defs.h": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "14809100de820aa24fd63faf07e822d1feaf87e1035f174385bac9fdd2d92207",
+      "original_size": 4682,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/driver/exSID_ftdiwrap.c": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "9548ee90ad3e7f396f94cbc485a375c14556f7cee0f95366f1d36e766c9b1e04",
+      "original_size": 8670,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/driver/exSID_ftdiwrap.h": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "d174cba17bea2e7dbc60422464ba60c3c915e2f25ad79ef282129398f24317d9",
+      "original_size": 2775,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/driver/m4": {
+      "action": "remove",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/driver/m4/ax_pthread.m4": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "4fa6c352f1fb33147947ead61f9b12537f3d146ce068c003552d3b9582a7a406",
+      "original_size": 22556,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/exsid-builder.cpp": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "dbdf0f94685d63d17fc5d40d6dd8ab353104b80a692b08d0f388b3842ff00fe8",
+      "original_size": 2118,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/exsid-emu.cpp": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "9583bdf25a7702faadcb93aa96c84665cb2cfb9409a136a438f0d070779089b0",
+      "original_size": 4156,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/exsid-emu.h": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "2e63c998e21da671edf28835a7bce5bc59f0c66b16f2567fff075c749d515a22",
+      "original_size": 2278,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/exsid-builder/exsid.h": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "35acf119820a111a243eae4a108941da8db9462915c1aa2254b938f6b2325d5f",
+      "original_size": 1290,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/residfp-builder": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/residfp-builder/residfp-builder.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "108f1a33bd85cc059ae1962306862a2bdff30ef346133245667fc7b65bb9b21a",
+      "original_size": 4630,
+      "reason": "upstream corresponding source",
+      "result_sha256": "108f1a33bd85cc059ae1962306862a2bdff30ef346133245667fc7b65bb9b21a",
+      "result_size": 4630
+    },
+    "src/builders/residfp-builder/residfp-emu.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "7cd6400dd6e965cf40091755bdc3e3c24cb608e781116f3ab1ec60f83182b5c6",
+      "original_size": 4611,
+      "reason": "upstream corresponding source",
+      "result_sha256": "7cd6400dd6e965cf40091755bdc3e3c24cb608e781116f3ab1ec60f83182b5c6",
+      "result_size": 4611
+    },
+    "src/builders/residfp-builder/residfp-emu.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "9d70a9b11e64042a81801b3c32620889a707aea86cdb67620eb2aa2f77c598fd",
+      "original_size": 2815,
+      "reason": "upstream corresponding source",
+      "result_sha256": "9d70a9b11e64042a81801b3c32620889a707aea86cdb67620eb2aa2f77c598fd",
+      "result_size": 2815
+    },
+    "src/builders/residfp-builder/residfp.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "8b67a1c29618584d0e43c579a567171f99628c3796760874c8a527a1c2f66c1d",
+      "original_size": 3341,
+      "reason": "upstream corresponding source",
+      "result_sha256": "8b67a1c29618584d0e43c579a567171f99628c3796760874c8a527a1c2f66c1d",
+      "result_size": 3341
+    },
+    "src/builders/sidlite-builder": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/sidlite-builder/sidlite": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/sidlite-builder/sidlite-builder.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "84b5a19ea353edb88ad4dd2c5aff57beca09386822839a9081334f8d10b711fa",
+      "original_size": 2633,
+      "reason": "upstream corresponding source",
+      "result_sha256": "84b5a19ea353edb88ad4dd2c5aff57beca09386822839a9081334f8d10b711fa",
+      "result_size": 2633
+    },
+    "src/builders/sidlite-builder/sidlite-emu.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "c7320419e47629e910a69ab9dea16bf22be148dd3a6d6f6037e9731b97c593e1",
+      "original_size": 3697,
+      "reason": "upstream corresponding source",
+      "result_sha256": "c7320419e47629e910a69ab9dea16bf22be148dd3a6d6f6037e9731b97c593e1",
+      "result_size": 3697
+    },
+    "src/builders/sidlite-builder/sidlite-emu.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "12fc5b42d1940abb1ac9122a279246d7fc14256db224ece9462d184e3c0fa38f",
+      "original_size": 1884,
+      "reason": "upstream corresponding source",
+      "result_sha256": "12fc5b42d1940abb1ac9122a279246d7fc14256db224ece9462d184e3c0fa38f",
+      "result_size": 1884
+    },
+    "src/builders/sidlite-builder/sidlite.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "eca6f14fa2db777757d3972941bf8bd7b43cd7744fd3d032a78a318154243682",
+      "original_size": 1398,
+      "reason": "upstream corresponding source",
+      "result_sha256": "eca6f14fa2db777757d3972941bf8bd7b43cd7744fd3d032a78a318154243682",
+      "result_size": 1398
+    },
+    "src/builders/sidlite-builder/sidlite/ADSR.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "4d4bb3c52991b1522562c45b899159b208a86a2fea1e3c61180e948039343ef0",
+      "original_size": 5325,
+      "reason": "upstream corresponding source",
+      "result_sha256": "4d4bb3c52991b1522562c45b899159b208a86a2fea1e3c61180e948039343ef0",
+      "result_size": 5325
+    },
+    "src/builders/sidlite-builder/sidlite/ADSR.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "bc8338842c4ce0e314eedc94bd17a0540d2a97c7841033305c2123ac5d886ca0",
+      "original_size": 1391,
+      "reason": "upstream corresponding source",
+      "result_sha256": "bc8338842c4ce0e314eedc94bd17a0540d2a97c7841033305c2123ac5d886ca0",
+      "result_size": 1391
+    },
+    "src/builders/sidlite-builder/sidlite/Filter.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "2fe02aeea08242bc7d1693c3b827b7957276449a63f1db45589fc43363056040",
+      "original_size": 9186,
+      "reason": "upstream corresponding source",
+      "result_sha256": "2fe02aeea08242bc7d1693c3b827b7957276449a63f1db45589fc43363056040",
+      "result_size": 9186
+    },
+    "src/builders/sidlite-builder/sidlite/Filter.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "311a8087d3cfd7a673c022bcca71cc938203828550346b589be3bf2f2bdb49ce",
+      "original_size": 1685,
+      "reason": "upstream corresponding source",
+      "result_sha256": "311a8087d3cfd7a673c022bcca71cc938203828550346b589be3bf2f2bdb49ce",
+      "result_size": 1685
+    },
+    "src/builders/sidlite-builder/sidlite/README": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "9529f97a31c37ef5854f4a00077ff027973776568e64ec7f1e9ab73b526e2bd5",
+      "original_size": 81,
+      "reason": "upstream corresponding source",
+      "result_sha256": "9529f97a31c37ef5854f4a00077ff027973776568e64ec7f1e9ab73b526e2bd5",
+      "result_size": 81
+    },
+    "src/builders/sidlite-builder/sidlite/SID.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "6181c98e690a1836a09033bff809ab2df43452533603531f6c84a6317282da6f",
+      "original_size": 3372,
+      "reason": "upstream corresponding source",
+      "result_sha256": "6181c98e690a1836a09033bff809ab2df43452533603531f6c84a6317282da6f",
+      "result_size": 3372
+    },
+    "src/builders/sidlite-builder/sidlite/SID.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "ff5282c2136fde83fba8867938cb5b4c1f44b3b97f0c652686afe33a5f4d1ef8",
+      "original_size": 1854,
+      "reason": "upstream corresponding source",
+      "result_sha256": "ff5282c2136fde83fba8867938cb5b4c1f44b3b97f0c652686afe33a5f4d1ef8",
+      "result_size": 1854
+    },
+    "src/builders/sidlite-builder/sidlite/WavGen.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "bb462bd02030f87e6a1c68410cb90751adf1c1b52fbae5a6da918bc33654a9b3",
+      "original_size": 18043,
+      "reason": "upstream corresponding source",
+      "result_sha256": "bb462bd02030f87e6a1c68410cb90751adf1c1b52fbae5a6da918bc33654a9b3",
+      "result_size": 18043
+    },
+    "src/builders/sidlite-builder/sidlite/WavGen.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "e6805c4f02d2a65a2f427ca545c9c65e4ebfe3c3a9b93b26c424c7a5c4573b00",
+      "original_size": 1872,
+      "reason": "upstream corresponding source",
+      "result_sha256": "e6805c4f02d2a65a2f427ca545c9c65e4ebfe3c3a9b93b26c424c7a5c4573b00",
+      "result_size": 1872
+    },
+    "src/builders/sidlite-builder/sidlite/cw_tables.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "b6dc1fa7d6359a9d94fef0ccda96a9bf89ee5f24650e7c15588a17988e2d69ac",
+      "original_size": 99624,
+      "reason": "upstream corresponding source",
+      "result_sha256": "b6dc1fa7d6359a9d94fef0ccda96a9bf89ee5f24650e7c15588a17988e2d69ac",
+      "result_size": 99624
+    },
+    "src/builders/sidlite-builder/sidlite/filt_tables.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "d10fe524f2e2aeaeb08a7b5b33611902629e26f4e2b2cc1dd147b157332eae23",
+      "original_size": 2934,
+      "reason": "upstream corresponding source",
+      "result_sha256": "d10fe524f2e2aeaeb08a7b5b33611902629e26f4e2b2cc1dd147b157332eae23",
+      "result_size": 2934
+    },
+    "src/builders/sidlite-builder/sidlite/sl_constants.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "e96c5a086a74c26d483e7df35c22f13bac6b2aad424e22f3f41a93d8c05c828b",
+      "original_size": 1327,
+      "reason": "upstream corresponding source",
+      "result_sha256": "e96c5a086a74c26d483e7df35c22f13bac6b2aad424e22f3f41a93d8c05c828b",
+      "result_size": 1327
+    },
+    "src/builders/sidlite-builder/sidlite/sl_defs.h.in": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "fee872f945dba1f1b10f216e6a0acf5181fdffb1a12202331d4ee054f17f7c57",
+      "original_size": 1242,
+      "reason": "upstream corresponding source",
+      "result_sha256": "fee872f945dba1f1b10f216e6a0acf5181fdffb1a12202331d4ee054f17f7c57",
+      "result_size": 1242
+    },
+    "src/builders/sidlite-builder/sidlite/sl_settings.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "5900ff2b64cc5c61ac03d9ba95461d856244d6cd7c163f37940ba3f41fe583fa",
+      "original_size": 1443,
+      "reason": "upstream corresponding source",
+      "result_sha256": "5900ff2b64cc5c61ac03d9ba95461d856244d6cd7c163f37940ba3f41fe583fa",
+      "result_size": 1443
+    },
+    "src/builders/usbsid-builder": {
+      "action": "remove",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/usbsid-builder/driver": {
+      "action": "remove",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/usbsid-builder/driver/src": {
+      "action": "remove",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/usbsid-builder/driver/src/USBSID.cpp": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "553c7d9f70ca396d695a8c2cb71b0f84b8566519b0dfc3f69693c37ed4ebb881",
+      "original_size": 47430,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/usbsid-builder/driver/src/USBSID.h": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "06980b8b7c4bf084e6022daab498171aa0a9dc49336f1fecccc260b1a17100e5",
+      "original_size": 21201,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/usbsid-builder/usbsid-builder.cpp": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "55e52e970823ba1f7718f50600218d1127f7e9cf5dcdab403b1e32f94c6837aa",
+      "original_size": 1280,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/usbsid-builder/usbsid-emu.cpp": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "c49e90cb5e53f3bd828e88ecccfec56385a3f08875cf1ac8960c131d33302b99",
+      "original_size": 3443,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/usbsid-builder/usbsid-emu.h": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "78ccbb0f36976687766d47b697129e339a11b66273c9a5a61cf99ff9159ad8ff",
+      "original_size": 2025,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/builders/usbsid-builder/usbsid.h": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "21334dec3714555f776477e293049c4432f9ab8cc962df68ee7b8c99f2dbdf2e",
+      "original_size": 502,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/c64": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/c64/Banks": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/c64/Banks/Bank.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "53d3e9f84468090c4f4f81cf49a961ccaece2c9fa83c7014e4c3176fbeb964d9",
+      "original_size": 1775,
+      "reason": "upstream corresponding source",
+      "result_sha256": "53d3e9f84468090c4f4f81cf49a961ccaece2c9fa83c7014e4c3176fbeb964d9",
+      "result_size": 1775
+    },
+    "src/c64/Banks/ColorRAMBank.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "2962729fa38e42a5faf7388075ceb251d9e1d10e4a64ecbcc40896c332aa341c",
+      "original_size": 1619,
+      "reason": "upstream corresponding source",
+      "result_sha256": "2962729fa38e42a5faf7388075ceb251d9e1d10e4a64ecbcc40896c332aa341c",
+      "result_size": 1619
+    },
+    "src/c64/Banks/DisconnectedBusBank.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "8c72757baec6b41bc7a6322e237a770de74cd251ff3f568956ddae2946a35c7b",
+      "original_size": 1697,
+      "reason": "upstream corresponding source",
+      "result_sha256": "8c72757baec6b41bc7a6322e237a770de74cd251ff3f568956ddae2946a35c7b",
+      "result_size": 1697
+    },
+    "src/c64/Banks/ExtraSidBank.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "a660db81d1df685ce4164104f5b0bf75764792bf1832e7c5e13e3b1626fc65f1",
+      "original_size": 2425,
+      "reason": "upstream corresponding source",
+      "result_sha256": "a660db81d1df685ce4164104f5b0bf75764792bf1832e7c5e13e3b1626fc65f1",
+      "result_size": 2425
+    },
+    "src/c64/Banks/IOBank.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "992411c35166b7cf50f28a554dda5c0b15336b5d72e83b2b1e14b784a282fd44",
+      "original_size": 1573,
+      "reason": "upstream corresponding source",
+      "result_sha256": "992411c35166b7cf50f28a554dda5c0b15336b5d72e83b2b1e14b784a282fd44",
+      "result_size": 1573
+    },
+    "src/c64/Banks/NullSid.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "e931ca6b4e29d61fa740ac432ec77c97a399b22a56e8936d4e0f798478e7e87e",
+      "original_size": 1524,
+      "reason": "upstream corresponding source",
+      "result_sha256": "e931ca6b4e29d61fa740ac432ec77c97a399b22a56e8936d4e0f798478e7e87e",
+      "result_size": 1524
+    },
+    "src/c64/Banks/SidBank.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "ff0781f56316b0e1998d264f506cdd39419c95c669b841e5c0a76a2a157d5a7d",
+      "original_size": 1711,
+      "reason": "upstream corresponding source",
+      "result_sha256": "ff0781f56316b0e1998d264f506cdd39419c95c669b841e5c0a76a2a157d5a7d",
+      "result_size": 1711
+    },
+    "src/c64/Banks/SystemRAMBank.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "7253f51115e42212ee36d7acc46096f490f4758c20a9611b1a84a4e4e6445369",
+      "original_size": 2101,
+      "reason": "upstream corresponding source",
+      "result_sha256": "7253f51115e42212ee36d7acc46096f490f4758c20a9611b1a84a4e4e6445369",
+      "result_size": 2101
+    },
+    "src/c64/Banks/SystemROMBanks.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "45991cb6133f42c51dfd47b1978ae220abb20b45c19045175955b75dcbb008c0",
+      "original_size": 7422,
+      "reason": "upstream corresponding source",
+      "result_sha256": "45991cb6133f42c51dfd47b1978ae220abb20b45c19045175955b75dcbb008c0",
+      "result_size": 7422
+    },
+    "src/c64/Banks/ZeroRAMBank.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "3dad600993f66a0073226b851a96e4e7634924f78ae9d2651dd16edb2e0d6d9f",
+      "original_size": 8100,
+      "reason": "upstream corresponding source",
+      "result_sha256": "3dad600993f66a0073226b851a96e4e7634924f78ae9d2651dd16edb2e0d6d9f",
+      "result_size": 8100
+    },
+    "src/c64/Banks/pla.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "700e439de50720af2839cdacd1ceee0e12e5830366ea48a9f04f540bda27d3bc",
+      "original_size": 1209,
+      "reason": "upstream corresponding source",
+      "result_sha256": "700e439de50720af2839cdacd1ceee0e12e5830366ea48a9f04f540bda27d3bc",
+      "result_size": 1209
+    },
+    "src/c64/CIA": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/c64/CIA/SerialPort.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "456a0c71d98f483c55ed67ebe3a41677ebaac0ecd6b5066fa66c02d613c04b70",
+      "original_size": 3397,
+      "reason": "upstream corresponding source",
+      "result_sha256": "456a0c71d98f483c55ed67ebe3a41677ebaac0ecd6b5066fa66c02d613c04b70",
+      "result_size": 3397
+    },
+    "src/c64/CIA/SerialPort.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "f408b6b7ea642881b52ee01cabb04ad6cc4e092a255af5dd10e9232f759e3c73",
+      "original_size": 2383,
+      "reason": "upstream corresponding source",
+      "result_sha256": "f408b6b7ea642881b52ee01cabb04ad6cc4e092a255af5dd10e9232f759e3c73",
+      "result_size": 2383
+    },
+    "src/c64/CIA/interrupt.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "c455f9b2f58603aa5562942b131e9affaa5eec8e4330bc024f54635e60d87900",
+      "original_size": 2721,
+      "reason": "upstream corresponding source",
+      "result_sha256": "c455f9b2f58603aa5562942b131e9affaa5eec8e4330bc024f54635e60d87900",
+      "result_size": 2721
+    },
+    "src/c64/CIA/interrupt.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "d0f3a12e8ff809fb294dbebd75c3489e9d5bf881bf38fcaae0419c9564280891",
+      "original_size": 5258,
+      "reason": "upstream corresponding source",
+      "result_sha256": "d0f3a12e8ff809fb294dbebd75c3489e9d5bf881bf38fcaae0419c9564280891",
+      "result_size": 5258
+    },
+    "src/c64/CIA/mos652x.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "c821a6fb796e4280321b3843b07b83a3b38baf846e3d24616a8e2dee9c87fcdb",
+      "original_size": 7499,
+      "reason": "upstream corresponding source",
+      "result_sha256": "c821a6fb796e4280321b3843b07b83a3b38baf846e3d24616a8e2dee9c87fcdb",
+      "result_size": 7499
+    },
+    "src/c64/CIA/mos652x.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "741f2c81a35b0398365d825cd502e332b211c54a4b29dab40d333d78bfd4dc49",
+      "original_size": 6596,
+      "reason": "upstream corresponding source",
+      "result_sha256": "741f2c81a35b0398365d825cd502e332b211c54a4b29dab40d333d78bfd4dc49",
+      "result_size": 6596
+    },
+    "src/c64/CIA/timer.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "e7668b8ededa927c841642c45dcd862acabfbab65b4466d42cc94aef0b949d50",
+      "original_size": 4290,
+      "reason": "upstream corresponding source",
+      "result_sha256": "e7668b8ededa927c841642c45dcd862acabfbab65b4466d42cc94aef0b949d50",
+      "result_size": 4290
+    },
+    "src/c64/CIA/timer.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "be98ee2facc868a5c9b25607b94e0dbf64216f07b279c777e748eb99f0e36bce",
+      "original_size": 7624,
+      "reason": "upstream corresponding source",
+      "result_sha256": "be98ee2facc868a5c9b25607b94e0dbf64216f07b279c777e748eb99f0e36bce",
+      "result_size": 7624
+    },
+    "src/c64/CIA/tod.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "5ccec01d1e10f16544be62f5864e930cc788159bb76fa8ee7cf1b98839e2d10c",
+      "original_size": 6892,
+      "reason": "upstream corresponding source",
+      "result_sha256": "5ccec01d1e10f16544be62f5864e930cc788159bb76fa8ee7cf1b98839e2d10c",
+      "result_size": 6892
+    },
+    "src/c64/CIA/tod.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "b0c5bd8a418bc1d21dfa392243f861461c03607575bc541b83f1d7c0f4061797",
+      "original_size": 2634,
+      "reason": "upstream corresponding source",
+      "result_sha256": "b0c5bd8a418bc1d21dfa392243f861461c03607575bc541b83f1d7c0f4061797",
+      "result_size": 2634
+    },
+    "src/c64/CPU": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/c64/CPU/flags.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "eac6bde2c1494e974c9791d6f7e3d8043c32942542776a2ea8aedad3d771c3b3",
+      "original_size": 2551,
+      "reason": "upstream corresponding source",
+      "result_sha256": "eac6bde2c1494e974c9791d6f7e3d8043c32942542776a2ea8aedad3d771c3b3",
+      "result_size": 2551
+    },
+    "src/c64/CPU/mos6510.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "03d08468224518c466e6e531ff29d634dddc2f5b0cb733fc58650447849ad661",
+      "original_size": 65983,
+      "reason": "upstream corresponding source",
+      "result_sha256": "03d08468224518c466e6e531ff29d634dddc2f5b0cb733fc58650447849ad661",
+      "result_size": 65983
+    },
+    "src/c64/CPU/mos6510.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "18794c514a34a9e3e4f25ef965039a3183bb088a91b5601deaa9b6ee89605e23",
+      "original_size": 8777,
+      "reason": "upstream corresponding source",
+      "result_sha256": "18794c514a34a9e3e4f25ef965039a3183bb088a91b5601deaa9b6ee89605e23",
+      "result_size": 8777
+    },
+    "src/c64/CPU/mos6510debug.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "4c4a92e4e7a310b9d993009e48b99466085cb6f758d68a8e0d9d358c48c90370",
+      "original_size": 22293,
+      "reason": "upstream corresponding source",
+      "result_sha256": "4c4a92e4e7a310b9d993009e48b99466085cb6f758d68a8e0d9d358c48c90370",
+      "result_size": 22293
+    },
+    "src/c64/CPU/mos6510debug.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "fef2f71cf3ffa952d845388636ee62eb66ca47eab0a6a3b36873d48fa584911b",
+      "original_size": 1199,
+      "reason": "upstream corresponding source",
+      "result_sha256": "fef2f71cf3ffa952d845388636ee62eb66ca47eab0a6a3b36873d48fa584911b",
+      "result_size": 1199
+    },
+    "src/c64/CPU/opcodes.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "53c7cdcd36ef787b218e26268d2ff85f6340b8fd23deddf1f04cd14c1782a510",
+      "original_size": 6546,
+      "reason": "upstream corresponding source",
+      "result_sha256": "53c7cdcd36ef787b218e26268d2ff85f6340b8fd23deddf1f04cd14c1782a510",
+      "result_size": 6546
+    },
+    "src/c64/VIC_II": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/c64/VIC_II/lightpen.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "7f87d5cb96cbb8584deee110d09ddfb3730640775e1066f750edc54fff2f66dd",
+      "original_size": 3950,
+      "reason": "upstream corresponding source",
+      "result_sha256": "7f87d5cb96cbb8584deee110d09ddfb3730640775e1066f750edc54fff2f66dd",
+      "result_size": 3950
+    },
+    "src/c64/VIC_II/mos656x.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "d918d72c7ff34e00266e86396abefdca0f9f4cf1a3a5e61045a30c1b35126642",
+      "original_size": 14372,
+      "reason": "upstream corresponding source",
+      "result_sha256": "d918d72c7ff34e00266e86396abefdca0f9f4cf1a3a5e61045a30c1b35126642",
+      "result_size": 14372
+    },
+    "src/c64/VIC_II/mos656x.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "4f94e1c1357d5d81982be2fe41932075564fe42a95c63342f03e34affec98ca4",
+      "original_size": 8425,
+      "reason": "upstream corresponding source",
+      "result_sha256": "4f94e1c1357d5d81982be2fe41932075564fe42a95c63342f03e34affec98ca4",
+      "result_size": 8425
+    },
+    "src/c64/VIC_II/sprites.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "ea094e703d3eaeadbdbffa28b0d87a35f7b507ef2d494326a9539126c0d420fb",
+      "original_size": 4196,
+      "reason": "upstream corresponding source",
+      "result_sha256": "ea094e703d3eaeadbdbffa28b0d87a35f7b507ef2d494326a9539126c0d420fb",
+      "result_size": 4196
+    },
+    "src/c64/c64.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "ea2628331493aa3177ad0479aeba51b92d25c5450c7881ae6bdbfdd5d249c451",
+      "original_size": 5426,
+      "reason": "upstream corresponding source",
+      "result_sha256": "ea2628331493aa3177ad0479aeba51b92d25c5450c7881ae6bdbfdd5d249c451",
+      "result_size": 5426
+    },
+    "src/c64/c64.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "3c5b55669d553e059eab40a8cb98e11979f38503d02da583ae61eac5d318c0bc",
+      "original_size": 6146,
+      "reason": "upstream corresponding source",
+      "result_sha256": "3c5b55669d553e059eab40a8cb98e11979f38503d02da583ae61eac5d318c0bc",
+      "result_size": 6146
+    },
+    "src/c64/c64cia.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "75b82c6d8b025d5bb8da6fc2fd25f30b20891245f75c780f99e06e7dae505fe1",
+      "original_size": 3104,
+      "reason": "upstream corresponding source",
+      "result_sha256": "75b82c6d8b025d5bb8da6fc2fd25f30b20891245f75c780f99e06e7dae505fe1",
+      "result_size": 3104
+    },
+    "src/c64/c64cpu.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "c5a43c2ca6ebef06fd1759b87fc5925db9222187ed0fd20b4fc2fbfea4d2e690",
+      "original_size": 3222,
+      "reason": "upstream corresponding source",
+      "result_sha256": "c5a43c2ca6ebef06fd1759b87fc5925db9222187ed0fd20b4fc2fbfea4d2e690",
+      "result_size": 3222
+    },
+    "src/c64/c64env.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "a273764ef22d75688cd3f4a9917a687e412ea548df19ee84296b9655d617f84f",
+      "original_size": 1754,
+      "reason": "upstream corresponding source",
+      "result_sha256": "a273764ef22d75688cd3f4a9917a687e412ea548df19ee84296b9655d617f84f",
+      "result_size": 1754
+    },
+    "src/c64/c64sid.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "1865fb5df4a2d48c84b8b7bd629859d1dd3f0381c786695d65d46b5253d239eb",
+      "original_size": 1845,
+      "reason": "upstream corresponding source",
+      "result_sha256": "1865fb5df4a2d48c84b8b7bd629859d1dd3f0381c786695d65d46b5253d239eb",
+      "result_size": 1845
+    },
+    "src/c64/c64vic.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "e3907e48a7634fb0131b6a2f1fd5654ff52c9b9a1b17aac58778673b7718d1a0",
+      "original_size": 1898,
+      "reason": "upstream corresponding source",
+      "result_sha256": "e3907e48a7634fb0131b6a2f1fd5654ff52c9b9a1b17aac58778673b7718d1a0",
+      "result_size": 1898
+    },
+    "src/c64/mmu.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "e86d1aecef65c4928e079cb0be57102a5e7a0fa3fe0bca20dd8b85d07a12cf99",
+      "original_size": 3105,
+      "reason": "upstream corresponding source",
+      "result_sha256": "e86d1aecef65c4928e079cb0be57102a5e7a0fa3fe0bca20dd8b85d07a12cf99",
+      "result_size": 3105
+    },
+    "src/c64/mmu.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "116aed89a2ea99a8e9849e25807945d289acf945010520ead164428691571685",
+      "original_size": 4255,
+      "reason": "upstream corresponding source",
+      "result_sha256": "116aed89a2ea99a8e9849e25807945d289acf945010520ead164428691571685",
+      "result_size": 4255
+    },
+    "src/config.h.in": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "a7fa9ac25b56f7fb7ea6ed557c2f3773b6343cc1124b96235e66d8e36ea45294",
+      "original_size": 4559,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "caae893fcbb7839212d62fab2f96e75967808def611be51e54b3f46a28ed5124",
+      "result_size": 4559
+    },
+    "src/libs": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/libs/hashlib": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/libs/hashlib/LICENSE": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "91ac8f42bc825d598d0e2629f41829807d51ba2d299abec9a64eec914835bb7d",
+      "original_size": 1061,
+      "reason": "upstream corresponding source",
+      "result_sha256": "91ac8f42bc825d598d0e2629f41829807d51ba2d299abec9a64eec914835bb7d",
+      "result_size": 1061
+    },
+    "src/libs/hashlib/README.md": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "6ee38fb9d7cd47e859a8b17364e117503bdb95f9242af67c2af234c1ea8039a4",
+      "original_size": 4653,
+      "reason": "upstream corresponding source",
+      "result_sha256": "6ee38fb9d7cd47e859a8b17364e117503bdb95f9242af67c2af234c1ea8039a4",
+      "result_size": 4653
+    },
+    "src/libs/hashlib/config.hpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "fb75750e5e90bfe452785601b86fe141b2fdf6558351aab93c91e4cf84bf64d3",
+      "original_size": 2125,
+      "reason": "upstream corresponding source",
+      "result_sha256": "fb75750e5e90bfe452785601b86fe141b2fdf6558351aab93c91e4cf84bf64d3",
+      "result_size": 2125
+    },
+    "src/libs/hashlib/core.hpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "5e1396dae9d5b50d4ffd513cfb62cc87446e56cbc268e871cc47e2659bb3333c",
+      "original_size": 17481,
+      "reason": "upstream corresponding source",
+      "result_sha256": "5e1396dae9d5b50d4ffd513cfb62cc87446e56cbc268e871cc47e2659bb3333c",
+      "result_size": 17481
+    },
+    "src/libs/hashlib/md5.hpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "cffad1e8b8a167e14186f6de165941f89eb76003dd1d31e3713ab800cf92e69f",
+      "original_size": 7237,
+      "reason": "upstream corresponding source",
+      "result_sha256": "cffad1e8b8a167e14186f6de165941f89eb76003dd1d31e3713ab800cf92e69f",
+      "result_size": 7237
+    },
+    "src/player.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "595c41a5ff09c359a395ff036dc52e120a880d6a89388653e3153a8641230672",
+      "original_size": 16545,
+      "reason": "upstream corresponding source",
+      "result_sha256": "595c41a5ff09c359a395ff036dc52e120a880d6a89388653e3153a8641230672",
+      "result_size": 16545
+    },
+    "src/player.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "10728b82aaece9876887b2996a5525565e0f61e20211def1a2478044e925b1b1",
+      "original_size": 4167,
+      "reason": "upstream corresponding source",
+      "result_sha256": "10728b82aaece9876887b2996a5525565e0f61e20211def1a2478044e925b1b1",
+      "result_size": 4167
+    },
+    "src/poweron.bin": {
+      "action": "retain",
+      "classification": "generated payload",
+      "kind": "file",
+      "original_sha256": "dcb750bd025598645b89d8fc2840eaa809d0c662bbbf77aa6965442a2d3113fb",
+      "original_size": 1777,
+      "reason": "upstream corresponding source",
+      "result_sha256": "dcb750bd025598645b89d8fc2840eaa809d0c662bbbf77aa6965442a2d3113fb",
+      "result_size": 1777
+    },
+    "src/properties.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "2f5f434f1ca57e37c358e9424d212c5e353dfebbfadc5afd3c29c66fbfedabb7",
+      "original_size": 1598,
+      "reason": "upstream corresponding source",
+      "result_sha256": "2f5f434f1ca57e37c358e9424d212c5e353dfebbfadc5afd3c29c66fbfedabb7",
+      "result_size": 1598
+    },
+    "src/psiddrv.a65": {
+      "action": "retain",
+      "classification": "assembler source",
+      "kind": "file",
+      "original_sha256": "d3a86796a3f8328d92fd90b1dbf7bf1e55d5eeb29c5fcfae006a66f14b2d7039",
+      "original_size": 4839,
+      "reason": "upstream corresponding source",
+      "result_sha256": "d3a86796a3f8328d92fd90b1dbf7bf1e55d5eeb29c5fcfae006a66f14b2d7039",
+      "result_size": 4839
+    },
+    "src/psiddrv.bin": {
+      "action": "retain",
+      "classification": "generated payload",
+      "kind": "file",
+      "original_sha256": "e3e9c53867a2af69ad0654aafe50a2a006fb77a98470598e6b1142f2acc088c7",
+      "original_size": 1740,
+      "reason": "upstream corresponding source",
+      "result_sha256": "e3e9c53867a2af69ad0654aafe50a2a006fb77a98470598e6b1142f2acc088c7",
+      "result_size": 1740
+    },
+    "src/psiddrv.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "41313e8921ea6047357df47d9161958a7bbae45a088ebd8429a2f9b87a324cab",
+      "original_size": 8526,
+      "reason": "upstream corresponding source",
+      "result_sha256": "41313e8921ea6047357df47d9161958a7bbae45a088ebd8429a2f9b87a324cab",
+      "result_size": 8526
+    },
+    "src/psiddrv.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "1a739344528050f91f09d4a88783372a7ffae8a20cdb0a3d9c2147cae835ac35",
+      "original_size": 2302,
+      "reason": "upstream corresponding source",
+      "result_sha256": "1a739344528050f91f09d4a88783372a7ffae8a20cdb0a3d9c2147cae835ac35",
+      "result_size": 2302
+    },
+    "src/reloc65.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "09052f287f119084aabe10a2332839a703095de775122e8c3df799117efe7d22",
+      "original_size": 5174,
+      "reason": "upstream corresponding source",
+      "result_sha256": "09052f287f119084aabe10a2332839a703095de775122e8c3df799117efe7d22",
+      "result_size": 5174
+    },
+    "src/reloc65.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "abd05a86c2e06305cdd70640013680012f28101968ef15f752abf32c3b6dfb2f",
+      "original_size": 2276,
+      "reason": "upstream corresponding source",
+      "result_sha256": "abd05a86c2e06305cdd70640013680012f28101968ef15f752abf32c3b6dfb2f",
+      "result_size": 2276
+    },
+    "src/romCheck.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "c7d3e7c6a24dfa217a61750e068467d48bb9253cceed7671857893bdc3571591",
+      "original_size": 5802,
+      "reason": "upstream corresponding source",
+      "result_sha256": "c7d3e7c6a24dfa217a61750e068467d48bb9253cceed7671857893bdc3571591",
+      "result_size": 5802
+    },
+    "src/sidcxx11.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "6a568c2d6d04f16475ef9ce8e5b5512145db9c5efed656e9d0b4a9e2b3128101",
+      "original_size": 1648,
+      "reason": "upstream corresponding source",
+      "result_sha256": "6a568c2d6d04f16475ef9ce8e5b5512145db9c5efed656e9d0b4a9e2b3128101",
+      "result_size": 1648
+    },
+    "src/sidemu.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "02e50252955ba30087a0bde1cc2fb336506e342b438681b4dec5f08e6381c684",
+      "original_size": 2450,
+      "reason": "upstream corresponding source",
+      "result_sha256": "02e50252955ba30087a0bde1cc2fb336506e342b438681b4dec5f08e6381c684",
+      "result_size": 2450
+    },
+    "src/sidemu.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "52dd3a227257839f7967f0cef70e7d092eba33a90ae9713a46198eb5deaaf538",
+      "original_size": 3635,
+      "reason": "upstream corresponding source",
+      "result_sha256": "52dd3a227257839f7967f0cef70e7d092eba33a90ae9713a46198eb5deaaf538",
+      "result_size": 3635
+    },
+    "src/sidendian.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "ba24e1c23c98d49c02080063ab87296db414777c273f466867c0b64eba9d4540",
+      "original_size": 6818,
+      "reason": "upstream corresponding source",
+      "result_sha256": "ba24e1c23c98d49c02080063ab87296db414777c273f466867c0b64eba9d4540",
+      "result_size": 6818
+    },
+    "src/sidmd5.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "5d36c94acba30e87cb749bd9cc71262ec87dfe29e0d6e165c73fd88dd9eae647",
+      "original_size": 1418,
+      "reason": "upstream corresponding source",
+      "result_sha256": "5d36c94acba30e87cb749bd9cc71262ec87dfe29e0d6e165c73fd88dd9eae647",
+      "result_size": 1418
+    },
+    "src/sidmemory.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "a0a885ad4eb4cc1a6c28d39c44427173e8a652192b397ce51e6955ef3aa177af",
+      "original_size": 3294,
+      "reason": "upstream corresponding source",
+      "result_sha256": "a0a885ad4eb4cc1a6c28d39c44427173e8a652192b397ce51e6955ef3aa177af",
+      "result_size": 3294
+    },
+    "src/sidplayfp": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/sidplayfp/SidConfig.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "59d8c8e2b8481453176f78b475b2a740f41e6fb6d7fd40016507c2c98a860b37",
+      "original_size": 1998,
+      "reason": "upstream corresponding source",
+      "result_sha256": "59d8c8e2b8481453176f78b475b2a740f41e6fb6d7fd40016507c2c98a860b37",
+      "result_size": 1998
+    },
+    "src/sidplayfp/SidConfig.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "e3852e91f208e88620a2ac78c744f305338cc220c83aaf97a5c779ceccae0892",
+      "original_size": 4043,
+      "reason": "upstream corresponding source",
+      "result_sha256": "e3852e91f208e88620a2ac78c744f305338cc220c83aaf97a5c779ceccae0892",
+      "result_size": 4043
+    },
+    "src/sidplayfp/SidInfo.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "e8372a103a39f180b703143389c47477a26bbb6c19b39d648e8ec911d9f9c1fa",
+      "original_size": 1869,
+      "reason": "upstream corresponding source",
+      "result_sha256": "e8372a103a39f180b703143389c47477a26bbb6c19b39d648e8ec911d9f9c1fa",
+      "result_size": 1869
+    },
+    "src/sidplayfp/SidInfo.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "af3dcc5d0d7b7d2a3185ecbfc8cb1a5db961ac227b8539d9faf6eae0dccaf647",
+      "original_size": 2777,
+      "reason": "upstream corresponding source",
+      "result_sha256": "af3dcc5d0d7b7d2a3185ecbfc8cb1a5db961ac227b8539d9faf6eae0dccaf647",
+      "result_size": 2777
+    },
+    "src/sidplayfp/SidTune.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "2928cea3203223e2b4b974d5b8bcca761c7a2cf33cc8e8d656b856255ceb60bf",
+      "original_size": 4502,
+      "reason": "upstream corresponding source",
+      "result_sha256": "2928cea3203223e2b4b974d5b8bcca761c7a2cf33cc8e8d656b856255ceb60bf",
+      "result_size": 4502
+    },
+    "src/sidplayfp/SidTune.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "946e8702228ea994767da4f5e6f7b973d6e978193417a014f96f2558bbc39cb5",
+      "original_size": 6465,
+      "reason": "upstream corresponding source",
+      "result_sha256": "946e8702228ea994767da4f5e6f7b973d6e978193417a014f96f2558bbc39cb5",
+      "result_size": 6465
+    },
+    "src/sidplayfp/SidTuneInfo.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "1f08651a704a39299418b2aa22b5199d7d0321e1d6490be94d9b4a728b8bed10",
+      "original_size": 2882,
+      "reason": "upstream corresponding source",
+      "result_sha256": "1f08651a704a39299418b2aa22b5199d7d0321e1d6490be94d9b4a728b8bed10",
+      "result_size": 2882
+    },
+    "src/sidplayfp/SidTuneInfo.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "552c791addc25bb3dc905825a6296d9638a350e429227ad9e5ca80d851460998",
+      "original_size": 6099,
+      "reason": "upstream corresponding source",
+      "result_sha256": "552c791addc25bb3dc905825a6296d9638a350e429227ad9e5ca80d851460998",
+      "result_size": 6099
+    },
+    "src/sidplayfp/sidbuilder.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "aa58661a3b7c1dbd30647a5fa4adc0db8976a10667d94d1d9618cd233e71a473",
+      "original_size": 1982,
+      "reason": "upstream corresponding source",
+      "result_sha256": "aa58661a3b7c1dbd30647a5fa4adc0db8976a10667d94d1d9618cd233e71a473",
+      "result_size": 1982
+    },
+    "src/sidplayfp/sidbuilder.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "35bdcb711390a6ff88adc5c6497915a717d06b84ad1b9d49ce945a2ce336a35f",
+      "original_size": 2777,
+      "reason": "upstream corresponding source",
+      "result_sha256": "35bdcb711390a6ff88adc5c6497915a717d06b84ad1b9d49ce945a2ce336a35f",
+      "result_size": 2777
+    },
+    "src/sidplayfp/siddefs.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "600da7042e24084c40af22ba581d8f7dd7193f515e13c0c9aab7ec610020a9d3",
+      "original_size": 2063,
+      "reason": "upstream corresponding source",
+      "result_sha256": "600da7042e24084c40af22ba581d8f7dd7193f515e13c0c9aab7ec610020a9d3",
+      "result_size": 2063
+    },
+    "src/sidplayfp/sidplayfp.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "eb9c416fd3da9241aca6832b83aba772d25ae0278b2e06a2aa268a681c25282e",
+      "original_size": 3785,
+      "reason": "upstream corresponding source",
+      "result_sha256": "eb9c416fd3da9241aca6832b83aba772d25ae0278b2e06a2aa268a681c25282e",
+      "result_size": 3785
+    },
+    "src/sidplayfp/sidplayfp.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "c72879f5eecb26de993699e74d358a6cf9da80bb08ee7d91d1c30e4fc4e41f09",
+      "original_size": 6560,
+      "reason": "upstream corresponding source",
+      "result_sha256": "c72879f5eecb26de993699e74d358a6cf9da80bb08ee7d91d1c30e4fc4e41f09",
+      "result_size": 6560
+    },
+    "src/sidplayfp/sidversion.h.in": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "80605ec7b3afbb54c3bd1e358f856d54e4f4c2308479a780cd79a967a25ee86d",
+      "original_size": 270,
+      "reason": "upstream corresponding source",
+      "result_sha256": "80605ec7b3afbb54c3bd1e358f856d54e4f4c2308479a780cd79a967a25ee86d",
+      "result_size": 270
+    },
+    "src/sidrandom.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "d1d6e2113a7e9d59164baf4802e6f1e4bf7513b52aed481bba3a4d1b31bd62c9",
+      "original_size": 1358,
+      "reason": "upstream corresponding source",
+      "result_sha256": "d1d6e2113a7e9d59164baf4802e6f1e4bf7513b52aed481bba3a4d1b31bd62c9",
+      "result_size": 1358
+    },
+    "src/sidtune": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/sidtune/MUS.cpp": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "88f6869c40a20fe5627e9cdd245fa0a7487289aad022eef1d6bef141355d8043",
+      "original_size": 8747,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/sidtune/MUS.h": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "e6bdf2011f67fe9abf42aa80c8e225ac07987f310bc81455c0035cb93ec706da",
+      "original_size": 2164,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/sidtune/PSID.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "82b544fa3d7baa6ddd15a6b3102c53eda74bd3af1a0869507d15fd76d20df5eb",
+      "original_size": 13246,
+      "reason": "upstream corresponding source",
+      "result_sha256": "82b544fa3d7baa6ddd15a6b3102c53eda74bd3af1a0869507d15fd76d20df5eb",
+      "result_size": 13246
+    },
+    "src/sidtune/PSID.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "ab13800ec978ec3957c1e5b8c88666ecc7508264f336bbb9bcec164625ce45d0",
+      "original_size": 1878,
+      "reason": "upstream corresponding source",
+      "result_sha256": "ab13800ec978ec3957c1e5b8c88666ecc7508264f336bbb9bcec164625ce45d0",
+      "result_size": 1878
+    },
+    "src/sidtune/SidTuneBase.cpp": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "9bc2761e32c8ffabe5f2800ac2f24672bc639160f1def316b7a7d0ff057d6b7c",
+      "original_size": 18589,
+      "reason": "remove unsupported loader/build/test references",
+      "result_sha256": "066bbfbe7404b87518b027d98d637769f318fb1da09a86eb51a92f41504aec02",
+      "result_size": 16334
+    },
+    "src/sidtune/SidTuneBase.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "b96248704793372fb581194606a95141026ba2fb9de49fd48a1deb700fe435d7",
+      "original_size": 8660,
+      "reason": "upstream corresponding source",
+      "result_sha256": "b96248704793372fb581194606a95141026ba2fb9de49fd48a1deb700fe435d7",
+      "result_size": 8660
+    },
+    "src/sidtune/SidTuneCfg.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "aca04f42fe4cef2a399040d120412c94feb1462e070ae279928783f237463d98",
+      "original_size": 609,
+      "reason": "upstream corresponding source",
+      "result_sha256": "aca04f42fe4cef2a399040d120412c94feb1462e070ae279928783f237463d98",
+      "result_size": 609
+    },
+    "src/sidtune/SidTuneInfoImpl.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "bb9b75df12b8d68b4d925321a7cd5246c2aeacdffd952250af3e6edca22b3e8a",
+      "original_size": 4889,
+      "reason": "upstream corresponding source",
+      "result_sha256": "bb9b75df12b8d68b4d925321a7cd5246c2aeacdffd952250af3e6edca22b3e8a",
+      "result_size": 4889
+    },
+    "src/sidtune/SidTuneTools.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "02ad2b6d702124eb3c0072b15cc2d027791a83d633b7a92b1c08aeee77f991aa",
+      "original_size": 2542,
+      "reason": "upstream corresponding source",
+      "result_sha256": "02ad2b6d702124eb3c0072b15cc2d027791a83d633b7a92b1c08aeee77f991aa",
+      "result_size": 2542
+    },
+    "src/sidtune/SidTuneTools.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "800e8c0f81050d93fa0de0b0861e1939b2c880a1639c4bc0cd73f551fb102b86",
+      "original_size": 1496,
+      "reason": "upstream corresponding source",
+      "result_sha256": "800e8c0f81050d93fa0de0b0861e1939b2c880a1639c4bc0cd73f551fb102b86",
+      "result_size": 1496
+    },
+    "src/sidtune/SmartPtr.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "71f2b517b16893f21484209e5fde87c96308dc9a1f2c189f8d22d144dec373a9",
+      "original_size": 4285,
+      "reason": "upstream corresponding source",
+      "result_sha256": "71f2b517b16893f21484209e5fde87c96308dc9a1f2c189f8d22d144dec373a9",
+      "result_size": 4285
+    },
+    "src/sidtune/p00.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "0a13d685bbd4eec41c9bb9e1d63a48b50f45f9409f79586b857166fb51589c35",
+      "original_size": 4893,
+      "reason": "upstream corresponding source",
+      "result_sha256": "0a13d685bbd4eec41c9bb9e1d63a48b50f45f9409f79586b857166fb51589c35",
+      "result_size": 4893
+    },
+    "src/sidtune/p00.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "9452d12e56c94364c9666cebea0f61bb36e62c4f3f50002adf43ec34d59977e4",
+      "original_size": 1484,
+      "reason": "upstream corresponding source",
+      "result_sha256": "9452d12e56c94364c9666cebea0f61bb36e62c4f3f50002adf43ec34d59977e4",
+      "result_size": 1484
+    },
+    "src/sidtune/prg.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "2699eaa6d0c5d40b0f3f16a1f79ec837a7d76f1983de92dcac2a4a651dd00af2",
+      "original_size": 1924,
+      "reason": "upstream corresponding source",
+      "result_sha256": "2699eaa6d0c5d40b0f3f16a1f79ec837a7d76f1983de92dcac2a4a651dd00af2",
+      "result_size": 1924
+    },
+    "src/sidtune/prg.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "24a28fc32ee2d51d6cf7b7d0abf83fca9607ff52d97b89942a170cda193d463a",
+      "original_size": 1419,
+      "reason": "upstream corresponding source",
+      "result_sha256": "24a28fc32ee2d51d6cf7b7d0abf83fca9607ff52d97b89942a170cda193d463a",
+      "result_size": 1419
+    },
+    "src/sidtune/sidplayer1.a65": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "3732751fb13e4a6588e1c0173fb5b20e1aa23dee533d85151bb3bfd76c588489",
+      "original_size": 18818,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/sidtune/sidplayer1.bin": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "8b97065f523fb3402ef0a5646b71802a9fa193c20ed54d9fac548d8449d346d3",
+      "original_size": 19500,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/sidtune/sidplayer2.a65": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "eb91af5ae8f5102ae3642248eff3c84406e02f3272b9ba05c49600e689f672b8",
+      "original_size": 18787,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/sidtune/sidplayer2.bin": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "2af3606b95759d998a2558fffb4e8a97a5fc0133b606db93d546168f7553f05c",
+      "original_size": 19578,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/simpleMixer.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "1300e905a4f37167389fae08491a928e8e497c850917cd396ae2818a528be635",
+      "original_size": 2557,
+      "reason": "upstream corresponding source",
+      "result_sha256": "1300e905a4f37167389fae08491a928e8e497c850917cd396ae2818a528be635",
+      "result_size": 2557
+    },
+    "src/simpleMixer.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "0e21a42d49b8c368ccf938711ae9c28bb5b2f725db05bc92e4cbda498927faa5",
+      "original_size": 3689,
+      "reason": "upstream corresponding source",
+      "result_sha256": "0e21a42d49b8c368ccf938711ae9c28bb5b2f725db05bc92e4cbda498927faa5",
+      "result_size": 3689
+    },
+    "src/stringutils.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "a469034c2dd68ad1d1ed0706d8676b8bfe0e13f2be081cbf48d37d621537b2d0",
+      "original_size": 2955,
+      "reason": "upstream corresponding source",
+      "result_sha256": "a469034c2dd68ad1d1ed0706d8676b8bfe0e13f2be081cbf48d37d621537b2d0",
+      "result_size": 2955
+    },
+    "src/utils": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/utils/STILview": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "src/utils/STILview/stil.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "bbac63619d2fd14c3d233e7c51066ad7f440dda4e1c9db59860384ab23dc8d11",
+      "original_size": 33491,
+      "reason": "upstream corresponding source",
+      "result_sha256": "bbac63619d2fd14c3d233e7c51066ad7f440dda4e1c9db59860384ab23dc8d11",
+      "result_size": 33491
+    },
+    "src/utils/STILview/stil.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "635cb863e68ad558b8851beb3a04f8e1c68c9b74092bed47e7a230efca70d0bd",
+      "original_size": 14934,
+      "reason": "upstream corresponding source",
+      "result_sha256": "635cb863e68ad558b8851beb3a04f8e1c68c9b74092bed47e7a230efca70d0bd",
+      "result_size": 14934
+    },
+    "src/utils/STILview/stildefs.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "7e9293505d7468c2896934e56c4b5440e999e61b59688b1d98aa1533bfa5d6c4",
+      "original_size": 2350,
+      "reason": "upstream corresponding source",
+      "result_sha256": "7e9293505d7468c2896934e56c4b5440e999e61b59688b1d98aa1533bfa5d6c4",
+      "result_size": 2350
+    },
+    "src/utils/SidDatabase.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "e6cc1a6936e06d199eb6c0f4d52518ce00c56e017c79a7c10c625e0328f1f05c",
+      "original_size": 4907,
+      "reason": "upstream corresponding source",
+      "result_sha256": "e6cc1a6936e06d199eb6c0f4d52518ce00c56e017c79a7c10c625e0328f1f05c",
+      "result_size": 4907
+    },
+    "src/utils/SidDatabase.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "9f4b8467c0827de4b6a66feb96ad1bfe97016b77812240b1c79214b86a1e0dd8",
+      "original_size": 2912,
+      "reason": "upstream corresponding source",
+      "result_sha256": "9f4b8467c0827de4b6a66feb96ad1bfe97016b77812240b1c79214b86a1e0dd8",
+      "result_size": 2912
+    },
+    "src/utils/iniParser.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "24e71724eede268b379b37d2059a59b4c6777ce4bf51b40d4a97a1426919a2dd",
+      "original_size": 3275,
+      "reason": "upstream corresponding source",
+      "result_sha256": "24e71724eede268b379b37d2059a59b4c6777ce4bf51b40d4a97a1426919a2dd",
+      "result_size": 3275
+    },
+    "src/utils/iniParser.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "2c5d1c1cb66d2a12828a6fe8229e12ff2d776c545af7713c8ac1151a52530987",
+      "original_size": 1560,
+      "reason": "upstream corresponding source",
+      "result_sha256": "2c5d1c1cb66d2a12828a6fe8229e12ff2d776c545af7713c8ac1151a52530987",
+      "result_size": 1560
+    },
+    "test": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "test/demo.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "42204d31cac0e3ee9df3d5a32279d3e8a95fe6220442567ed0ac265aff3bf6e5",
+      "original_size": 4778,
+      "reason": "upstream corresponding source",
+      "result_sha256": "42204d31cac0e3ee9df3d5a32279d3e8a95fe6220442567ed0ac265aff3bf6e5",
+      "result_size": 4778
+    },
+    "test/test.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "e660b89bf95ed329c6d740b4fc73f12128e4ad785d7ddcc847f96694ec730d55",
+      "original_size": 5750,
+      "reason": "upstream corresponding source",
+      "result_sha256": "e660b89bf95ed329c6d740b4fc73f12128e4ad785d7ddcc847f96694ec730d55",
+      "result_size": 5750
+    },
+    "test/testlist": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "f0c5e36b127ad507a0d39957038bb308161ca39c87e20a13a15e28bd931ba63a",
+      "original_size": 35352,
+      "reason": "upstream corresponding source",
+      "result_sha256": "f0c5e36b127ad507a0d39957038bb308161ca39c87e20a13a15e28bd931ba63a",
+      "result_size": 35352
+    },
+    "test/testsuite.sh": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "5eadeed2297c8234a4f71867e296e587c0fcebd0716ad89c01b8244499c50bd2",
+      "original_size": 641,
+      "reason": "upstream corresponding source",
+      "result_sha256": "5eadeed2297c8234a4f71867e296e587c0fcebd0716ad89c01b8244499c50bd2",
+      "result_size": 641
+    },
+    "tests": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "tests/Main.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "29618472e023a625a635572ee635719cadab0aadbd01ffbfc7c4e9a95506a6f1",
+      "original_size": 934,
+      "reason": "upstream corresponding source",
+      "result_sha256": "29618472e023a625a635572ee635719cadab0aadbd01ffbfc7c4e9a95506a6f1",
+      "result_size": 934
+    },
+    "tests/Makefile.am": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "8bab1981f94384395fad6768fe567ddb6495bcfbae2b42f402315805ebb53559",
+      "original_size": 494,
+      "reason": "remove unsupported loader/build/test references",
+      "result_sha256": "227f5fd8480b2dbe555fcee941eb2b2e9d20a1924f833c3c65f592e7d193d485",
+      "result_size": 389
+    },
+    "tests/Makefile.in": {
+      "action": "modify",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "8de74695a1ab60d94091fad84324a8f867b0ce3ee3073e89510d2df9ddbf31fa",
+      "original_size": 37329,
+      "reason": "regenerated Autotools output",
+      "result_sha256": "1201be8636835bf035494c917bde3df66cbc93bc6a56be362c5920ae8e86d982",
+      "result_size": 37330
+    },
+    "tests/TestMD5.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "9620b7bf8eeaa728c09ef986a2d0330364abf45914713606c0e6431bab571342",
+      "original_size": 1986,
+      "reason": "upstream corresponding source",
+      "result_sha256": "9620b7bf8eeaa728c09ef986a2d0330364abf45914713606c0e6431bab571342",
+      "result_size": 1986
+    },
+    "tests/TestMUS.cpp": {
+      "action": "remove",
+      "kind": "file",
+      "original_sha256": "21631ad4dc2f6a3617079c8ffd63b0cd3606b077ea5deeaaaf084549e4a630d2",
+      "original_size": 2237,
+      "reason": "unverified Sidplayer rights or non-target hardware",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "tests/TestMos6510.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "51734e6b36c5bfff1d8e0a63dbcf6c41ad22f0ecc3ed9e980d1c159237dfd733",
+      "original_size": 10081,
+      "reason": "upstream corresponding source",
+      "result_sha256": "51734e6b36c5bfff1d8e0a63dbcf6c41ad22f0ecc3ed9e980d1c159237dfd733",
+      "result_size": 10081
+    },
+    "tests/TestPSID.cpp": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "b4bff28a14e6468b44463a73a5aa8d5807bb26e5ba3d8f3e37dc9f4a1b91274d",
+      "original_size": 8939,
+      "reason": "upstream corresponding source",
+      "result_sha256": "b4bff28a14e6468b44463a73a5aa8d5807bb26e5ba3d8f3e37dc9f4a1b91274d",
+      "result_size": 8939
+    },
+    "tests/utpp": {
+      "action": "retain",
+      "kind": "directory",
+      "original_sha256": null,
+      "original_size": 0,
+      "reason": "upstream corresponding source",
+      "result_sha256": null,
+      "result_size": null
+    },
+    "tests/utpp/LICENSE": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "1c26640ef1cda9be06249137bd6375d399f29150a6363c77052f273afd729df8",
+      "original_size": 1727,
+      "reason": "upstream corresponding source",
+      "result_sha256": "1c26640ef1cda9be06249137bd6375d399f29150a6363c77052f273afd729df8",
+      "result_size": 1727
+    },
+    "tests/utpp/README.md": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "e6d059f29872d54bf58383ce2c9df0288407aefa87d821f2b8e89a4c9102f2e2",
+      "original_size": 7601,
+      "reason": "upstream corresponding source",
+      "result_sha256": "e6d059f29872d54bf58383ce2c9df0288407aefa87d821f2b8e89a4c9102f2e2",
+      "result_size": 7601
+    },
+    "tests/utpp/checks.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "234b0fc47d2aa72f58b9472b176c28b752bab6eaf0e89705bbfca4729afc8ff6",
+      "original_size": 50396,
+      "reason": "upstream corresponding source",
+      "result_sha256": "234b0fc47d2aa72f58b9472b176c28b752bab6eaf0e89705bbfca4729afc8ff6",
+      "result_size": 50396
+    },
+    "tests/utpp/reporter_dbgout.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "fd7e54805cb1737c13b02389e46c77b616493fdd57f1d640a9922423935584ff",
+      "original_size": 3755,
+      "reason": "upstream corresponding source",
+      "result_sha256": "fd7e54805cb1737c13b02389e46c77b616493fdd57f1d640a9922423935584ff",
+      "result_size": 3755
+    },
+    "tests/utpp/reporter_stream.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "9becc67cdacaffc2162999ad076db686597d36d4eadbf337ceb8258b80bb2094",
+      "original_size": 3473,
+      "reason": "upstream corresponding source",
+      "result_sha256": "9becc67cdacaffc2162999ad076db686597d36d4eadbf337ceb8258b80bb2094",
+      "result_size": 3473
+    },
+    "tests/utpp/reporter_xml.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "16930013ae872ae388e4c11f4546fda8c5424d59ee1a1f33c1605a8f1f9f686e",
+      "original_size": 5213,
+      "reason": "upstream corresponding source",
+      "result_sha256": "16930013ae872ae388e4c11f4546fda8c5424d59ee1a1f33c1605a8f1f9f686e",
+      "result_size": 5213
+    },
+    "tests/utpp/utpp.h": {
+      "action": "retain",
+      "classification": "source or retained support data",
+      "kind": "file",
+      "original_sha256": "5d332bc4bde535fca61addd70f9bc790a9186d54673dae2a986a01958f20f393",
+      "original_size": 31791,
+      "reason": "upstream corresponding source",
+      "result_sha256": "5d332bc4bde535fca61addd70f9bc790a9186d54673dae2a986a01958f20f393",
+      "result_size": 31791
+    }
+  },
+  "psid_driver": {
+    "decoded_bytes": 290,
+    "decoded_sha256": "0bfdb609af2686bc63c4a8d9fed8ac198c0984524b81a637d4afb49c40fd0c24",
+    "initializer_bytes": 1740,
+    "initializer_sha256": "e3e9c53867a2af69ad0654aafe50a2a006fb77a98470598e6b1142f2acc088c7",
+    "regeneration": "upstream Makefile.am .a65.bin rule: xa -R -G; od -v -An -tx1; sed conversion; exact xa and sed versions not yet pinned"
+  },
+  "retained_notice_files": [
+    "AUTHORS.md",
+    "COPYING",
+    "Makefile.in",
+    "README.md",
+    "aclocal.m4",
+    "build-aux/compile",
+    "build-aux/config.guess",
+    "build-aux/config.sub",
+    "build-aux/depcomp",
+    "build-aux/install-sh",
+    "build-aux/ltmain.sh",
+    "build-aux/missing",
+    "build-aux/test-driver",
+    "configure",
+    "docs/mainpage.dox",
+    "m4/ax_append_compile_flags.m4",
+    "m4/ax_append_flag.m4",
+    "m4/ax_check_compile_flag.m4",
+    "m4/ax_cxx_compile_stdcxx.m4",
+    "m4/ax_pthread.m4",
+    "m4/ax_require_defined.m4",
+    "m4/libtool.m4",
+    "m4/ltoptions.m4",
+    "m4/ltsugar.m4",
+    "m4/ltversion.m4",
+    "m4/lt~obsolete.m4",
+    "src/Event.h",
+    "src/EventCallback.h",
+    "src/EventScheduler.cpp",
+    "src/EventScheduler.h",
+    "src/SidInfoImpl.h",
+    "src/builders/residfp-builder/residfp-builder.cpp",
+    "src/builders/residfp-builder/residfp-emu.cpp",
+    "src/builders/residfp-builder/residfp-emu.h",
+    "src/builders/residfp-builder/residfp.h",
+    "src/builders/sidlite-builder/sidlite-builder.cpp",
+    "src/builders/sidlite-builder/sidlite-emu.cpp",
+    "src/builders/sidlite-builder/sidlite-emu.h",
+    "src/builders/sidlite-builder/sidlite.h",
+    "src/builders/sidlite-builder/sidlite/ADSR.cpp",
+    "src/builders/sidlite-builder/sidlite/ADSR.h",
+    "src/builders/sidlite-builder/sidlite/Filter.cpp",
+    "src/builders/sidlite-builder/sidlite/Filter.h",
+    "src/builders/sidlite-builder/sidlite/README",
+    "src/builders/sidlite-builder/sidlite/SID.cpp",
+    "src/builders/sidlite-builder/sidlite/SID.h",
+    "src/builders/sidlite-builder/sidlite/WavGen.cpp",
+    "src/builders/sidlite-builder/sidlite/WavGen.h",
+    "src/builders/sidlite-builder/sidlite/cw_tables.h",
+    "src/builders/sidlite-builder/sidlite/filt_tables.h",
+    "src/builders/sidlite-builder/sidlite/sl_constants.h",
+    "src/builders/sidlite-builder/sidlite/sl_defs.h.in",
+    "src/builders/sidlite-builder/sidlite/sl_settings.h",
+    "src/c64/Banks/Bank.h",
+    "src/c64/Banks/ColorRAMBank.h",
+    "src/c64/Banks/DisconnectedBusBank.h",
+    "src/c64/Banks/ExtraSidBank.h",
+    "src/c64/Banks/IOBank.h",
+    "src/c64/Banks/NullSid.h",
+    "src/c64/Banks/SidBank.h",
+    "src/c64/Banks/SystemRAMBank.h",
+    "src/c64/Banks/SystemROMBanks.h",
+    "src/c64/Banks/ZeroRAMBank.h",
+    "src/c64/Banks/pla.h",
+    "src/c64/CIA/SerialPort.cpp",
+    "src/c64/CIA/SerialPort.h",
+    "src/c64/CIA/interrupt.cpp",
+    "src/c64/CIA/interrupt.h",
+    "src/c64/CIA/mos652x.cpp",
+    "src/c64/CIA/mos652x.h",
+    "src/c64/CIA/timer.cpp",
+    "src/c64/CIA/timer.h",
+    "src/c64/CIA/tod.cpp",
+    "src/c64/CIA/tod.h",
+    "src/c64/CPU/flags.h",
+    "src/c64/CPU/mos6510.cpp",
+    "src/c64/CPU/mos6510.h",
+    "src/c64/CPU/mos6510debug.cpp",
+    "src/c64/CPU/mos6510debug.h",
+    "src/c64/CPU/opcodes.h",
+    "src/c64/VIC_II/lightpen.h",
+    "src/c64/VIC_II/mos656x.cpp",
+    "src/c64/VIC_II/mos656x.h",
+    "src/c64/VIC_II/sprites.h",
+    "src/c64/c64.cpp",
+    "src/c64/c64.h",
+    "src/c64/c64cia.h",
+    "src/c64/c64cpu.h",
+    "src/c64/c64env.h",
+    "src/c64/c64sid.h",
+    "src/c64/c64vic.h",
+    "src/c64/mmu.cpp",
+    "src/c64/mmu.h",
+    "src/libs/hashlib/LICENSE",
+    "src/libs/hashlib/README.md",
+    "src/player.cpp",
+    "src/player.h",
+    "src/properties.h",
+    "src/psiddrv.a65",
+    "src/psiddrv.cpp",
+    "src/psiddrv.h",
+    "src/reloc65.cpp",
+    "src/reloc65.h",
+    "src/romCheck.h",
+    "src/sidcxx11.h",
+    "src/sidemu.cpp",
+    "src/sidemu.h",
+    "src/sidendian.h",
+    "src/sidmd5.h",
+    "src/sidmemory.h",
+    "src/sidplayfp/SidConfig.cpp",
+    "src/sidplayfp/SidConfig.h",
+    "src/sidplayfp/SidInfo.cpp",
+    "src/sidplayfp/SidInfo.h",
+    "src/sidplayfp/SidTune.cpp",
+    "src/sidplayfp/SidTune.h",
+    "src/sidplayfp/SidTuneInfo.cpp",
+    "src/sidplayfp/SidTuneInfo.h",
+    "src/sidplayfp/sidbuilder.cpp",
+    "src/sidplayfp/sidbuilder.h",
+    "src/sidplayfp/siddefs.h",
+    "src/sidplayfp/sidplayfp.cpp",
+    "src/sidplayfp/sidplayfp.h",
+    "src/sidrandom.h",
+    "src/sidtune/PSID.cpp",
+    "src/sidtune/PSID.h",
+    "src/sidtune/SidTuneBase.cpp",
+    "src/sidtune/SidTuneBase.h",
+    "src/sidtune/SidTuneInfoImpl.h",
+    "src/sidtune/SidTuneTools.cpp",
+    "src/sidtune/SidTuneTools.h",
+    "src/sidtune/p00.cpp",
+    "src/sidtune/p00.h",
+    "src/sidtune/prg.cpp",
+    "src/sidtune/prg.h",
+    "src/simpleMixer.cpp",
+    "src/simpleMixer.h",
+    "src/stringutils.h",
+    "src/utils/STILview/stil.cpp",
+    "src/utils/STILview/stil.h",
+    "src/utils/STILview/stildefs.h",
+    "src/utils/SidDatabase.cpp",
+    "src/utils/SidDatabase.h",
+    "src/utils/iniParser.cpp",
+    "src/utils/iniParser.h",
+    "test/demo.cpp",
+    "test/test.cpp",
+    "tests/Main.cpp",
+    "tests/Makefile.in",
+    "tests/TestMD5.cpp",
+    "tests/TestMos6510.cpp",
+    "tests/TestPSID.cpp",
+    "tests/utpp/LICENSE",
+    "tests/utpp/README.md",
+    "tests/utpp/checks.h",
+    "tests/utpp/reporter_dbgout.h",
+    "tests/utpp/reporter_stream.h",
+    "tests/utpp/reporter_xml.h",
+    "tests/utpp/utpp.h"
+  ],
+  "sanitized_archive_sha256": "337232064cfc098309237008eb16f583276d741bfc32bdc4d4f09409a8b042ff",
+  "sanitizer_sha256": "9098993b61817e51ab4c52552936e23b6802f62f075c4c6f31dc46b335239287",
+  "schema": 1,
+  "tools": {
+    "aclocal": "aclocal (GNU automake) 1.18.1",
+    "autoconf": "autoconf (GNU Autoconf) 2.73",
+    "automake": "automake (GNU automake) 1.18.1",
+    "autoreconf": "autoreconf (GNU Autoconf) 2.73",
+    "libtoolize": "glibtoolize (GNU libtool) 2.6.2"
+  },
+  "tree_sha256": "d71aa30c26ea031f7d75719873d01bdb51af2c8aa07f7852faab9effe9667e17",
+  "upstream_archive_sha256": "6d16c20e523ac4d3e385531dafe247a830b59bcb4eb73a557f15cf4e7ae6da84",
+  "upstream_commit": "b1e8f1deedf41d343123319237c0d008d72cbea7"
+}

@@ -43,7 +43,13 @@ use std::sync::Arc;
 /// What went wrong inside a native call.
 enum Failure {
     Aaudio(AaudioError),
+    Dac(usbdac_core::Error),
     Jni(jni::errors::Error),
+}
+impl From<usbdac_core::Error> for Failure {
+    fn from(error: usbdac_core::Error) -> Self {
+        Self::Dac(error)
+    }
 }
 
 impl From<AaudioError> for Failure {
@@ -74,6 +80,10 @@ fn run<'l, T: Default>(
                 Err(jni::errors::Error::JavaException)
             }
             Err(Failure::Jni(error)) => Err(error),
+            Err(Failure::Dac(error)) => {
+                crate::throw(env, error.code(), &error.message())?;
+                Err(jni::errors::Error::JavaException)
+            }
         }
     })
     .resolve::<ThrowRuntimeExAndDefault>()
@@ -179,6 +189,7 @@ pub fn aaudio_open<'l>(
             return Err(AaudioError::invalid_argument("the request is null").into());
         }
         let request = OpenRequest::from_json(&request_json.try_to_string(env)?)?;
+        let [id] = crate::registry::reserve_ids()?;
         let notify: Box<dyn Fn(Event) + Send + Sync> = if listener.is_null() {
             Box::new(|_| {})
         } else {
@@ -187,7 +198,7 @@ pub fn aaudio_open<'l>(
         };
         let level = u32::try_from(api_level).unwrap_or(0);
         let output = open_output(&request, level, notify)?;
-        let id = crate::registry::next_id();
+        let id = id.value();
         OUTPUTS.lock().insert(id, Arc::new(output));
         Ok(id as i64)
     })

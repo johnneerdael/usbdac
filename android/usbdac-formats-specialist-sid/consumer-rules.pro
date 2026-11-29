@@ -1,0 +1,2 @@
+-keep class dev.usbdac.formats.sid.SidNativeInput { *; }
+-keep class dev.usbdac.formats.sid.SidNativeIo { *; }

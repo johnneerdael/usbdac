@@ -12,22 +12,22 @@ import subprocess
 import tarfile
 import tomllib
 import zipfile
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_inventory import MAVEN_SUFFIXES, coordinates, required as inventory_required
+import standard_release
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    h = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            h.update(block)
+    return h.hexdigest()
 
 
-def required(root, version):
-    return {f"maven/dev/usbdac/{name}/{version}/{name}-{version}{suffix}"
-            for name in ("usbdac", "usbdac-media3")
-            for suffix in (".aar", ".pom", ".module", "-sources.jar")} | {
-                f"assets/usbdac-{version}-jniLibs.zip",
-                f"crates/usbdac-core-{version}.crate",
-                f"crates/usbdac-core-{version}.publish.json",
-                "SHA256SUMS.txt",
-                "assets/device-compatibility-candidates.md",
-            }
+def required(root, version, profile="driver"):
+    return inventory_required(version, profile)
 
 
 def files(root):
@@ -38,18 +38,88 @@ def command(*args):
     return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip()
 
 
-def stage(root, version):
+def publish_metadata(crate, package, version):
+    """Compare every dependency scope against Cargo's normalized manifest."""
+    deps = [{"name": d['name'], "version_req": d['req'], "features": d['features'],
+             "optional": d['optional'], "default_features": d['uses_default_features'],
+             "target": d['target'], "kind": d['kind'] or 'normal', "registry": d['registry'],
+             "explicit_name_in_toml": d['rename']} for d in package['dependencies']]
+    with tarfile.open(crate, 'r:gz') as archive:
+        normalized = tomllib.loads(archive.extractfile(f"{package['name']}-{version}/Cargo.toml").read().decode())
+    if (normalized['package']['name'], normalized['package']['version']) != (package['name'], version):
+        raise SystemExit('Packaged manifest name/version mismatch')
+    actual = {}
+    scopes = [(None, normalized)] + list(normalized.get('target', {}).items())
+    for target, section in scopes:
+        for kind, field in (('normal', 'dependencies'), ('build', 'build-dependencies'), ('dev', 'dev-dependencies')):
+            for alias, spec in section.get(field, {}).items():
+                if isinstance(spec, str):
+                    spec = {'version': spec}
+                key = (target, kind, alias)
+                actual[key] = spec
+    expected = {(d['target'], d['kind'], d['explicit_name_in_toml'] or d['name']): d for d in deps}
+    if len(expected) != len(deps) or set(actual) != set(expected):
+        raise SystemExit('Packaged dependency set mismatch')
+    for key, dep in expected.items():
+        spec = actual[key]
+        if (spec.get('package', key[2]) != dep['name'] or
+            spec.get('version') != dep['version_req'].removeprefix('^') or
+            sorted(spec.get('features', [])) != sorted(dep['features']) or
+            spec.get('optional', False) != dep['optional'] or
+            spec.get('default-features', True) != dep['default_features'] or
+            spec.get('registry') != dep['registry']):
+            raise SystemExit(f'Packaged dependency mismatch: {key}')
+    if normalized.get('features', {}) != package['features']:
+        raise SystemExit('Packaged features mismatch')
+    m = {k: package.get(k) for k in ('authors', 'description', 'documentation', 'homepage', 'keywords',
+         'categories', 'license', 'license_file', 'repository', 'links', 'rust_version', 'features')}
+    m.update(name=package['name'], vers=version, deps=deps,
+             readme=(Path(package['manifest_path']).parent / package['readme']).read_text() if package.get('readme') else None,
+             readme_file=Path(package['readme']).name if package.get('readme') else None)
+    if m['readme_file']:
+        with tarfile.open(crate, 'r:gz') as archive:
+            packaged_readme = archive.extractfile(f"{package['name']}-{version}/{m['readme_file']}")
+            if packaged_readme is None or packaged_readme.read().decode() != m['readme']:
+                raise SystemExit('Packaged README does not match publish metadata')
+    return m
+
+
+def check_source_profile(profile, source):
+    if not source:
+        raise SystemExit('Missing source identity for release profile')
+    result = subprocess.run(['git', 'show', f'{source}:.github/release-profile'],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if result.returncode:
+        # Old reserved commits predate profile selection and are driver-only.
+        if subprocess.run(['git', 'cat-file', '-e', f'{source}^{{commit}}'],
+                          stderr=subprocess.PIPE).returncode:
+            raise SystemExit('Release source is unavailable')
+        declared = 'driver'
+    else:
+        declared = result.stdout.strip()
+    if declared not in ('driver', 'standard') or declared != profile:
+        raise SystemExit('Release profile does not match selected source')
+
+
+def stage(root, version, profile="driver"):
+    check_source_profile(profile, os.environ.get('SOURCE_SHA'))
+    maven, crate_names = coordinates(profile)
     root.mkdir(parents=True, exist_ok=False)
-    for name in ("usbdac", "usbdac-media3"):
+    for name in maven:
         src = Path(f"android/build/staging/dev/usbdac/{name}/{version}")
         dst = root / 'maven' / 'dev' / 'usbdac' / name / version
         dst.mkdir(parents=True)
-        for suffix in ('.aar', '.pom', '.module', '-sources.jar'):
-            shutil.copyfile(src / f'{name}-{version}{suffix}', dst / f'{name}-{version}{suffix}')
+        for suffix in MAVEN_SUFFIXES:
+            source = src / f'{name}-{version}{suffix}'
+            if source.is_symlink() or not source.is_file():
+                raise SystemExit(f'Missing or symlinked Maven artifact: {source}')
+            shutil.copyfile(source, dst / source.name)
     assets = root / 'assets'
     assets.mkdir()
     native = Path('android/usbdac/src/main/jniLibs')
     native_files = sorted(native.rglob('*.so'))
+    if any(p.is_symlink() for p in native.rglob('*')):
+        raise SystemExit('Native archive input contains a symlink')
     if {str(p.relative_to(native)) for p in native_files} != {f'{abi}/libusbdac.so' for abi in ('arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86')}:
         raise SystemExit('Native archive must contain exactly the four supported ABIs')
     with zipfile.ZipFile(assets / f'usbdac-{version}-jniLibs.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -57,49 +127,35 @@ def stage(root, version):
             archive.write(p, p.relative_to(native))
     crates = root / 'crates'
     crates.mkdir()
-    crate = crates / f'usbdac-core-{version}.crate'
-    shutil.copyfile(f'target/package/usbdac-core-{version}.crate', crate)
     shutil.copyfile('docs/design/device-compatibility-candidates.md', assets / 'device-compatibility-candidates.md')
+    lock = None
+    if profile == 'standard':
+        playback_manifest = standard_release.assemble(assets, version)
+        lock = standard_release.runtime_lock(root, version, playback_manifest)
+        standard_release.package_player(lock)
     metadata = json.loads(command('cargo', 'metadata', '--format-version=1', '--no-deps', '--locked'))
-    package = next(p for p in metadata['packages'] if p['name'] == 'usbdac-core')
-    if package['version'] != version:
-        raise SystemExit('Crate version mismatch')
-    deps = [{"name": d['name'], "version_req": d['req'], "features": d['features'],
-             "optional": d['optional'], "default_features": d['uses_default_features'],
-             "target": d['target'], "kind": d['kind'] or 'normal', "registry": d['registry'],
-             "explicit_name_in_toml": d['rename']} for d in package['dependencies']]
-    m = {k: package.get(k) for k in ('authors', 'description', 'documentation', 'homepage', 'keywords',
-        'categories', 'license', 'license_file', 'repository', 'links', 'rust_version', 'features')}
-    m.update(name=package['name'], vers=version, deps=deps,
-             readme=(Path(package['manifest_path']).parent / package['readme']).read_text() if package.get('readme') else None,
-             readme_file=Path(package['readme']).name if package.get('readme') else None)
-    with tarfile.open(crate, 'r:gz') as archive:
-        normalized = tomllib.loads(archive.extractfile(f'usbdac-core-{version}/Cargo.toml').read().decode())
-        if m['readme_file'] and archive.extractfile(f"usbdac-core-{version}/{m['readme_file']}").read().decode() != m['readme']:
-            raise SystemExit('Packaged README does not match publish metadata')
-    if normalized['package']['name'] != m['name'] or normalized['package']['version'] != version:
-        raise SystemExit('Packaged manifest name/version mismatch')
-    for dep in deps:
-        if dep['target'] is not None or dep['kind'] != 'normal' or dep['explicit_name_in_toml']:
-            raise SystemExit('Unsupported dependency shape requires explicit publish metadata validation')
-        spec = normalized['dependencies'].get(dep['name'])
-        if (not isinstance(spec, dict) or spec.get('version') != dep['version_req'].lstrip('^')
-                or sorted(spec.get('features', [])) != sorted(dep['features'])
-                or spec.get('optional', False) != dep['optional']
-                or spec.get('default-features', True) != dep['default_features']):
-            raise SystemExit(f"Packaged dependency mismatch: {dep['name']}")
-    if normalized.get('features', {}) != m['features']:
-        raise SystemExit('Packaged features mismatch')
-    if set(normalized['dependencies']) != {d['name'] for d in deps}:
-        raise SystemExit('Packaged dependency set mismatch')
-    (crates / f'usbdac-core-{version}.publish.json').write_text(json.dumps(m, sort_keys=True) + '\n')
+    for name in crate_names:
+        package = next(p for p in metadata['packages'] if p['name'] == name)
+        if package['version'] != version:
+            raise SystemExit(f'Crate version mismatch: {name}')
+        crate = crates / f'{name}-{version}.crate'
+        shutil.copyfile(f'target/package/{name}-{version}.crate', crate)
+        if crate.stat().st_size > 10_000_000:
+            raise SystemExit(f'Crate exceeds crates.io size limit: {name}')
+        (crates / f'{name}-{version}.publish.json').write_text(
+            json.dumps(publish_metadata(crate, package, version), sort_keys=True) + '\n')
+    if lock is not None:
+        with tarfile.open(crates / f'usbdac-player-{version}.crate', 'r:gz') as archive:
+            embedded = json.load(archive.extractfile(f'usbdac-player-{version}/android-runtime-lock.json'))
+        if embedded != lock:
+            raise SystemExit('Player crate runtime lock mismatch')
     payload_files = files(root)
     (root / 'SHA256SUMS.txt').write_text(''.join(f"{entry['sha256']}  {name}\n" for name, entry in payload_files.items()))
     entries = files(root)
-    if set(entries) != required(root, version):
+    if set(entries) != required(root, version, profile):
         raise SystemExit('Staged payload does not contain exactly the required files')
     env = os.environ
-    manifest = {"schema_version": 1, "repository": env['GITHUB_REPOSITORY'], "repository_id": int(env['GITHUB_REPOSITORY_ID']),
+    manifest = {"schema_version": 2 if profile == "standard" else 1, "profile": profile, "repository": env['GITHUB_REPOSITORY'], "repository_id": int(env['GITHUB_REPOSITORY_ID']),
                 "source_sha": env['SOURCE_SHA'], "workflow_sha": env['GITHUB_SHA'],
                 "workflow_file": ".github/workflows/release.yml", "gate_job": "release-gates / AAR, unit tests and sample",
                 "run_id": int(env['GITHUB_RUN_ID']), "run_attempt": int(env['GITHUB_RUN_ATTEMPT']),
@@ -114,17 +170,28 @@ def stage(root, version):
     (root / 'manifest.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
 
 
-def verify(root, expected):
+def verify(root, expected, profile="driver"):
+    if profile == 'standard':
+        check_source_profile(profile, expected.get('source_sha'))
     if any(path.is_symlink() for path in root.rglob('*')):
         raise SystemExit('Release payload contains a symlink')
     manifest = json.loads((root / 'manifest.json').read_text())
+    if manifest.get('profile', 'driver') != profile:
+        raise SystemExit('Manifest release profile mismatch')
     for key, value in expected.items():
         if manifest.get(key) != value:
             raise SystemExit(f'Manifest {key} mismatch')
-    if manifest.get('schema_version') != 1 or set(manifest.get('files', {})) != required(root, expected['version']):
+    if manifest.get('schema_version') != (2 if profile == 'standard' else 1) or set(manifest.get('files', {})) != required(root, expected['version'], profile):
         raise SystemExit('Unknown schema or incomplete payload')
     if files(root) != manifest['files']:
         raise SystemExit('Release payload is missing, changed, or contains unexpected files')
+    if profile == 'standard':
+        playback_manifest = standard_release.verify_packs(root / 'assets', expected['version'])
+        lock = standard_release.runtime_lock(root, expected['version'], playback_manifest)
+        with tarfile.open(root / 'crates' / f"usbdac-player-{expected['version']}.crate", 'r:gz') as archive:
+            embedded = json.load(archive.extractfile(f"usbdac-player-{expected['version']}/android-runtime-lock.json"))
+        if embedded != lock:
+            raise SystemExit('Player crate runtime lock mismatch')
     return manifest
 
 
@@ -203,7 +270,7 @@ def gh_api(path):
     return subprocess.check_output(['gh', 'api', path])
 
 
-def seal(root, receipt_path, version, env, api=gh_api):
+def seal(root, receipt_path, version, env, api=gh_api, profile='driver'):
     payload_attempt = attempt_number(env.get('PAYLOAD_RUN_ATTEMPT'), 'gate payload')
     sealing_attempt = attempt_number(env.get('RECEIPT_RUN_ATTEMPT'), 'gate receipt')
     if payload_attempt > sealing_attempt:
@@ -220,7 +287,7 @@ def seal(root, receipt_path, version, env, api=gh_api):
         raise SystemExit('Gate payload artifact API identity mismatch')
     verify(root, dict(repository=env.get('SOURCE_REPOSITORY', repo), version=version, source_sha=source_sha,
                       workflow_sha=env['WORKFLOW_SHA'], run_id=run_id, run_attempt=payload_attempt,
-                      reservation_run_id=int(env['RESERVATION_RUN_ID'])))
+                      reservation_run_id=int(env['RESERVATION_RUN_ID'])), profile)
     validators = []
     if env.get('VALIDATOR') == 'true':
         for platform in ('android', 'mac'):
@@ -235,7 +302,7 @@ def seal(root, receipt_path, version, env, api=gh_api):
                 raise SystemExit('Validator artifact API identity mismatch')
             raw = api(f'repos/{repo}/actions/artifacts/{artifact_id}/zip')
             validators.append(validator_subject(raw, platform, artifact_id, validator_digest, run_id, attempt, version, source_sha, env['GITHUB_REPOSITORY_ID']))
-    receipt = dict(schema_version=3, validators=validators, repository_id=int(env['GITHUB_REPOSITORY_ID']), gate_identity=GATE_IDENTITY,
+    receipt = dict(schema_version=3, profile=profile, validators=validators, repository_id=int(env['GITHUB_REPOSITORY_ID']), gate_identity=GATE_IDENTITY,
                    repository=repo, version=version, source_sha=source_sha, workflow_sha=env['WORKFLOW_SHA'], run_id=run_id,
                    run_attempt=payload_attempt, receipt_run_attempt=sealing_attempt,
                    reservation_run_id=int(env['RESERVATION_RUN_ID']), artifact_id=int(env['ARTIFACT_ID']),
@@ -245,7 +312,7 @@ def seal(root, receipt_path, version, env, api=gh_api):
     return receipt
 
 
-def check_receipt(receipt, manifest_path, expected, sealing_attempt, repository_id):
+def check_receipt(receipt, manifest_path, expected, sealing_attempt, repository_id, profile='driver'):
     """Bind a gate receipt to the verified payload and the attempt that sealed it."""
     schema = receipt.get('schema_version')
     if schema in (2, 3) and receipt.get('gate_identity') != GATE_IDENTITY:
@@ -254,10 +321,12 @@ def check_receipt(receipt, manifest_path, expected, sealing_attempt, repository_
         raise SystemExit('Unsupported receipt schema')
     if any(receipt.get(k) != v for k, v in expected.items()) or receipt.get('manifest_sha256') != digest(manifest_path):
         raise SystemExit('Gate receipt or manifest mismatch')
+    manifest = json.loads(manifest_path.read_text())
+    if receipt.get('profile', 'driver') != profile or manifest.get('profile', 'driver') != profile:
+        raise SystemExit('Gate receipt release profile mismatch')
     if receipt_attempt(receipt) != sealing_attempt or receipt['run_attempt'] > sealing_attempt:
         raise SystemExit('Gate receipt attempt mismatch')
     if schema == 3:
-        manifest = json.loads(manifest_path.read_text())
         if receipt.get('repository_id') != repository_id or manifest.get('repository_id') != repository_id:
             raise SystemExit('Gate evidence repository ID mismatch')
 
@@ -268,29 +337,33 @@ def main():
     parser.add_argument('root', type=Path)
     parser.add_argument('--version', required=True)
     parser.add_argument('--receipt', type=Path, help='gate receipt to write (seal) or check (check-receipt)')
+    parser.add_argument('--profile', choices=('driver', 'standard'), default='driver')
     args = parser.parse_args()
     env = os.environ
     if args.action in ('seal', 'check-receipt') and args.receipt is None:
         parser.error(f'--receipt is required with {args.action}')
     if args.action == 'stage':
-        stage(args.root, args.version)
+        stage(args.root, args.version, args.profile)
     elif args.action == 'seal':
-        seal(args.root, args.receipt, args.version, env)
+        check_source_profile(args.profile, env['SOURCE_SHA'])
+        seal(args.root, args.receipt, args.version, env, profile=args.profile)
     elif args.action == 'check-receipt':
         # SOURCE_RUN_ATTEMPT is the payload's attempt; RECEIPT_RUN_ATTEMPT sealed the receipt.
         expected = dict(repository=env['SOURCE_REPOSITORY'], version=args.version,
                         source_sha=env['SOURCE_SHA'], workflow_sha=env['WORKFLOW_SHA'],
                         run_id=int(env['SOURCE_RUN_ID']), run_attempt=int(env['SOURCE_RUN_ATTEMPT']),
                         reservation_run_id=int(env['RESERVATION_RUN_ID']))
-        verify(args.root, expected)
+        check_source_profile(args.profile, expected['source_sha'])
+        verify(args.root, expected, args.profile)
         check_receipt(json.loads(args.receipt.read_text()), args.root / 'manifest.json',
                       dict(expected, artifact_id=int(env['PAYLOAD_ID'])),
-                      attempt_number(env.get('RECEIPT_RUN_ATTEMPT'), 'gate receipt'), int(env['GITHUB_REPOSITORY_ID']))
+                      attempt_number(env.get('RECEIPT_RUN_ATTEMPT'), 'gate receipt'), int(env['GITHUB_REPOSITORY_ID']), args.profile)
     else:
+        check_source_profile(args.profile, env['SOURCE_SHA'])
         verify(args.root, dict(repository=env.get('SOURCE_REPOSITORY', env['GITHUB_REPOSITORY']), version=args.version,
                source_sha=env['SOURCE_SHA'], workflow_sha=env['WORKFLOW_SHA'],
                run_id=int(env['SOURCE_RUN_ID']), run_attempt=int(env['SOURCE_RUN_ATTEMPT']),
-               reservation_run_id=int(env['RESERVATION_RUN_ID'])))
+               reservation_run_id=int(env['RESERVATION_RUN_ID'])), args.profile)
 
 
 if __name__ == '__main__':

@@ -33,10 +33,137 @@ use jni::objects::{JByteArray, JByteBuffer, JObject, JString};
 use jni::strings::JNIString;
 use jni::{jni_mangle, jni_str, Env, EnvUnowned};
 use listener::JavaListener;
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 use registry::DacEntry;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Arc;
 use usbdac_core::{Dac, DacListener, Error};
+
+struct PlayerOriginalOwnerState {
+    revoked: bool,
+    in_flight: usize,
+    finalizing: bool,
+}
+struct PlayerOriginalOwner {
+    id: u64,
+    state: Mutex<PlayerOriginalOwnerState>,
+}
+static PLAYER_ORIGINAL_OWNERS: Lazy<Mutex<HashMap<u64, Arc<PlayerOriginalOwner>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+struct PlayerOriginalLease(Arc<PlayerOriginalOwner>);
+fn finish_player_original_owner(owner: &Arc<PlayerOriginalOwner>) {
+    Dac::revoke_player_original_owner(owner.id);
+    let mut owners = PLAYER_ORIGINAL_OWNERS.lock();
+    if owners
+        .get(&owner.id)
+        .is_some_and(|current| Arc::ptr_eq(current, owner))
+    {
+        owners.remove(&owner.id);
+    }
+}
+impl Drop for PlayerOriginalLease {
+    fn drop(&mut self) {
+        let finish = {
+            let mut state = self.0.state.lock();
+            state.in_flight -= 1;
+            if state.revoked && state.in_flight == 0 && !state.finalizing {
+                state.finalizing = true;
+                true
+            } else {
+                false
+            }
+        };
+        if finish {
+            finish_player_original_owner(&self.0);
+        }
+    }
+}
+fn player_original_lease(owner: u64) -> Outcome<PlayerOriginalLease> {
+    let owners = PLAYER_ORIGINAL_OWNERS.lock();
+    let entry = owners
+        .get(&owner)
+        .cloned()
+        .ok_or_else(|| Failure::Bad("stale Player original owner".into()))?;
+    {
+        let mut state = entry.state.lock();
+        if state.revoked {
+            return Err(Failure::Bad("revoked Player original owner".into()));
+        }
+        state.in_flight = state
+            .in_flight
+            .checked_add(1)
+            .ok_or_else(|| Failure::Bad("Player owner operation capacity exceeded".into()))?;
+    }
+    Ok(PlayerOriginalLease(entry))
+}
+
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn player_original_owner_create<'l>(mut env: EnvUnowned<'l>, _class: JObject<'l>) -> i64 {
+    run(&mut env, |_env| {
+        let mut owners = PLAYER_ORIGINAL_OWNERS.lock();
+        if owners.len() >= 256 {
+            return Err(Failure::Bad(
+                "Player original owner capacity exceeded".into(),
+            ));
+        }
+        let [id] = registry::reserve_ids()?;
+        let value = id.value();
+        owners.insert(
+            value,
+            Arc::new(PlayerOriginalOwner {
+                id: value,
+                state: Mutex::new(PlayerOriginalOwnerState {
+                    revoked: false,
+                    in_flight: 0,
+                    finalizing: false,
+                }),
+            }),
+        );
+        Ok(value as i64)
+    })
+}
+
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn player_original_owner_release<'l>(mut env: EnvUnowned<'l>, _class: JObject<'l>, owner: i64) {
+    run(&mut env, |_env| {
+        let value = u64::try_from(owner)
+            .map_err(|_| Failure::Bad("invalid Player original owner".into()))?;
+        let entry = PLAYER_ORIGINAL_OWNERS
+            .lock()
+            .get(&value)
+            .cloned()
+            .ok_or_else(|| Failure::Bad("stale Player original owner".into()))?;
+        let finish = {
+            let mut state = entry.state.lock();
+            state.revoked = true;
+            if state.in_flight == 0 && !state.finalizing {
+                state.finalizing = true;
+                true
+            } else {
+                false
+            }
+        };
+        if finish {
+            finish_player_original_owner(&entry);
+        }
+        Ok(())
+    })
+}
+
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn player_original_owner_retired<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    owner: i64,
+) -> bool {
+    run(&mut env, |_env| {
+        let value = u64::try_from(owner)
+            .map_err(|_| Failure::Bad("invalid Player original owner".into()))?;
+        Ok(!PLAYER_ORIGINAL_OWNERS.lock().contains_key(&value))
+    })
+}
 
 /// What went wrong inside a native call.
 #[cfg_attr(test, derive(Debug))]
@@ -352,8 +479,307 @@ pub fn dac_open<'l>(
     run(&mut env, |env| {
         let info = json::parse_device_info(&string_of(env, &device_info_json)?)?;
         let config = json::parse_config(optional_string_of(env, &config_json)?.as_deref())?;
-        let dac = Dac::open(fd, info, config)?;
-        Ok(registry::insert_dac(DacEntry::new(dac)) as i64)
+        registry::reserve_then(|[id, retirement]| -> Outcome<i64> {
+            let dac = Dac::open(fd, info, config)?;
+            Ok(registry::insert_dac(id, DacEntry::new(dac, retirement)) as i64)
+        })
+    })
+}
+
+/// Player-only open: capture raw original controls before startup mutation.
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn dac_open_player<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    fd: i32,
+    device_info_json: JString<'l>,
+    config_json: JString<'l>,
+    attachment_generation: i64,
+    owner_id: i64,
+    claim_snapshot: i64,
+) -> i64 {
+    run(&mut env, |env| {
+        let generation = u64::try_from(attachment_generation)
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| Failure::Bad("invalid Player attachment generation".into()))?;
+        let owner = u64::try_from(owner_id)
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| Failure::Bad("invalid Player original owner".into()))?;
+        let _owner_lease = player_original_lease(owner)?;
+        let claim = if claim_snapshot == 0 {
+            None
+        } else {
+            Some(
+                u64::try_from(claim_snapshot)
+                    .ok()
+                    .filter(|value| *value > 0)
+                    .ok_or_else(|| Failure::Bad("invalid Player original claim".into()))?,
+            )
+        };
+        let info = json::parse_device_info(&string_of(env, &device_info_json)?)?;
+        let config = json::parse_config(optional_string_of(env, &config_json)?.as_deref())?;
+        registry::reserve_then(|[id, retirement]| -> Outcome<i64> {
+            let dac = Dac::open_player(fd, info, config, generation, owner, claim)?;
+            Ok(registry::insert_dac(id, DacEntry::new(dac, retirement)) as i64)
+        })
+    })
+}
+
+fn player_original_args(owner: i64, snapshot: i64, generation: i64) -> Outcome<(u64, u64, u64)> {
+    let positive = |value: i64| {
+        u64::try_from(value)
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| Failure::Bad("invalid Player original control authority".into()))
+    };
+    let owner = positive(owner)?;
+    Ok((owner, positive(snapshot)?, positive(generation)?))
+}
+
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn player_original_id<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    dac: i64,
+    owner: i64,
+    generation: i64,
+) -> i64 {
+    run(&mut env, |_env| {
+        let (owner, _, generation) = player_original_args(owner, 1, generation)?;
+        let _owner_lease = player_original_lease(owner)?;
+        Ok(i64::try_from(
+            registry::dac(dac)?
+                .dac
+                .player_original_id(owner, generation)?,
+        )
+        .map_err(|_| Failure::Bad("Player original snapshot id out of range".into()))?)
+    })
+}
+
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn player_original_controls<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    dac: i64,
+    owner: i64,
+    snapshot: i64,
+    generation: i64,
+) -> JString<'l> {
+    run(&mut env, |env| {
+        let (owner, snapshot, generation) = player_original_args(owner, snapshot, generation)?;
+        let _owner_lease = player_original_lease(owner)?;
+        let value = registry::dac(dac)?
+            .dac
+            .player_original_controls(owner, snapshot, generation)?;
+        Ok(JString::from_str(env, value.to_string())?)
+    })
+}
+
+fn validate_player_control_fence(value: &Value) -> Outcome<()> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| Failure::Bad("Player control fence must be an object".into()))?;
+    let allowed_top = [
+        "snapshotId",
+        "attachmentGeneration",
+        "captureCapacityExceeded",
+        "controls",
+    ];
+    if object
+        .keys()
+        .any(|key| !allowed_top.contains(&key.as_str()))
+    {
+        return Err(Failure::Bad("unknown Player control fence field".into()));
+    }
+    let routes = object
+        .get("controls")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Failure::Bad("missing Player control routes".into()))?;
+    if routes.len() > 32 {
+        return Err(Failure::Bad("too many Player control routes".into()));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for route in routes {
+        let obj = route
+            .as_object()
+            .ok_or_else(|| Failure::Bad("invalid Player control route".into()))?;
+        let allowed = [
+            "interface",
+            "unit",
+            "protocol",
+            "volumeSelector",
+            "muteSelector",
+            "muteChannel",
+            "resolution",
+            "ranges",
+            "topologyMatches",
+            "channels",
+            "originalMute",
+            "originalMuteKnown",
+            "currentMute",
+            "restoreMute",
+        ];
+        if obj.keys().any(|key| !allowed.contains(&key.as_str())) {
+            return Err(Failure::Bad("unknown Player control route field".into()));
+        }
+        let interface = obj
+            .get("interface")
+            .and_then(Value::as_u64)
+            .filter(|v| *v <= 255)
+            .ok_or_else(|| Failure::Bad("invalid control interface".into()))?;
+        let unit = obj
+            .get("unit")
+            .and_then(Value::as_u64)
+            .filter(|v| *v <= 255)
+            .ok_or_else(|| Failure::Bad("invalid control unit".into()))?;
+        let protocol = obj
+            .get("protocol")
+            .and_then(Value::as_str)
+            .filter(|v| ["Uac1", "Uac2", "Uac3"].contains(v))
+            .ok_or_else(|| Failure::Bad("invalid control protocol".into()))?;
+        if !seen.insert((interface, unit, protocol.to_owned())) {
+            return Err(Failure::Bad("duplicate Player control route".into()));
+        }
+        for field in ["volumeSelector", "muteSelector", "resolution"] {
+            if obj.get(field).is_some_and(|v| v.as_i64().is_none()) {
+                return Err(Failure::Bad("invalid control metadata".into()));
+            }
+        }
+        if obj.get("topologyMatches").is_some_and(|v| !v.is_boolean())
+            || obj
+                .get("originalMuteKnown")
+                .is_some_and(|v| !v.is_boolean())
+            || obj
+                .get("currentMute")
+                .is_some_and(|v| !v.is_null() && !v.is_boolean())
+            || obj
+                .get("originalMute")
+                .is_some_and(|v| !v.is_null() && !v.is_boolean())
+        {
+            return Err(Failure::Bad("invalid control read outcome".into()));
+        }
+        if let Some(ranges) = obj.get("ranges") {
+            let ranges = ranges
+                .as_array()
+                .ok_or_else(|| Failure::Bad("invalid control ranges".into()))?;
+            if ranges.len() > 32 {
+                return Err(Failure::Bad("too many control ranges".into()));
+            }
+            for range in ranges {
+                let range = range
+                    .as_object()
+                    .ok_or_else(|| Failure::Bad("invalid control range".into()))?;
+                if range.len() != 3
+                    || ["min", "max", "resolution"].iter().any(|key| {
+                        range
+                            .get(*key)
+                            .and_then(Value::as_i64)
+                            .and_then(|v| i16::try_from(v).ok())
+                            .is_none()
+                    })
+                {
+                    return Err(Failure::Bad("invalid control range values".into()));
+                }
+            }
+        }
+        if obj
+            .get("muteChannel")
+            .is_some_and(|v| !v.is_null() && v.as_u64().filter(|n| *n <= 255).is_none())
+        {
+            return Err(Failure::Bad("invalid mute channel".into()));
+        }
+        if obj.get("restoreMute").is_some_and(|v| !v.is_boolean()) {
+            return Err(Failure::Bad("invalid mute fence".into()));
+        }
+        if obj.get("restoreMute").and_then(Value::as_bool) == Some(true)
+            && obj.get("currentMute").and_then(Value::as_bool).is_none()
+        {
+            return Err(Failure::Bad("missing expected mute value".into()));
+        }
+        let channels = obj
+            .get("channels")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Failure::Bad("missing fenced channels".into()))?;
+        if channels.len() > 32 {
+            return Err(Failure::Bad("too many fenced channels".into()));
+        }
+        let mut seen_channels = std::collections::HashSet::new();
+        for channel in channels {
+            let entry = channel
+                .as_object()
+                .ok_or_else(|| Failure::Bad("invalid fenced channel".into()))?;
+            if entry.keys().any(|key| {
+                ![
+                    "channel",
+                    "originalRaw",
+                    "originalKnown",
+                    "currentRaw",
+                    "restore",
+                ]
+                .contains(&key.as_str())
+            }) {
+                return Err(Failure::Bad("unknown fenced channel field".into()));
+            }
+            let index = entry
+                .get("channel")
+                .and_then(Value::as_u64)
+                .filter(|v| *v <= 255)
+                .ok_or_else(|| Failure::Bad("invalid channel".into()))?;
+            if !seen_channels.insert(index) {
+                return Err(Failure::Bad("duplicate fenced channel".into()));
+            }
+            if entry.get("originalKnown").is_some_and(|v| !v.is_boolean())
+                || ["originalRaw", "currentRaw"].iter().any(|key| {
+                    entry.get(*key).is_some_and(|v| {
+                        !v.is_null() && v.as_i64().and_then(|n| i16::try_from(n).ok()).is_none()
+                    })
+                })
+            {
+                return Err(Failure::Bad("invalid channel read outcome".into()));
+            }
+            if entry.get("restore").is_some_and(|v| !v.is_boolean()) {
+                return Err(Failure::Bad("invalid restoration flag".into()));
+            }
+            if entry.get("restore").and_then(Value::as_bool) == Some(true)
+                && entry
+                    .get("currentRaw")
+                    .and_then(Value::as_i64)
+                    .and_then(|v| i16::try_from(v).ok())
+                    .is_none()
+            {
+                return Err(Failure::Bad("missing expected channel value".into()));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn player_restore_original<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    dac: i64,
+    owner: i64,
+    snapshot: i64,
+    generation: i64,
+    expected_json: JString<'l>,
+) -> JString<'l> {
+    run(&mut env, |env| {
+        let (owner, snapshot, generation) = player_original_args(owner, snapshot, generation)?;
+        let _owner_lease = player_original_lease(owner)?;
+        let text = string_of(env, &expected_json)?;
+        if text.len() > 65_536 {
+            return Err(Failure::Bad("Player control fence exceeds capacity".into()));
+        }
+        let expected: Value = serde_json::from_str(&text)
+            .map_err(|error| Failure::Bad(format!("invalid Player control fence: {error}")))?;
+        validate_player_control_fence(&expected)?;
+        let value = registry::dac(dac)?
+            .dac
+            .player_restore_original(owner, snapshot, generation, &expected)?;
+        Ok(JString::from_str(env, value.to_string())?)
     })
 }
 
@@ -484,9 +910,10 @@ pub fn dac_negotiate<'l>(
     run(&mut env, |env| {
         let request = json::parse_request(&string_of(env, &request_json)?)?;
         let entry = registry::dac(dac)?;
+        let [id] = registry::reserve_ids()?;
         let format = entry.dac.negotiate(&request)?;
         let description = json::stream_format(0, &format);
-        let id = entry.remember_format(format);
+        let id = entry.remember_format(id, format)?;
         let mut description = description;
         description["format_id"] = Value::from(id);
         java_string(env, &description)
@@ -515,11 +942,161 @@ pub fn dac_negotiate_candidates<'l>(
             .map(|item| json::parse_request(&item.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
         let entry = registry::dac(dac)?;
+        let [id] = registry::reserve_ids()?;
         let format = entry.dac.negotiate_candidates(&requests)?;
         let mut description = json::stream_format(0, &format);
-        let id = entry.remember_format(format);
+        let id = entry.remember_format(id, format)?;
         description["format_id"] = Value::from(id);
         java_string(env, &description)
+    })
+}
+
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn dac_negotiate_pcm_layout<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    dac: i64,
+    request: JString<'l>,
+    constraint: JString<'l>,
+) -> JString<'l> {
+    run(&mut env, |env| {
+        let (request, constraint) = json::parse_pcm_layout_request(
+            &string_of(env, &request)?,
+            &string_of(env, &constraint)?,
+        )?;
+        let entry = registry::dac(dac)?;
+        registry::reserve_then(|[id]| -> Outcome<JString<'l>> {
+            let previous = registry::snapshot_layout(&entry);
+            let receipt = match entry.dac.negotiate_pcm_layout(&request, &constraint) {
+                Ok(receipt) => Arc::new(receipt),
+                Err(error) => {
+                    registry::refresh_layout(&entry, previous);
+                    return Err(error.into());
+                }
+            };
+            let value = json::pcm_layout_envelope(id.value(), &receipt);
+            let receipt_id = id.value();
+            registry::publish_layout(&entry, id, receipt)?;
+            match java_string(env, &value) {
+                Ok(value) => Ok(value),
+                Err(error) => {
+                    registry::remove_layout_exact(&entry, receipt_id);
+                    Err(error)
+                }
+            }
+        })
+    })
+}
+
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn dac_negotiate_pcm_layout_candidates<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    dac: i64,
+    requests: JString<'l>,
+    constraint: JString<'l>,
+) -> JString<'l> {
+    run(&mut env, |env| {
+        let (requests, constraint) = json::parse_pcm_layout_candidates(
+            &string_of(env, &requests)?,
+            &string_of(env, &constraint)?,
+        )?;
+        let entry = registry::dac(dac)?;
+        registry::reserve_then(|[id]| -> Outcome<JString<'l>> {
+            let previous = registry::snapshot_layout(&entry);
+            let receipt = match entry
+                .dac
+                .negotiate_pcm_layout_candidates(&requests, &constraint)
+            {
+                Ok(receipt) => Arc::new(receipt),
+                Err(error) => {
+                    registry::refresh_layout(&entry, previous);
+                    return Err(error.into());
+                }
+            };
+            let value = json::pcm_layout_envelope(id.value(), &receipt);
+            let receipt_id = id.value();
+            registry::publish_layout(&entry, id, receipt)?;
+            match java_string(env, &value) {
+                Ok(value) => Ok(value),
+                Err(error) => {
+                    registry::remove_layout_exact(&entry, receipt_id);
+                    Err(error)
+                }
+            }
+        })
+    })
+}
+
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn stream_open_pcm_layout<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    dac: i64,
+    receipt: i64,
+    listener: JObject<'l>,
+) -> i64 {
+    run(&mut env, |env| {
+        let entry = registry::dac(dac)?;
+        registry::reserve_then(|[stream_id]| -> Outcome<i64> {
+            let listener = listener_of(env, &listener)?
+                .ok_or_else(|| Failure::Bad("the stream listener must not be null".into()))?;
+            let attempt = registry::reserve_layout_attempt(&entry, receipt)?;
+            let result = entry.dac.open_pcm_layout(attempt.receipt(), listener);
+            registry::finish_layout_attempt(&entry, &attempt);
+            let stream = result?;
+            Ok(registry::insert_stream(&entry, stream_id, stream)? as i64)
+        })
+    })
+}
+
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn dac_negotiate_dsd_layout<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    dac: i64,
+    request: JString<'l>,
+    constraint: JString<'l>,
+) -> JString<'l> {
+    run(&mut env, |env| {
+        let (request, constraint) = json::parse_dsd_layout_request(
+            &string_of(env, &request)?,
+            &string_of(env, &constraint)?,
+        )?;
+        let entry = registry::dac(dac)?;
+        registry::reserve_then(|[id]| -> Outcome<JString<'l>> {
+            let receipt = Arc::new(entry.dac.negotiate_dsd_layout(&request, &constraint)?);
+            let value = json::dsd_layout_envelope(id.value(), &receipt);
+            let receipt_id = id.value();
+            registry::publish_dsd_layout(&entry, id, receipt)?;
+            match java_string(env, &value) {
+                Ok(value) => Ok(value),
+                Err(error) => {
+                    registry::remove_dsd_layout_exact(&entry, receipt_id);
+                    Err(error)
+                }
+            }
+        })
+    })
+}
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn stream_open_dsd_layout<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    dac: i64,
+    receipt: i64,
+    listener: JObject<'l>,
+) -> i64 {
+    run(&mut env, |env| {
+        let entry = registry::dac(dac)?;
+        registry::reserve_then(|[stream_id]| -> Outcome<i64> {
+            let listener = listener_of(env, &listener)?
+                .ok_or_else(|| Failure::Bad("the stream listener must not be null".into()))?;
+            let attempt = registry::reserve_dsd_layout_attempt(&entry, receipt)?;
+            let result = entry.dac.open_dsd_layout(attempt.receipt(), listener);
+            registry::finish_dsd_layout_attempt(&entry, &attempt);
+            Ok(registry::insert_stream(&entry, stream_id, result?)? as i64)
+        })
     })
 }
 
@@ -561,10 +1138,12 @@ pub fn stream_open<'l>(
                     "format {format_id} was not negotiated on this DAC"
                 )))
             })?;
-        let listener = listener_of(env, &listener)?
-            .ok_or_else(|| Failure::Bad("the stream listener must not be null".into()))?;
-        let stream = entry.dac.open_stream(&format, listener)?;
-        Ok(registry::insert_stream(&entry, stream)? as i64)
+        registry::reserve_then(|[stream_id]| -> Outcome<i64> {
+            let listener = listener_of(env, &listener)?
+                .ok_or_else(|| Failure::Bad("the stream listener must not be null".into()))?;
+            let stream = entry.dac.open_stream(&format, listener)?;
+            Ok(registry::insert_stream(&entry, stream_id, stream)? as i64)
+        })
     })
 }
 
@@ -628,24 +1207,26 @@ fn reconfigure_registered<'l>(
         u64::try_from(timeout_ms).map_err(|_| Failure::Bad("negative drain timeout".into()))?;
     let entry = registry::dac(dac)?;
     let old = registry::stream_for_dac(&entry, current)?;
-    let listener = listener_of(env, listener)?
-        .ok_or_else(|| Failure::Bad("stream listener is required".into()))?;
-    let report = entry.dac.reconfigure_stream_candidates(
-        &old,
-        requests,
-        listener,
-        std::time::Duration::from_millis(timeout),
-    )?;
-    let id = registry::next_id();
-    let format_id = entry.remember_format(report.stream.format().clone());
-    let response = serde_json::json!({"stream_id": id,
+    registry::reserve_then(|[stream_id, format_id]| -> Outcome<JString<'l>> {
+        let listener = listener_of(env, listener)?
+            .ok_or_else(|| Failure::Bad("stream listener is required".into()))?;
+        let report = entry.dac.reconfigure_stream_candidates(
+            &old,
+            requests,
+            listener,
+            std::time::Duration::from_millis(timeout),
+        )?;
+        let id = stream_id.value();
+        let format_id = entry.remember_format(format_id, report.stream.format().clone())?;
+        let response = serde_json::json!({"stream_id": id,
         "format": json::stream_format(format_id, report.stream.format()),
         "rolled_back": report.rollback_cause.is_some(),
         "error_code": report.rollback_cause.as_ref().map(|e| e.code()),
         "error_message": report.rollback_cause.as_ref().map(|e| e.message())});
-    let result = java_string(env, &response)?;
-    registry::replace_stream(&entry, current, id, report.stream)?;
-    Ok(result)
+        let result = java_string(env, &response)?;
+        registry::replace_stream(&entry, current, stream_id, report.stream)?;
+        Ok(result)
+    })
 }
 
 #[jni_mangle("dev.usbdac.internal.Native")]

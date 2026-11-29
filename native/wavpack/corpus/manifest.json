@@ -1,0 +1,259 @@
+{
+  "license": "Original synthetic samples created for this project; redistribution permitted under CC0-1.0.",
+  "archive_sha256": "b5291bc4e6d69ebbd3da3800c5bf4a70f19bb92679b23e09b3b612c1e648d1ff",
+  "upstream_revision": "5803634a030e2a11dba602ba057b89cc34486c67",
+  "encoder_sha256": "b7ea1eaa9d8fb61edeec474d51f54557fa3ffd7ad73b6d033fc33c4ac2536ba2",
+  "completed": true,
+  "commands": [
+    {
+      "argv": [
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/encoder/build/wavpack",
+        "--no-threads",
+        "--blocksize=512",
+        "-b4",
+        "-c",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i16.wav",
+        "-o",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i16.wv"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "\n WAVPACK  Hybrid Lossless Audio Compressor  Darwin Version 5.9.0\n Copyright (c) 1998 - 2026 David Bryant.  All Rights Reserved.\n\ncreating i16.wv (+.wvc),  88% done...\ncreated i16.wv (+.wvc) in 0.00 secs (lossless, -9.12%)                                \n"
+    },
+    {
+      "argv": [
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/encoder/build/wavpack",
+        "--no-threads",
+        "--blocksize=512",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i16.wav",
+        "-o",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i16-pure.wv"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "\n WAVPACK  Hybrid Lossless Audio Compressor  Darwin Version 5.9.0\n Copyright (c) 1998 - 2026 David Bryant.  All Rights Reserved.\n\ncreating i16-pure.wv,  88% done...\ncreated i16-pure.wv in 0.00 secs (lossless, -5.51%)                                \n"
+    },
+    {
+      "argv": [
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/encoder/build/wavpack",
+        "--no-threads",
+        "--blocksize=512",
+        "-b4",
+        "-c",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i16-alternate.wav",
+        "-o",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i16-alternate.wv"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "\n WAVPACK  Hybrid Lossless Audio Compressor  Darwin Version 5.9.0\n Copyright (c) 1998 - 2026 David Bryant.  All Rights Reserved.\n\ncreating i16-alternate.wv (+.wvc),  88% done...\ncreated i16-alternate.wv (+.wvc) in 0.00 secs (lossless, -9.05%)                                \n"
+    },
+    {
+      "argv": [
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/encoder/build/wavpack",
+        "--no-threads",
+        "--blocksize=512",
+        "-b4",
+        "-c",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i24.wav",
+        "-o",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i24.wv"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "\n WAVPACK  Hybrid Lossless Audio Compressor  Darwin Version 5.9.0\n Copyright (c) 1998 - 2026 David Bryant.  All Rights Reserved.\n\ncreating i24.wv (+.wvc),  88% done...\ncreated i24.wv (+.wvc) in 0.00 secs (lossless, 20.29%)                                \n"
+    },
+    {
+      "argv": [
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/encoder/build/wavpack",
+        "--no-threads",
+        "--blocksize=512",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i24.wav",
+        "-o",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i24-pure.wv"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "\n WAVPACK  Hybrid Lossless Audio Compressor  Darwin Version 5.9.0\n Copyright (c) 1998 - 2026 David Bryant.  All Rights Reserved.\n\ncreating i24-pure.wv,  88% done...\ncreated i24-pure.wv in 0.00 secs (lossless, 22.81%)                                \n"
+    },
+    {
+      "argv": [
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/encoder/build/wavpack",
+        "--no-threads",
+        "--blocksize=512",
+        "-b4",
+        "-c",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i24-alternate.wav",
+        "-o",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i24-alternate.wv"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "\n WAVPACK  Hybrid Lossless Audio Compressor  Darwin Version 5.9.0\n Copyright (c) 1998 - 2026 David Bryant.  All Rights Reserved.\n\ncreating i24-alternate.wv (+.wvc),  88% done...\ncreated i24-alternate.wv (+.wvc) in 0.00 secs (lossless, 20.30%)                                \n"
+    },
+    {
+      "argv": [
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/encoder/build/wavpack",
+        "--no-threads",
+        "--blocksize=512",
+        "-b4",
+        "-c",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i32.wav",
+        "-o",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i32.wv"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "\n WAVPACK  Hybrid Lossless Audio Compressor  Darwin Version 5.9.0\n Copyright (c) 1998 - 2026 David Bryant.  All Rights Reserved.\n\ncreating i32.wv (+.wvc),  88% done...\ncreated i32.wv (+.wvc) in 0.00 secs (lossless, 38.40%)                                \n"
+    },
+    {
+      "argv": [
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/encoder/build/wavpack",
+        "--no-threads",
+        "--blocksize=512",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i32.wav",
+        "-o",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i32-pure.wv"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "\n WAVPACK  Hybrid Lossless Audio Compressor  Darwin Version 5.9.0\n Copyright (c) 1998 - 2026 David Bryant.  All Rights Reserved.\n\ncreating i32-pure.wv,  88% done...\ncreated i32-pure.wv in 0.00 secs (lossless, 40.36%)                                \n"
+    },
+    {
+      "argv": [
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/encoder/build/wavpack",
+        "--no-threads",
+        "--blocksize=512",
+        "-b4",
+        "-c",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i32-alternate.wav",
+        "-o",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/i32-alternate.wv"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "\n WAVPACK  Hybrid Lossless Audio Compressor  Darwin Version 5.9.0\n Copyright (c) 1998 - 2026 David Bryant.  All Rights Reserved.\n\ncreating i32-alternate.wv (+.wvc),  88% done...\ncreated i32-alternate.wv (+.wvc) in 0.00 secs (lossless, 38.40%)                                \n"
+    },
+    {
+      "argv": [
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/encoder/build/wavpack",
+        "--no-threads",
+        "--blocksize=512",
+        "-b4",
+        "-c",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/f32.wav",
+        "-o",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/f32.wv"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "\n WAVPACK  Hybrid Lossless Audio Compressor  Darwin Version 5.9.0\n Copyright (c) 1998 - 2026 David Bryant.  All Rights Reserved.\n\ncreating f32.wv (+.wvc),  88% done...\ncreated f32.wv (+.wvc) in 0.00 secs (lossless, 46.12%)                                \n"
+    },
+    {
+      "argv": [
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/encoder/build/wavpack",
+        "--no-threads",
+        "--blocksize=512",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/f32.wav",
+        "-o",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/f32-pure.wv"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "\n WAVPACK  Hybrid Lossless Audio Compressor  Darwin Version 5.9.0\n Copyright (c) 1998 - 2026 David Bryant.  All Rights Reserved.\n\ncreating f32-pure.wv,  88% done...\ncreated f32-pure.wv in 0.00 secs (lossless, 49.11%)                                \n"
+    },
+    {
+      "argv": [
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/encoder/build/wavpack",
+        "--no-threads",
+        "--blocksize=512",
+        "-b4",
+        "-c",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/f32-alternate.wav",
+        "-o",
+        "/private/tmp/usbdac-wv-checkpoint-20261128-01/corpus-retry/f32-alternate.wv"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "\n WAVPACK  Hybrid Lossless Audio Compressor  Darwin Version 5.9.0\n Copyright (c) 1998 - 2026 David Bryant.  All Rights Reserved.\n\ncreating f32-alternate.wv (+.wvc),  88% done...\ncreated f32-alternate.wv (+.wvc) in 0.00 secs (lossless, 46.12%)                                \n"
+    },
+    {
+      "case": "i16",
+      "late_corruption_offset": 10375,
+      "affected_group": 6,
+      "affected_start": 3072,
+      "affected_correction_offset": 9552
+    },
+    {
+      "case": "i24",
+      "late_corruption_offset": 11037,
+      "affected_group": 6,
+      "affected_start": 3072,
+      "affected_correction_offset": 10124
+    },
+    {
+      "case": "i32",
+      "late_corruption_offset": 10862,
+      "affected_group": 6,
+      "affected_start": 3072,
+      "affected_correction_offset": 10440
+    },
+    {
+      "case": "f32",
+      "late_corruption_offset": 8243,
+      "affected_group": 6,
+      "affected_start": 3072,
+      "affected_correction_offset": 7510
+    }
+  ],
+  "files": {
+    "f32-alternate.s32": "1ddef682c97675bd6d4cfd1ff694bfaa5e1bac8f30ac4a698eec0a881a9166d4",
+    "f32-alternate.wav": "906020135567f0d7552dffdd0a9e840f066f48be610f2d8dc3b15b35f5149679",
+    "f32-alternate.wv": "5b6a0e7e3b2f4d73841395901d8a906f25589d679591c8fddeb9cb3cded19fac",
+    "f32-alternate.wvc": "84b791088040255fe34d82466eb5df17802db8600d82732d932f4f6e876d2981",
+    "f32-late-corrupt.wvc": "f3ced6078f2bc7470d9e96d64af23c03bf2564060c4c2973c9a0c3b4cdee86a9",
+    "f32-pure.wv": "276e37fd66dbac2a108d5f11f77030beb9fa2640b9e7b49ca07a3dd2f0738f5a",
+    "f32-truncated-first.wvc": "a5411185489463160a34724503e461a29ade042f46c34d7e12a09d81bb2d7f66",
+    "f32-truncated-last.wvc": "528242116048a986f63f543a1ecf68142725d2efe6f2c6fbd453a379d29247a2",
+    "f32.s32": "50e35d35a31ead7d69718d582113d57f2ecfe728f6f4449e28fa9b714ab34184",
+    "f32.wav": "558457fffaa8bca9887eec6d3c3b1add71cc452ac85443b760efbb9b95ca473d",
+    "f32.wv": "5b6a0e7e3b2f4d73841395901d8a906f25589d679591c8fddeb9cb3cded19fac",
+    "f32.wvc": "e3c9c5eb306158fdca42a035d8f43ed8f2baf390316d0d3a635ec6beeba3f832",
+    "i16-alternate.s32": "ce33300a62eff75f79aa856b242267ee56bcc1962aea001ac77ff30e7f135664",
+    "i16-alternate.wav": "1f7cda0affc90197e58744a2303ea8a518ab4cb5ba6368cf8f5a8875911e4215",
+    "i16-alternate.wv": "baa65754035f0c195fb2214ab3b130a40e8bce6c597eb80e7f42ccfca1ea8c96",
+    "i16-alternate.wvc": "3ac47ae599170a3c1deaaa414688b091360841ace1a8c800b507efa1c452e5d8",
+    "i16-late-corrupt.wvc": "dec94a2e056ed97ffb7aa1e49fecb9bc36fbcb7465c19e843d0de5afb213b5c3",
+    "i16-pure.wv": "58581f3fd0a8b9494150bf367f77003dc9740f8fc8f72202abe018a3621eca7e",
+    "i16-truncated-first.wvc": "180c3dea0c7ef43d65f8be00b74d669fd0295f2955a315761df097e0467681ee",
+    "i16-truncated-last.wvc": "616d7ff9e1fe1ca8c409ee5345bae6e1a2c53842da8d3d61c1b4c3c3bd465a5e",
+    "i16.s32": "36fee0f1ac957c1d36f545039aec5ed9c42812cc0fcba8ba387db4ea26457299",
+    "i16.wav": "e63dc81b6fd1e876688a78ade29252cb6be8de1bb0772843f609b446a7769ae9",
+    "i16.wv": "5d352fd1c52f0da87703842b51e3f29488826834bf6108942d92d3bcd7501f19",
+    "i16.wvc": "5cd744c19883fd5804b9ef2967bedf079d8e756f4822d8235ccc52bcbc98533e",
+    "i24-alternate.s32": "f7e58958449b944f76eeb00713c14b78d85a52167e430ad477e7ba571112ffe2",
+    "i24-alternate.wav": "5e9520f37cfdc0393024f154a55cb7bf4271d6d5cb3c6b85a6c38208b87fcbf3",
+    "i24-alternate.wv": "e259c9b598a7d6055c8e8e806b4fff42cf1ed3350a2dde09b221e12565e154dd",
+    "i24-alternate.wvc": "a857030635b0f038196d00276066a7b35ff57fedcc2cde56263b4a95a0e98338",
+    "i24-late-corrupt.wvc": "1e06463b9768e50902dbadf45ccb84b269e8b0c41d7d14968cc155c82bf5e331",
+    "i24-pure.wv": "39fa90a30f76a9e79396efe1a2a128ad38ae09611356a0e852d73d1d121bdd21",
+    "i24-truncated-first.wvc": "eaf7fe377ebf4ebc134635260703323186cf5d71f2413a422592c74f25964ea8",
+    "i24-truncated-last.wvc": "01a7e4eee98a7130e41f26c255dcb5e200cf249275282ad701645e90a4856113",
+    "i24.s32": "a242f6ebda032a530221a602fe8d03a81104f6925f659516d44d1ae836df620e",
+    "i24.wav": "94d9efabd874ebc75969e71886f4d5ab6a120a808d5b3dd95997699ebfd32ca8",
+    "i24.wv": "78d01c0ef0cf375718b1edba545e498de1ba7e73d3b6819d95411a99a3e7aa96",
+    "i24.wvc": "9381f2700d1936b726131c6bae7bddd8265fd4688d044d42c71359aee82f39dd",
+    "i32-alternate.s32": "b229d9df750c64c838943086fbc6294c244b4521f7bfe57721c91cd6a6af47bf",
+    "i32-alternate.wav": "f53060498f27208afc89afcef84455d7101417829388909ff49bc8dd64791a37",
+    "i32-alternate.wv": "d2b68ebeaa16cabf7df4ad075d22fee00807f94086c4c2bfb4be6d56c32c5827",
+    "i32-alternate.wvc": "aa96c006e8be21debe6c1f13644702965a840fb40af87ba2a264aef8e2363d9d",
+    "i32-late-corrupt.wvc": "b1934f759954d2cbebfe9bec23da4fa985360d93544ff508d5cc71523e834b30",
+    "i32-pure.wv": "a2f6aae92c13c7d434e4448ea9f7b89b6b99b375f3fbc14f0dcd00a818800f43",
+    "i32-truncated-first.wvc": "3e84583f73628c0d4e5b5fa4e356ef13bb5ba093eaa50b8493055a7df5e3488a",
+    "i32-truncated-last.wvc": "ca2ccc2e6d63df87a63e18fd47c96dc1e6d5767f6cd14c2b8225f0e2b548498c",
+    "i32.s32": "640995ca34f1a28e0e79a1b7c710eeec38d9d628e6e5a0899029225054a17e1c",
+    "i32.wav": "6f921cd0fa93a3a33bf016a17935c2356aa529a4a91055dac64104013bd616ad",
+    "i32.wv": "d2b68ebeaa16cabf7df4ad075d22fee00807f94086c4c2bfb4be6d56c32c5827",
+    "i32.wvc": "1308a1a8e652e95a5e1422e5ebcdb1777e6fc728547a9cec0c30b4d61c665593"
+  }
+}

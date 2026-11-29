@@ -92,6 +92,9 @@ class ScreenActions(
     val onIncludeSourceBackedChange: (Boolean) -> Unit,
     val onNotesChange: (String) -> Unit,
     val onThemeChange: (ThemeChoice) -> Unit,
+    val onFileStart: () -> Unit,
+    val onSelectFileDevice: () -> Unit,
+    val onClearFileDevice: () -> Unit,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -106,6 +109,10 @@ fun ValidatorScreen(
     versionName: String,
     snackbar: SnackbarHostState,
     actions: ScreenActions,
+    fileSuite: Boolean,
+    fileDeviceName: String?,
+    filePermissionGranted: Boolean,
+    onSuiteChange: (Boolean) -> Unit,
 ) {
     val brand = LocalBrand.current
     val scroll = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
@@ -143,7 +150,12 @@ fun ValidatorScreen(
             ) {
                 Header()
                 SafetyNotice()
-                RunPanel(snapshot, includeSourceBacked, lastOutcome, actions)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onSuiteChange(false) }, enabled = !snapshot.active) { Text("USB transport") }
+                    OutlinedButton(onClick = { onSuiteChange(true) }, enabled = !snapshot.active) { Text("File formats") }
+                }
+                if (fileSuite) FileFormatPanel(snapshot, fileDeviceName, filePermissionGranted, actions)
+                else RunPanel(snapshot, includeSourceBacked, lastOutcome, actions)
                 NotesPanel(notes, actions.onNotesChange)
                 AnimatedVisibility(snapshot.hasArchive, enter = reveal(), exit = conceal()) {
                     ArchivePanel(enabled = snapshot.hasArchive && !snapshot.active, actions)
@@ -273,6 +285,29 @@ private fun RunPanel(s: CaptureSnapshot, includeSourceBacked: Boolean, lastOutco
                 border = BorderStroke(1.dp, if (s.active) brand.controlBorder else brand.border),
                 modifier = Modifier.weight(1f).heightIn(min = 52.dp),
             ) { Text("Cancel") }
+        }
+    }
+}
+
+@Composable
+private fun FileFormatPanel(s: CaptureSnapshot, deviceName: String?, granted: Boolean, actions: ScreenActions) {
+    val brand = LocalBrand.current
+    Panel {
+        PanelTitle("File formats", "Development WAV, FLAC, ALAC, WavPack and tracker subset")
+        Text("Software checks are silent. The DAC pass may play sound through the selected DAC. Full format coverage is not yet available.", color = brand.muted)
+        Text(if (deviceName == null) "Mode: software only" else "Selected DAC: $deviceName · " + if (granted) "USB access granted" else "USB access required", color = brand.text)
+        Text(s.status, color = brand.text)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = actions.onSelectFileDevice, enabled = !s.active) { Text("Select DAC / grant access") }
+            OutlinedButton(onClick = actions.onClearFileDevice, enabled = !s.active) { Text("Run software only") }
+        }
+        if (s.waitingPermission) {
+            OutlinedButton(onClick = actions.onRetryPermission) { Text("Retry USB access") }
+            if (s.shizukuSupported) OutlinedButton(onClick = actions.onUseShizuku, enabled = !s.shizukuBusy) { Text("Use Shizuku") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = actions.onFileStart, enabled = !s.active && !s.waitingPermission && (deviceName == null || granted)) { Text("Start file tests") }
+            OutlinedButton(onClick = actions.onCancel, enabled = s.active) { Text("Cancel") }
         }
     }
 }
