@@ -3195,6 +3195,29 @@ fn finish_capture_clock_admission(
     }
 }
 
+/// The current rate of a capture plan's source, which the transaction needs
+/// both as the hand-back original and as its drift check.
+///
+/// CAP2-2, a documented limit: a source whose GET_CUR fails or reads 0 is
+/// refused even when the host waives an exact read-back
+/// (`requireVerifiedRate = false`, `AllowUnusableAfterSuccessfulSet`,
+/// `SkipClockValidation`), where playback and UAC1 capture admit it through
+/// `stream_open::rate_gate`. Linux only warns (references/linux/sound/usb/clock.c:542-546)
+/// and continues on a mismatch (clock.c:669-677). Admitting it would need a
+/// transaction with no original to hand back or drift-check, and the
+/// activation (`configure_capture_endpoint_guarded`) and duplex attachment
+/// read-backs routed through the same gate; see docs/sdk/controls.md.
+fn capture_source_original(source: u8, reading: Result<u32, String>) -> Result<u32, String> {
+    let why = match reading {
+        Ok(rate) if rate > 0 => return Ok(rate),
+        Ok(_) => "reads 0 Hz".to_string(),
+        Err(error) => format!("cannot be read ({error})"),
+    };
+    Err(format!(
+        "capture clock source {source} rate {why}; UAC 2.0 capture needs it read back exactly, which requireVerifiedRate = false does not waive"
+    ))
+}
+
 /// Prefer the current exact route, then bounded writable alternatives. The
 /// caller retains even an uncertain transaction until capture ownership ends.
 pub(super) fn select_capture_clock_route(
@@ -3245,12 +3268,16 @@ pub(super) fn select_capture_clock_route(
         if !matches!(plan.source_controls & 3, 1 | 3) {
             continue;
         }
-        let Ok(original) = get_sampling_frequency(&claimed.handle, control, plan.source_id) else {
-            continue;
+        let original = match capture_source_original(
+            plan.source_id,
+            get_sampling_frequency(&claimed.handle, control, plan.source_id),
+        ) {
+            Ok(original) => original,
+            Err(reason) => {
+                last = reason;
+                continue;
+            }
         };
-        if original == 0 {
-            continue;
-        }
         // On a SWAP_RATES device a raw GET_CUR equal to the request proves
         // nothing, so the source is always programmed.
         let mutation = swap || capture_clock_mutates(&plan, original, source_rate);
@@ -3969,6 +3996,23 @@ mod capture_clock_transaction_tests {
     }
     // CLK-6: ALSA's MOTU AVB settling (references/linux/sound/usb/clock.c:221-244)
     // runs in production for exactly 07fd:0004 and 07fd:0005, and no other ID.
+    // CAP2-2 (documented limit): a UAC2 capture source whose GET_CUR fails
+    // or reads 0 cannot enter the route transaction, whatever the host's
+    // read-back opt-outs say. The refusal names that, not a missing rate.
+    #[test]
+    fn an_unreadable_capture_source_is_refused_for_its_read_back() {
+        assert_eq!(capture_source_original(10, Ok(48_000)), Ok(48_000));
+        for reading in [Ok(0), Err("Pipe error".to_string())] {
+            let reason = capture_source_original(10, reading.clone()).unwrap_err();
+            assert!(
+                reason.contains("clock source 10")
+                    && reason.contains("read back")
+                    && reason.contains("requireVerifiedRate"),
+                "{reading:?}: {reason}"
+            );
+        }
+    }
+
     #[test]
     fn motu_identities_settle_clock_validity_after_programming() {
         for usb_id in [(0x07fd, 0x0004), (0x07fd, 0x0005)] {
