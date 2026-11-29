@@ -25,15 +25,15 @@ pub(crate) struct HardwareVolumeRoute {
 }
 
 /// The Feature Units a stream's terminal resolves to from the descriptors
-/// alone, before any control transfer: the AudioControl interface, the unit
-/// IDs, sorted, and the stream's channel count (a unit without a master volume
-/// is driven per channel, so a wider stream needs more of its channels). Two
-/// streams with the same set play through the same units and channels.
+/// alone, before any control transfer: the AudioControl interface and the unit
+/// IDs, sorted. Two streams with the same set play through the same units and
+/// channels: a unit without a master volume is driven on every channel of its
+/// own cluster, whatever the stream's width
+/// (`AudioControlProtocol::volume_channels`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VolumeUnitSet {
     pub(super) interface_number: u8,
     pub(super) unit_ids: Vec<u8>,
-    pub(super) channels: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -71,11 +71,26 @@ pub(super) fn parse_audio_control_topologies(
             {
                 continue;
             }
-            topologies.extend(parse_audio_control_topology(
+            match parse_audio_control_topology(
                 descriptor.interface_number(),
                 descriptor.protocol_code(),
                 descriptor.extra(),
-            )?);
+            ) {
+                Ok(topology) => topologies.extend(topology),
+                // An unknown protocol byte is read as UAC1 (mixer.c:3916-
+                // 3926). If its descriptors do not parse as UAC1, Linux loses
+                // only that interface's mixer; the other functions of the
+                // device keep their volume, as they did before the byte was
+                // read at all.
+                Err(error) if !matches!(descriptor.protocol_code(), 0x00 | 0x20 | 0x30) => {
+                    log_warn!(
+                        "[USB] AudioControl interface {} (protocol 0x{:02x}, read as UAC1) is skipped for volume: {error}",
+                        descriptor.interface_number(),
+                        descriptor.protocol_code()
+                    );
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -89,11 +104,12 @@ pub(super) fn parse_audio_control_topology(
     protocol_code: u8,
     extra: &[u8],
 ) -> Result<Option<AudioControlTopology>, String> {
-    let protocol = match protocol_code {
-        0x00 => AudioControlProtocol::Uac1,
+    // An unknown protocol byte is UAC1, as Linux's mixer reads it
+    // (mixer.c:3916-3926; `scan::alsa_ac_protocol`).
+    let protocol = match super::scan::alsa_ac_protocol(protocol_code) {
         0x20 => AudioControlProtocol::Uac2,
         0x30 => AudioControlProtocol::Uac3,
-        _ => return Ok(None),
+        _ => AudioControlProtocol::Uac1,
     };
     let mut topology = AudioControlTopology {
         interface_number,
@@ -738,19 +754,18 @@ pub(super) fn walk_volume_paths<'a, E>(
 
 /// The units [`walk_volume_paths`] would make the route of `terminal_link`,
 /// judged from the descriptors alone: a unit counts as usable when its
-/// bmaControls (after the exact-ID channel rule) give a writable volume for
-/// `channels`. No control transfer is sent. The RANGE read can still find such
-/// a unit unusable (MIN == MAX), and discovery then goes on past it; the list
-/// is a deterministic function of the descriptors and `channels`, which is what
-/// [`VolumeUnitSet`] needs.
+/// bmaControls (after the exact-ID channel rule) give a writable volume on its
+/// master or on every one of its channels. No control transfer is sent. The
+/// RANGE read can still find such a unit unusable (MIN == MAX), and discovery
+/// then goes on past it; the list is a deterministic function of the
+/// descriptors, which is what [`VolumeUnitSet`] needs.
 #[cfg(test)]
 pub(super) fn volume_unit_candidates<'a>(
     device: &UsbDevice,
     topology: &'a AudioControlTopology,
     terminal_link: u8,
-    channels: u16,
 ) -> Vec<&'a FeatureUnit> {
-    volume_unit_walk(device, topology, terminal_link, channels).units
+    volume_unit_walk(device, topology, terminal_link).units
 }
 
 /// [`volume_unit_candidates`] with the walk's `conflict`: whether the
@@ -762,12 +777,11 @@ pub(super) fn volume_unit_walk<'a>(
     device: &UsbDevice,
     topology: &'a AudioControlTopology,
     terminal_link: u8,
-    channels: u16,
 ) -> VolumePathWalk<'a> {
     let walk = walk_volume_paths(device, topology, terminal_link, |unit| {
         let usable = topology
             .protocol
-            .volume_channels(&unit_controls(device, unit), channels)
+            .volume_channels(&unit_controls(device, unit))
             .is_some();
         Ok::<_, std::convert::Infallible>(if usable {
             UnitTake::Take
@@ -819,8 +833,6 @@ impl From<HardwareVolumeControl> for HardwareVolumeRoute {
             unit_set: VolumeUnitSet {
                 interface_number: unit.interface_number,
                 unit_ids: vec![unit.feature_unit_id],
-                // A unit built outside the walk (tests) names no channel count.
-                channels: 0,
             },
             units: vec![unit],
         }

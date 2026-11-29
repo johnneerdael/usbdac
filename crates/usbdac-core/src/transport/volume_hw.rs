@@ -282,7 +282,6 @@ pub(super) fn build_hardware_volume_control_from_feature_unit(
     device: &UsbDevice,
     topology: &AudioControlTopology,
     feature_unit: &FeatureUnit,
-    channels: u16,
 ) -> Result<Option<HardwareVolumeControl>, String> {
     if let Some(rule) = crate::quirk::feature_unit_channel_rule(device.vendor_id, device.product_id)
     {
@@ -294,7 +293,9 @@ pub(super) fn build_hardware_volume_control_from_feature_unit(
         );
     }
     let controls = unit_controls(device, feature_unit);
-    let Some(volume_channels) = topology.protocol.volume_channels(&controls, channels) else {
+    // Every channel of the unit's own cluster, not the stream's width
+    // (mixer.c:2228-2245; see `volume_channels`).
+    let Some(volume_channels) = topology.protocol.volume_channels(&controls) else {
         return Ok(None);
     };
     let mut ranges = Vec::new();
@@ -409,15 +410,13 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
     device: &UsbDevice,
     topology: &AudioControlTopology,
     terminal_link: u8,
-    channels: u16,
 ) -> Result<Option<HardwareVolumeRoute>, VolumeDiscoveryError> {
-    let candidates = volume_unit_walk(device, topology, terminal_link, channels);
+    let candidates = volume_unit_walk(device, topology, terminal_link);
     let mut unit_ids: Vec<u8> = candidates.units.iter().map(|unit| unit.b_unit_id).collect();
     unit_ids.sort_unstable();
     let unit_set = VolumeUnitSet {
         interface_number: topology.interface_number,
         unit_ids,
-        channels,
     };
     // Task 4 review, fix rounds 2 and 3: a failure names the unit set (so
     // settle_discovered_volume_route may keep an earlier route on the same
@@ -428,12 +427,7 @@ pub(super) fn discover_hardware_volume_control_for_terminal(
     let retained_set = candidates.conflict.is_none().then(|| unit_set.clone());
     let mut units = Vec::new();
     let walk = walk_volume_paths(device, topology, terminal_link, |feature_unit| {
-        match build_hardware_volume_control_from_feature_unit(
-            device,
-            topology,
-            feature_unit,
-            channels,
-        ) {
+        match build_hardware_volume_control_from_feature_unit(device, topology, feature_unit) {
             Ok(Some(control)) => {
                 units.push(control);
                 Ok(UnitTake::Take)
@@ -522,14 +516,9 @@ pub(super) fn discover_android_usb_hardware_volume_control(
             terminal,
             channels,
         )? {
-            // CAP-U2: every channel of the cluster, whatever the stream's width.
-            let cluster = topology
-                .input_terminals
-                .first()
-                .map_or(channels, |input| input.b_nr_channels);
-            return discover_hardware_volume_control_for_terminal(
-                device, &topology, terminal, cluster,
-            );
+            // CAP-U2: FU 2 has a volume per channel of the cluster, whatever
+            // the stream's width; discovery drives every one of them.
+            return discover_hardware_volume_control_for_terminal(device, &topology, terminal);
         }
     }
     let topologies = parse_audio_control_topologies(descriptors)?;
@@ -553,7 +542,7 @@ pub(super) fn discover_android_usb_hardware_volume_control(
             .to_string()
             .into());
     }
-    discover_hardware_volume_control_for_terminal(device, matches[0], terminal, channels)
+    discover_hardware_volume_control_for_terminal(device, matches[0], terminal)
 }
 
 pub(super) fn refresh_android_usb_hardware_volume_snapshot(

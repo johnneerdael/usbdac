@@ -481,6 +481,15 @@ fn is_status_streaming_alt(class: u8, subclass: u8, raw_protocol: u8, protocol: 
     class == 1 && subclass == 2 && super::scan::alsa_as_protocol(raw_protocol) == protocol
 }
 
+/// Whether an AudioControl alternate serves a `protocol` status target, with
+/// its protocol byte read as Linux's mixer reads it: an unknown byte is UAC1
+/// (`references/linux/sound/usb/mixer.c:3916-3926`, "case UAC_VERSION_1:
+/// default:"), and the mixer's status interrupt is parsed by that protocol
+/// (mixer.c:3813-3828).
+fn is_status_control_alt(class: u8, subclass: u8, raw_protocol: u8, protocol: u8) -> bool {
+    class == 1 && subclass == 1 && super::scan::alsa_ac_protocol(raw_protocol) == protocol
+}
+
 fn capture_only_scope<'a>(
     targets: impl Iterator<Item = &'a StreamStatusTarget>,
     control: u8,
@@ -540,9 +549,12 @@ impl AudioStatus {
             };
             let Some(ac) = owner.descriptors().find(|descriptor| {
                 descriptor.setting_number() == 0
-                    && descriptor.class_code() == 1
-                    && descriptor.sub_class_code() == 1
-                    && descriptor.protocol_code() == target.protocol
+                    && is_status_control_alt(
+                        descriptor.class_code(),
+                        descriptor.sub_class_code(),
+                        descriptor.protocol_code(),
+                        target.protocol,
+                    )
             }) else {
                 continue;
             };
@@ -727,7 +739,7 @@ impl AudioStatus {
                 .iter()
                 .filter(|other| other.control == target.control)
             {
-                if target.protocol != ac.protocol_code() {
+                if target.protocol != super::scan::alsa_ac_protocol(ac.protocol_code()) {
                     return Err(Error::Control(
                         "Conflicting AudioControl status protocols".into(),
                     ));
@@ -2095,6 +2107,22 @@ mod streaming_protocol_tests {
         assert!(!is_status_streaming_alt(1, 2, 0x20, 0));
         assert!(!is_status_streaming_alt(1, 1, 0, 0));
         assert!(!is_status_streaming_alt(0xff, 2, 0, 0));
+    }
+
+    // An AudioControl interface with an unknown protocol byte is UAC1 to
+    // Linux's mixer (mixer.c:3916-3926), so its status endpoint serves the
+    // UAC1 target the open builds for it.
+    #[test]
+    fn a_status_owner_reads_the_audio_control_protocol_as_linux_does() {
+        for raw in [0x00, 0x01, 0x10, 0xff] {
+            assert!(is_status_control_alt(1, 1, raw, 0), "{raw:#x}");
+            assert!(!is_status_control_alt(1, 1, raw, 0x20), "{raw:#x}");
+        }
+        assert!(is_status_control_alt(1, 1, 0x20, 0x20));
+        assert!(is_status_control_alt(1, 1, 0x30, 0x30));
+        assert!(!is_status_control_alt(1, 1, 0x20, 0));
+        assert!(!is_status_control_alt(1, 2, 0, 0));
+        assert!(!is_status_control_alt(0xff, 1, 0, 0));
     }
 }
 

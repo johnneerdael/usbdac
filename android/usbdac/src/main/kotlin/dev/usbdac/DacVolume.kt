@@ -74,7 +74,9 @@ public data class VolumeControlInfo(
  * [control] (and [range], [hasMute], [startup] and [state]) describe the route that stream
  * installed. [control] is `null` while the stream's terminal has no usable volume; writes then fail
  * with [DacEvent.VolumeWriteFailed], and [range], [hasMute] and [startup] keep the last route's
- * values.
+ * values. [knownState] is `null` whenever the level of the route in use is not known: there is no
+ * route, or the new route's level could not be read. A UI that shows a level should show
+ * [knownState]; [state] is then never quieter than the route may play (see [state]).
  *
  * ### Threading
  * [setDb], [setFraction], [step] and [setMute] return at once from any thread, including the main
@@ -95,6 +97,7 @@ public class DacVolume internal constructor(
 ) {
     private val deviceLock = Any()
     private val mutableState = MutableStateFlow(initial)
+    private val mutableKnownState = MutableStateFlow<VolumeState?>(initial)
     private val mutableControl = MutableStateFlow<VolumeControlInfo?>(VolumeControlInfo(range, hasMute, startup))
 
     @Volatile
@@ -125,7 +128,7 @@ public class DacVolume internal constructor(
         if (!closed) {
             try {
                 val result = synchronized(deviceLock) { apply(op) }
-                mutableState.value = result
+                publish(result)
             } catch (error: DacException) {
                 onWriteFailed(error)
             } catch (error: RuntimeException) {
@@ -139,8 +142,21 @@ public class DacVolume internal constructor(
      * while a stream is open, a change the DAC reports on its status interrupt endpoint (a knob or
      * button, see [DacEvent.VolumeChanged]). A knob on a DAC that reports nothing is only noticed
      * by [refresh].
+     *
+     * After a stream installs another route whose level cannot be read, this is that route's
+     * loudest level ([VolumeRange.maxDb], fraction 1.0, `muted` `null`), never the previous route's
+     * level, which may be quieter than the new route plays; [knownState] is then `null`. While there
+     * is no route ([control] is `null`), this keeps the last level read and [knownState] is `null`.
      */
     public val state: StateFlow<VolumeState> get() = mutableState
+
+    /**
+     * The level of the route in use as read back from the DAC, or `null` while it is not known:
+     * no route is installed, or the route a stream installed could not be read. It becomes known
+     * again with the next write, [refresh] or reported change. Equal to [state] whenever it is not
+     * `null`.
+     */
+    public val knownState: StateFlow<VolumeState?> get() = mutableKnownState
 
     /** The level the DAC had before the library first changed it, if every channel agreed. */
     public val originalDb: Double? get() = backend.originalDb()
@@ -174,7 +190,7 @@ public class DacVolume internal constructor(
     /** Reads the level from the DAC (blocking) and updates [state]. Use it to notice a physical knob. */
     public fun refresh(): VolumeState = synchronized(deviceLock) {
         checkOpen()
-        backend.get().also { mutableState.value = it }
+        backend.get().also(::publish)
     }
 
     /**
@@ -194,9 +210,20 @@ public class DacVolume internal constructor(
         queue.clear()
     }
 
+    /** The level [state] shows was not read from the DAC (a route whose first read failed). */
+    internal fun markLevelUnknown() {
+        mutableKnownState.value = null
+    }
+
     /** VOL-10: a [DacEvent.VolumeChanged] the native side sent (a write, or a change the DAC reported). */
     internal fun observe(state: VolumeState) {
-        if (!closed) mutableState.value = state
+        if (!closed) publish(state)
+    }
+
+    /** A level read back from the DAC: shown, and known. */
+    private fun publish(state: VolumeState) {
+        mutableState.value = state
+        mutableKnownState.value = state
     }
 
     /**
@@ -204,6 +231,11 @@ public class DacVolume internal constructor(
      * stream picks its own route, `stream_open.rs` then `refresh_stream_volume_control`) and, when
      * there is one, its level, so [range], [hasMute], [startup] and [state] describe the route in
      * use. Blocking; the session calls it after a stream opens.
+     *
+     * VOL2-4 residual: when the level read fails, the previous route's level is not kept on show
+     * (it may be quieter than the new route plays). [state] becomes the new route's upper bound
+     * ([unknownLevel]) and [knownState] `null`, as the native side counts a level it could not read
+     * at the louder bound (docs/sdk/decisions-volume.md). Without a route, [knownState] is `null`.
      */
     internal fun followRoute() {
         synchronized(deviceLock) {
@@ -212,10 +244,14 @@ public class DacVolume internal constructor(
             if (now != null) {
                 lastControl = now
                 try {
-                    mutableState.value = backend.get()
+                    publish(backend.get())
                 } catch (error: DacException) {
                     logWarning("reading the volume of the new route failed", error)
+                    mutableState.value = unknownLevel(now.range)
+                    mutableKnownState.value = null
                 }
+            } else {
+                mutableKnownState.value = null
             }
             mutableControl.value = now
         }
@@ -260,13 +296,27 @@ internal fun followVolumeRoute(
         return current
     }
     val control = backend.control() ?: return null
+    // VOL2-4 residual: a route whose first read fails still gets its handle, at its upper bound.
+    val initial = try {
+        backend.get()
+    } catch (error: DacException) {
+        logWarning("reading the volume of the route failed", error)
+        null
+    }
     return DacVolume(
         backend = backend,
         range = control.range,
         hasMute = control.hasMute,
-        initial = backend.get(),
+        initial = initial ?: unknownLevel(control.range),
         startup = control.startup,
         executor = executor,
         onWriteFailed = onWriteFailed,
-    )
+    ).also { if (initial == null) it.markLevelUnknown() }
 }
+
+/**
+ * What [DacVolume.state] shows for a route whose level could not be read: its loudest level, so a
+ * display is never quieter than the DAC may play, with the mute state unknown.
+ */
+internal fun unknownLevel(range: VolumeRange): VolumeState =
+    VolumeState(db = range.maxDb, fraction = 1.0, muted = null)

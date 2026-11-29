@@ -346,6 +346,25 @@ pub(crate) fn volume_correction(
                 "mixer.c:1288-1294",
             )
         }
+        // mixer.c:1164-1191: M-Audio Fast Track C400 (0763:2030) and C600
+        // (0763:2031), every control named "Playback Volume": "cval->min =
+        // 0xb5fb; /* -73 dB = 0xb6ff */ cval->max = 0xfcfe; cval->res =
+        // 0x0073;" (-74.0 dB to -3.0 dB, steps of 115/256 dB). The route's
+        // units are the playback Feature Units on the USB input's paths, which
+        // ALSA names "... Playback Volume" (the effect rows of the same case,
+        // Effect Duration/Volume/Feedback/Return/Send, are controls of other
+        // units the volume never drives). VOL2-5 of the second grounding pass.
+        (0x0763, 0x2030 | 0x2031) => {
+            return range_row(
+                one_range(
+                    ranges,
+                    Some(0xb5fb_u16 as i16),
+                    Some(0xfcfe_u16 as i16),
+                    Some(0x0073),
+                ),
+                "mixer.c:1164-1191",
+            )
+        }
         // mixer.c:1213-1219: CM102-A+/102S+, "cval->min = -256;".
         (0x0d8c, 0x0103) => {
             return range_row(

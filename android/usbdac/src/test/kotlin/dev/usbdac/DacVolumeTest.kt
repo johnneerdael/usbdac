@@ -24,7 +24,11 @@ private class FakeBackend : VolumeBackend {
         failNext?.let { failNext = null; throw it }
     }
 
-    override fun get(): VolumeState { calls += "get"; return state() }
+    var failGet: DacException? = null
+
+    override fun get(): VolumeState {
+        calls += "get"; failGet?.let { throw it }; return state()
+    }
     override fun setDb(db: Double): VolumeState {
         calls += "setDb($db)"; check(); fraction = (db + 80) / 80; return state()
     }
@@ -262,6 +266,65 @@ class DacVolumeTest {
         volume.close()
         volume.observe(VolumeState(-1.0, 0.99, false))
         assertEquals("a closed handle keeps its last state", -12.0, volume.state.value.db, 0.0)
+    }
+
+    /**
+     * VOL2-4 residual: a route change whose level read fails must not leave the old route's level
+     * on show, which may be quieter than the new route plays. [DacVolume.state] goes to the new
+     * route's loudest level (an upper bound, muted unknown) and [DacVolume.knownState] is `null`
+     * until a level is read again.
+     */
+    @Test
+    fun aRouteChangeWhoseReadFailsIsNeverShownQuieterThanItMayBe() {
+        val volume = volume()
+        assertEquals(VolumeState(-40.0, 0.5, false), volume.knownState.value)
+        val louder = VolumeControlInfo(VolumeRange(-60.0, -6.0, 0.5), true, startup)
+        backend.control = louder
+        backend.failGet = DacException(DacErrorCode.CONTROL, "stall")
+        volume.followRoute()
+        assertEquals(louder, volume.control.value)
+        assertNull("the level of the route in use is unknown", volume.knownState.value)
+        assertEquals("never quieter than the route can play", -6.0, volume.state.value.db, 0.0)
+        assertEquals(1.0, volume.state.value.fraction, 0.0)
+        assertNull(volume.state.value.muted)
+        // A read brings it back.
+        backend.failGet = null
+        backend.fraction = 0.25
+        assertEquals(0.25, volume.refresh().fraction, 0.0)
+        assertEquals(volume.state.value, volume.knownState.value)
+    }
+
+    @Test
+    fun aWriteOrAReportedChangeMakesTheLevelKnownAgain() {
+        val volume = volume()
+        backend.control = VolumeControlInfo(VolumeRange(-60.0, 0.0, 0.5), true, startup)
+        backend.failGet = DacException(DacErrorCode.CONTROL, "stall")
+        volume.followRoute()
+        assertNull(volume.knownState.value)
+        volume.setFraction(0.3)
+        assertEquals(0.3, volume.knownState.value!!.fraction, 0.0)
+        volume.followRoute()
+        assertNull(volume.knownState.value)
+        volume.observe(VolumeState(-12.0, 0.85, true))
+        assertEquals(VolumeState(-12.0, 0.85, true), volume.knownState.value)
+    }
+
+    @Test
+    fun noRouteMeansNoKnownLevel() {
+        val volume = volume()
+        backend.control = null
+        volume.followRoute()
+        assertNull(volume.knownState.value)
+    }
+
+    @Test
+    fun aHandleMadeAfterAStreamKeepsItsRouteWhenTheFirstReadFails() {
+        backend.control = VolumeControlInfo(VolumeRange(-70.0, -3.0, 1.0), true, startup)
+        backend.failGet = DacException(DacErrorCode.CONTROL, "stall")
+        val volume = followVolumeRoute(null, backend, inline) { errors += it }!!
+        assertTrue(volume.available)
+        assertNull(volume.knownState.value)
+        assertEquals(-3.0, volume.state.value.db, 0.0)
     }
 
     @Test

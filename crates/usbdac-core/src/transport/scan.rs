@@ -3458,6 +3458,20 @@ pub(super) fn alsa_as_protocol(protocol: u8) -> u8 {
     }
 }
 
+/// The AudioControl protocol as Linux reads it: 0x20 (UAC2) and 0x30 (UAC3)
+/// are kept, and every other value is UAC1. `snd_usb_mixer_init` reads the
+/// AudioControl interface's bInterfaceProtocol with "case UAC_VERSION_1:
+/// default: mixer->protocol = UAC_VERSION_1;"
+/// (`references/linux/sound/usb/mixer.c:3916-3926`), and
+/// `snd_usb_create_streams` warns "unknown interface protocol %#02x, assuming
+/// v1" and falls through to the UAC1 header (`card.c:341-350`). The volume
+/// topology, the UAC1 status owner, the status monitor and capture read the
+/// AudioControl byte through this, as the AudioStreaming one goes through
+/// [`alsa_as_protocol`] (DESC-12).
+pub(super) fn alsa_ac_protocol(protocol: u8) -> u8 {
+    alsa_as_protocol(protocol)
+}
+
 pub(super) fn parse_streaming_extra(
     protocol: u8,
     bytes: &[u8],
@@ -4990,6 +5004,12 @@ mod undefined_format_tests {
         assert_eq!(alsa_as_protocol(0), 0);
         assert_eq!(alsa_as_protocol(0x20), 0x20);
         assert_eq!(alsa_as_protocol(0x30), 0x30);
+        // The AudioControl byte the same way (mixer.c:3916-3926, card.c:341-350).
+        for protocol in [0x00, 0x01, 0x10, 0x21, 0xff] {
+            assert_eq!(alsa_ac_protocol(protocol), 0, "protocol {protocol:#x}");
+        }
+        assert_eq!(alsa_ac_protocol(0x20), 0x20);
+        assert_eq!(alsa_ac_protocol(0x30), 0x30);
         // UAC3 keeps its own parser.
         assert!(parse_streaming_extra(0x30, &uac1(1)).is_none());
     }

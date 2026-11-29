@@ -83,8 +83,12 @@ fn raw_interfaces(raw: &[u8]) -> Result<Vec<RawInterface<'_>>, String> {
                 subclass: d[6],
                 // DESC-12: an AudioStreaming interface with an unknown
                 // protocol is UAC1, as Linux assumes (stream.c:1178-1184).
+                // An AudioControl interface likewise (mixer.c:3916-3926,
+                // card.c:341-350, "assuming v1").
                 protocol: if d[5] == USB_CLASS_AUDIO && d[6] == USB_SUBCLASS_AUDIOSTREAMING {
                     super::scan::alsa_as_protocol(d[7])
+                } else if d[5] == USB_CLASS_AUDIO && d[6] == USB_SUBCLASS_AUDIOCONTROL {
+                    super::scan::alsa_ac_protocol(d[7])
                 } else {
                     d[7]
                 },
@@ -6146,6 +6150,30 @@ pub(super) mod tests {
         assert!(
             reprove_uac1_duplex_owners(&raw, Speed::Full, &playback, &capture, 48_000).is_err()
         );
+    }
+
+    #[test]
+    fn an_audio_control_interface_with_an_unknown_protocol_owns_its_uac1_capture() {
+        // Linux reads an unknown AudioControl bInterfaceProtocol as UAC1
+        // (card.c:341-350 "assuming v1", mixer.c:3916-3926).
+        for protocol in [0x01, 0x10, 0xff] {
+            let mut raw = configuration(0);
+            let ac = raw
+                .windows(9)
+                .position(|w| w == [9, 4, 0, 0, 0, 1, 1, 0, 0])
+                .unwrap();
+            raw[ac + 7] = protocol;
+            let interfaces = raw_interfaces(&raw).unwrap();
+            assert_eq!(interfaces[0].protocol, 0, "{protocol:#x}");
+            assert_eq!(
+                uac1_collection_owner(&interfaces, &interfaces[2])
+                    .unwrap()
+                    .number,
+                0
+            );
+            let endpoints = capture_candidates(&raw, 1, Speed::Full, 48_000, None).unwrap();
+            assert_eq!(endpoints.len(), 1, "{protocol:#x}");
+        }
     }
 
     #[test]
