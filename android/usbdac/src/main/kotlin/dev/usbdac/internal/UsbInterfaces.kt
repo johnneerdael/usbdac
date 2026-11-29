@@ -82,8 +82,11 @@ internal fun planVendorPcmClaims(
         val input = vendorId != 0x0582 || id == 1
         if (alternates.none { it.alternateSetting == 1 && it.hasIsochronousOut == output && it.hasIsochronousIn == input }) return null
     }
-    // LIFE2-4: each is the interface of a USB_DEVICE_VENDOR_SPEC row of the quirks table
-    // (quirks-table.h:20-26), which usb_audio_probe binds as a card primary (card.c:1303-1304).
+    // LIFE2-4: each is an interface a quirks-table row matches, which usb_audio_probe binds as a
+    // card primary (the table is usb_audio_ids, card.c:1303-1304). The Pioneer and Denon rows are
+    // USB_DEVICE_VENDOR_SPEC (quirks-table.h:20-26, the vendor-class interfaces only); the Roland
+    // OCTA-CAPTURE 0582:0120 and QUAD-CAPTURE 0582:012f rows are USB_DEVICE
+    // (quirks-table.h:1245, 1392), which match every interface of the device.
     return ClaimPlan(emptyList(), expected, vendorPrimaryIds = expected.toSet())
 }
 
@@ -434,9 +437,12 @@ private fun InterfaceInfo.isCardSecondary(): Boolean =
  *
  * A vendor PCM session ([vendorPrimaries], from [planVendorPcmClaims]) claims no AudioControl
  * interface but tears the card down all the same (LIFE2-4): its vendor interface is matched by a
- * `USB_DEVICE_VENDOR_SPEC` row of the quirks table (`quirks-table.h:20-26`, included in
- * `usb_audio_ids` at `card.c:1303-1304`), so `usb_audio_probe` bound it as a card primary, and
- * the force claim ran `usb_audio_disconnect` on a real chip (`card.c:1132-1141`). Any other
+ * row of the quirks table (included in `usb_audio_ids` at `card.c:1303-1304`), so
+ * `usb_audio_probe` bound it as a card primary, and
+ * the force claim ran `usb_audio_disconnect` on a real chip (`card.c:1132-1141`). The Pioneer rows
+ * (`2b73`, `08e4`) are `USB_DEVICE_VENDOR_SPEC` (`quirks-table.h:20-26`, vendor-class interfaces only);
+ * the Roland OCTA-CAPTURE `0582:0120` and QUAD-CAPTURE `0582:012f` rows are `USB_DEVICE`
+ * (`quirks-table.h:1245`, `1392`), which match every interface of the device. Any other
  * interface probed into that chip (a class AudioControl or MIDI function, another vendor
  * interface) keeps it in the shutdown state, and the reprobe of the released vendor interface is
  * refused (`card.c:964-968`). So those sessions run the same detach, over AudioControl, card
@@ -471,7 +477,8 @@ internal fun planHandBack(
     if (ownPrimary.isNotEmpty()) {
         val claimedIds = claimed.map { it.id }.toSet()
         // LIFE2-4: a vendor PCM session tore down a quirks-table card, which may hold other
-        // vendor-class interfaces as well (quirks-table.h:20-26 matches on the vendor class).
+        // vendor-class interfaces as well (a USB_DEVICE_VENDOR_SPEC row matches on the vendor
+        // class, quirks-table.h:20-26; the Roland USB_DEVICE rows, 1245 and 1392, match all).
         val vendorSession = ownPrimary.any { it.id in vendorPrimaries }
         val others = active.filter {
             it.id !in claimedIds &&
