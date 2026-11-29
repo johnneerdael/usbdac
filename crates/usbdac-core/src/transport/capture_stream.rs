@@ -3568,6 +3568,8 @@ impl NominalCapturePool {
             self.profile.output.max_packet_bytes,
             stride,
             0,
+            // Vendor PCM companions are signed PCM: silence is zero bytes.
+            0,
         )
         .map_err(Error::Transfer)?;
         self.slots[index]

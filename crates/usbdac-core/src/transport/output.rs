@@ -1,12 +1,29 @@
 use super::*;
 
+/// Wire byte of PCM digital silence for a PLAYBACK_FIRST bootstrap.
+///
+/// FMT-6: Type I U8 is offset binary, so its silence is 0x80
+/// (`uac2_frmts20.txt` §2.3.1.7.2; ALSA `endpoint.c:1135-1136` sets
+/// `silence_value = 0x80` for SNDRV_PCM_FORMAT_U8 and fills silent packets
+/// with it at `endpoint.c:309-310`). Signed PCM silence is all-zero bytes.
+/// DSD never takes this path (the PLAYBACK_FIRST gate requires PCM).
+pub(super) fn bootstrap_silence_byte(format_tag: u16) -> u8 {
+    if format_tag == FORMAT_TAG_PCM8 {
+        0x80
+    } else {
+        0
+    }
+}
+
 /// Bootstrap the exact PLAYBACK_FIRST pair without touching application PCM,
-/// playback position, loss accounting, or payload verification.
+/// playback position, loss accounting, or payload verification. Every byte is
+/// `silence` ([`bootstrap_silence_byte`]).
 pub(super) fn nominal_pcm_silence(
     scheduler: &mut IsoPacketScheduler,
     max_packet: usize,
     stride: usize,
     epoch: u64,
+    silence: u8,
 ) -> Result<IsoTransferPayload, String> {
     let packet_sizes = scheduler.next_transfer_packet_bytes();
     if stride == 0
@@ -20,7 +37,7 @@ pub(super) fn nominal_pcm_silence(
     let bytes = packet_sizes.iter().sum();
     Ok(IsoTransferPayload {
         packet_sizes,
-        transfer_buffer: vec![0; bytes],
+        transfer_buffer: vec![silence; bytes],
         packet_samples: vec![],
         underrun: false,
         held: true,
@@ -1486,6 +1503,7 @@ pub(super) fn run_usb_output_loop(
                 candidate.max_packet_bytes,
                 bytes_per_frame,
                 runtime_stats.flush_epoch.load(Ordering::Acquire),
+                bootstrap_silence_byte(candidate.format_tag),
             )
             .and_then(|payload| slot.submit(handle, candidate.endpoint_address, payload));
             match result {
@@ -1657,6 +1675,7 @@ pub(super) fn run_usb_output_loop(
                                             candidate.max_packet_bytes,
                                             bytes_per_frame,
                                             runtime_stats.flush_epoch.load(Ordering::Acquire),
+                                            bootstrap_silence_byte(candidate.format_tag),
                                         )
                                         .and_then(|payload| {
                                             slot.submit(handle, candidate.endpoint_address, payload)
@@ -3464,7 +3483,7 @@ mod playback_first_tests {
     fn nominal_bootstrap_is_wire_silence_without_application_accounting() {
         let geometry = IsoQueueGeometry::for_stream(125, 8, 4);
         let mut scheduler = IsoPacketScheduler::with_geometry(48_000, 24, 125, geometry);
-        let payload = nominal_pcm_silence(&mut scheduler, 168, 24, 17).unwrap();
+        let payload = nominal_pcm_silence(&mut scheduler, 168, 24, 17, 0).unwrap();
         assert!(payload.packet_sizes.iter().all(|&n| n == 144));
         assert_eq!(
             payload.transfer_buffer.len(),
@@ -3480,6 +3499,24 @@ mod playback_first_tests {
         );
     }
     #[test]
+    fn unsigned8_bootstrap_is_the_encoders_0x80_silence() {
+        // FMT-6: endpoint.c:1135-1136 sets silence_value 0x80 for U8 and
+        // fills every silent packet with it (endpoint.c:309-310).
+        let geometry = IsoQueueGeometry::for_stream(1_000, 8, 4);
+        let mut scheduler = IsoPacketScheduler::with_geometry(48_000, 2, 1_000, geometry);
+        let silence = bootstrap_silence_byte(FORMAT_TAG_PCM8);
+        let payload = nominal_pcm_silence(&mut scheduler, 98, 2, 0, silence).unwrap();
+        assert!(!payload.transfer_buffer.is_empty());
+        assert!(payload.transfer_buffer.iter().all(|&byte| byte == 0x80));
+        // The same byte the music encoder emits for a silent ring sample.
+        let mut encoded = [0u8; 1];
+        encode_unsigned8_slots(&[wire_silence_sample(DsdTransportMode::None)], &mut encoded)
+            .unwrap();
+        assert_eq!(encoded, [silence]);
+        // Signed PCM keeps all-zero bytes.
+        assert_eq!(bootstrap_silence_byte(FORMAT_TAG_PCM), 0);
+    }
+    #[test]
     fn roland_nominal_silence_preserves_44100_fractional_frame_cadence() {
         let geometry = IsoQueueGeometry::for_stream(125, 8, 4);
         for channels in [4, 10] {
@@ -3488,7 +3525,8 @@ mod playback_first_tests {
             // 8000 microframes represent exactly one second, independent of URB boundaries.
             let mut sizes = Vec::new();
             for _ in 0..8000 / geometry.packets_per_transfer {
-                let payload = nominal_pcm_silence(&mut scheduler, 7 * stride, stride, 0).unwrap();
+                let payload =
+                    nominal_pcm_silence(&mut scheduler, 7 * stride, stride, 0, 0).unwrap();
                 assert!(payload.transfer_buffer.iter().all(|&byte| byte == 0));
                 assert_eq!((payload.frame_count, payload.music_frames), (0, 0));
                 sizes.extend(payload.packet_sizes);
@@ -3503,8 +3541,8 @@ mod playback_first_tests {
     fn nominal_bootstrap_rejects_capacity_or_frame_mismatch() {
         let geometry = IsoQueueGeometry::for_stream(125, 8, 4);
         let mut scheduler = IsoPacketScheduler::with_geometry(48_000, 24, 125, geometry);
-        assert!(nominal_pcm_silence(&mut scheduler, 143, 24, 0).is_err());
-        assert!(nominal_pcm_silence(&mut scheduler, 168, 25, 0).is_err());
-        assert!(nominal_pcm_silence(&mut scheduler, 168, 0, 0).is_err());
+        assert!(nominal_pcm_silence(&mut scheduler, 143, 24, 0, 0).is_err());
+        assert!(nominal_pcm_silence(&mut scheduler, 168, 25, 0, 0).is_err());
+        assert!(nominal_pcm_silence(&mut scheduler, 168, 0, 0, 0).is_err());
     }
 }
