@@ -83,7 +83,7 @@ internal fun planVendorPcmClaims(
         if (alternates.none { it.alternateSetting == 1 && it.hasIsochronousOut == output && it.hasIsochronousIn == input }) return null
     }
     // LIFE2-4: each is an interface a quirks-table row matches, which usb_audio_probe binds as a
-    // card primary (the table is usb_audio_ids, card.c:1303-1304). The Pioneer and Denon rows are
+    // card primary (the table is usb_audio_ids, card.c:1303-1304). The Pioneer rows (2b73, 08e4) are
     // USB_DEVICE_VENDOR_SPEC (quirks-table.h:20-26, the vendor-class interfaces only); the Roland
     // OCTA-CAPTURE 0582:0120 and QUAD-CAPTURE 0582:012f rows are USB_DEVICE
     // (quirks-table.h:1245, 1392), which match every interface of the device.
