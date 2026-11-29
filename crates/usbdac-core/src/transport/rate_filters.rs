@@ -206,7 +206,12 @@ pub(super) fn range_request_failed(
     source_backed: bool,
     error: String,
 ) -> Result<Vec<SamplingFrequencySubrange>, String> {
-    if !source_backed || !usb_id.is_some_and(|id| RANGE_UNSUPPORTED_48K.contains(&id)) {
+    // A vanished device is not one that lacks the request: keep the error, so
+    // it is reported as a lost device rather than masked by the fixed table.
+    if !source_backed
+        || !usb_id.is_some_and(|id| RANGE_UNSUPPORTED_48K.contains(&id))
+        || crate::error::is_device_gone(&error)
+    {
         return Err(error);
     }
     log_info!("[USB] Sampling-frequency RANGE unavailable ({error}); using the fixed 48 kHz table");
@@ -274,6 +279,21 @@ mod tests {
             assert_eq!(
                 range_request_failed(other, true, "stall".into()),
                 Err("stall".into())
+            );
+        }
+    }
+
+    // A device that vanished is not one that does not support RANGE: the
+    // error stays an error (DeviceLost upstream), on the listed ids too.
+    #[test]
+    fn a_vanished_device_keeps_its_range_error() {
+        for error in [
+            "Failed to read sampling-frequency range: No such device (it may have been disconnected)",
+            "Failed to read sampling-frequency range: Input/Output Error (os error 19)",
+        ] {
+            assert_eq!(
+                range_request_failed(Some((0x0e41, 0x4241)), true, error.into()),
+                Err(error.into())
             );
         }
     }
