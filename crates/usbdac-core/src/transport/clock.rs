@@ -1197,17 +1197,19 @@ pub(super) fn get_sampling_frequency_ranges(
     let request_type = USB_DIR_IN | USB_TYPE_CLASS | USB_RECIP_INTERFACE;
     let value = UAC2_CLOCK_SOURCE_SAM_FREQ_CONTROL;
     let index = (interface_number as u16) | ((clock_id as u16) << 8);
-    let mut data = [0u8; 512];
-    let transferred = match itf_timed_read_control(
-        handle,
-        request_type,
-        UAC2_REQUEST_GET_RANGE,
-        value,
-        index,
-        &mut data,
-        Duration::from_secs(1),
-    ) {
-        Ok(transferred) => transferred,
+    let data = match read_range_reply(|data| {
+        itf_timed_read_control(
+            handle,
+            request_type,
+            UAC2_REQUEST_GET_RANGE,
+            value,
+            index,
+            data,
+            Duration::from_secs(1),
+        )
+        .map_err(|error| error.to_string())
+    }) {
+        Ok(data) => data,
         // A failed transfer, not a malformed reply: Linux's fixed table for
         // the devices that do not support the request (DESC2-3).
         Err(error) => {
@@ -1222,7 +1224,37 @@ pub(super) fn get_sampling_frequency_ranges(
             )
         }
     };
-    parse_sampling_frequency_ranges(&data[..transferred])
+    parse_sampling_frequency_ranges(&data)
+}
+
+/// The whole GET_RANGE reply, read through `read` (one control transfer
+/// into the buffer it is given, returning the bytes transferred). Linux
+/// reads wNumSubRanges with a 2-byte request, then the whole 2 + 12 * n
+/// reply (references/linux/sound/usb/format.c:637-665). DESC-6: the first
+/// read here keeps its 512-byte buffer, so a reply of up to 42 subranges
+/// still takes one transfer; when the buffer came back full and the count
+/// it starts with needs more, the request is sent again with the length the
+/// count gives (at most the 16-bit wLength).
+fn read_range_reply(
+    mut read: impl FnMut(&mut [u8]) -> Result<usize, String>,
+) -> Result<Vec<u8>, String> {
+    let mut data = vec![0u8; 512];
+    let transferred = read(&mut data)?;
+    data.truncate(transferred);
+    if transferred == 512 {
+        let expected = 2 + 12 * usize::from(u16::from_le_bytes([data[0], data[1]]));
+        if expected > transferred {
+            if expected > usize::from(u16::MAX) {
+                return Err(format!(
+                    "Sampling-frequency GET_RANGE announces {expected} bytes, more than one control transfer carries"
+                ));
+            }
+            data = vec![0u8; expected];
+            let transferred = read(&mut data)?;
+            data.truncate(transferred);
+        }
+    }
+    Ok(data)
 }
 
 // UAC2 compatibility: ambiguous zero-resolution ranges expose only MIN.
@@ -1253,7 +1285,7 @@ pub(super) fn get_uac2_sampling_frequency_ranges(
 pub(super) fn parse_sampling_frequency_ranges(
     data: &[u8],
 ) -> Result<Vec<SamplingFrequencySubrange>, String> {
-    if data.len() > 512 {
+    if data.len() > usize::from(u16::MAX) {
         return Err("frequency RANGE reply exceeds bounded control buffer".into());
     }
     if data.len() < 2 {
@@ -1281,7 +1313,7 @@ pub(super) fn parse_sampling_frequency_ranges(
     let mut ranges = Vec::with_capacity(count);
     for index in 0..count {
         let offset = 2 + index * 12;
-        ranges.push(SamplingFrequencySubrange {
+        let range = SamplingFrequencySubrange {
             min: u32::from_le_bytes([
                 data[offset],
                 data[offset + 1],
@@ -1300,7 +1332,30 @@ pub(super) fn parse_sampling_frequency_ranges(
                 data[offset + 10],
                 data[offset + 11],
             ]),
-        });
+        };
+        // DESC-6: Linux reads each field as an `int` and skips a subrange
+        // with a negative field or max < min
+        // (references/linux/sound/usb/format.c:427-434), so such a triplet
+        // never publishes 0 Hz or a 2^31+ rate.
+        if range.min >= 0x8000_0000
+            || range.max >= 0x8000_0000
+            || range.res >= 0x8000_0000
+            || range.max < range.min
+        {
+            log::warn!(
+                "[USB] GET_RANGE subrange {}..{} step {} is invalid; skipped, as Linux does",
+                range.min,
+                range.max,
+                range.res
+            );
+            continue;
+        }
+        ranges.push(range);
+    }
+    if ranges.is_empty() {
+        return Err(format!(
+            "Sampling-frequency GET_RANGE returned {count} subrange(s), none valid"
+        ));
     }
 
     Ok(ranges)
@@ -3946,6 +4001,91 @@ mod capture_clock_transaction_tests {
             Ok(false)
         );
         assert_eq!(waits, 0);
+    }
+}
+
+#[cfg(test)]
+mod range_reply_tests {
+    use super::*;
+
+    fn reply(triplets: &[(u32, u32, u32)]) -> Vec<u8> {
+        let mut bytes = (triplets.len() as u16).to_le_bytes().to_vec();
+        for &(min, max, res) in triplets {
+            bytes.extend_from_slice(&min.to_le_bytes());
+            bytes.extend_from_slice(&max.to_le_bytes());
+            bytes.extend_from_slice(&res.to_le_bytes());
+        }
+        bytes
+    }
+
+    // DESC-6: Linux reads wNumSubRanges, then the whole 2 + 12 * n reply
+    // (references/linux/sound/usb/format.c:637-665), so a device listing more
+    // than 42 subranges keeps its rate list.
+    #[test]
+    fn a_range_reply_longer_than_the_first_buffer_is_read_whole() {
+        let triplets: Vec<_> = (0..50u32)
+            .map(|i| (8_000 + i * 1_000, 8_000 + i * 1_000, 0))
+            .collect();
+        let device = reply(&triplets);
+        let mut lengths = Vec::new();
+        let data = read_range_reply(|buffer| {
+            lengths.push(buffer.len());
+            let n = buffer.len().min(device.len());
+            buffer[..n].copy_from_slice(&device[..n]);
+            Ok(n)
+        })
+        .unwrap();
+        assert_eq!(data, device);
+        assert_eq!(lengths, vec![512, 2 + 12 * 50]);
+        let ranges = parse_sampling_frequency_ranges(&data).unwrap();
+        assert_eq!(ranges.len(), 50);
+        // A reply that fits takes one transfer, as before.
+        let short = reply(&triplets[..3]);
+        let mut transfers = 0;
+        read_range_reply(|buffer| {
+            transfers += 1;
+            buffer[..short.len()].copy_from_slice(&short);
+            Ok(short.len())
+        })
+        .unwrap();
+        assert_eq!(transfers, 1);
+    }
+
+    // DESC-6: Linux skips a subrange with max < min or any field >= 2^31
+    // (format.c:433-434, `int` fields), so neither 0 Hz nor 4294967295 Hz is
+    // published.
+    #[test]
+    fn invalid_range_triplets_are_skipped() {
+        let ranges = parse_sampling_frequency_ranges(&reply(&[
+            (48_000, 0, 0),
+            (44_100, 44_100, 0),
+            (0x8000_0000, 0x8000_0000, 0),
+            (96_000, u32::MAX, 0),
+            (88_200, 88_200, 0x8000_0000),
+            (192_000, 192_000, 0),
+        ]))
+        .unwrap();
+        assert_eq!(
+            ranges,
+            vec![
+                SamplingFrequencySubrange {
+                    min: 44_100,
+                    max: 44_100,
+                    res: 0
+                },
+                SamplingFrequencySubrange {
+                    min: 192_000,
+                    max: 192_000,
+                    res: 0
+                },
+            ]
+        );
+        assert_eq!(
+            representative_sample_rates_from_ranges(&ranges),
+            vec![44_100, 192_000]
+        );
+        // A reply with no valid subrange is no rate information.
+        assert!(parse_sampling_frequency_ranges(&reply(&[(48_000, 0, 0)])).is_err());
     }
 }
 
