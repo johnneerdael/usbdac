@@ -6,8 +6,11 @@ mod fallback;
 mod host_timing;
 mod producer_timing;
 mod profiles_check;
+mod recovery;
 mod report_html;
 use fallback::run_fallback;
+pub use recovery::Reconnect;
+use recovery::{DacSlot, Failure, Recoverable};
 pub use report_html::write_html_report;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -120,6 +123,10 @@ pub struct Report {
     /// What the device answered when asked directly after a failure: USB
     /// status, device descriptor, clock rate and validity (`Dac::probe`).
     pub failure_probes: Vec<Value>,
+    /// Each time the DAC was found wedged after a case (stream not retired,
+    /// or the device not answering) and how the run got it back: waiting
+    /// (`recovered_in_place`), a replug (`reconnected`) or not at all.
+    pub recoveries: Vec<Value>,
     pub cancelled: bool,
     pub error: Option<String>,
 }
@@ -303,6 +310,10 @@ impl Capture {
         self.run_with_device_loss(dac, options, cancel, &AtomicBool::new(false), progress)
     }
 
+    /// Runs the suite on a borrowed DAC. A wedged DAC is waited for and
+    /// probed, and a case it wedged is retried once; a DAC that stays silent
+    /// ends the run as `device_unresponsive` (there is no way to reconnect a
+    /// borrowed handle; see [`Self::run_reconnecting`]).
     pub fn run_with_device_loss(
         &self,
         dac: &Dac,
@@ -311,7 +322,53 @@ impl Capture {
         device_lost: &AtomicBool,
         progress: impl Fn(&Progress),
     ) -> Report {
-        let mut report = Report { schema_version: 1, started_unix_ms: unix_ms(), coverage: "Each advertised alternate: all discrete rates and standard points within ranges. Separate standard admission probes challenge unrepresented exact requests; unexpected admission is not evidence of decoding. DoP transport is not proof of DAC decoding.".into(), signal: json!({"frequency_hz": TONE_HZ, "amplitude_peak": AMPLITUDE, "channel_polarity": "even positive, odd inverted", "dsd": "first-order delta-sigma, initial integrator zero, chronological MSB-first", "digest": "SHA-256 of bytes accepted by stream.write; DoP marker supplied by driver"}), capabilities: Value::Null, mode_coverage: Value::Null, status: "running".into(), plan: vec![], unattempted_plan: vec![], admission_plan: vec![], unattempted_admission_plan: vec![], admission_results: vec![], fallback_results: vec![], termination_reason: None, legs: vec![], host_timing_incidents: vec![], profile_results: vec![], failure_probes: vec![], cancelled: false, error: None };
+        let mut slot = DacSlot::Borrowed(dac);
+        let mut run = Recoverable {
+            slot: &mut slot,
+            reconnect: None,
+            cancel,
+            device_lost,
+        };
+        self.run_inner(&mut run, options, progress)
+    }
+
+    /// Runs the suite on an owned DAC that the host can reconnect: when the
+    /// DAC stays silent after a case, `reconnect` gets it (typically the user
+    /// replugs it) and the run resumes with the reopened one. Returns the
+    /// DAC to close, or `None` if the last reconnect did not produce one.
+    pub fn run_reconnecting(
+        &self,
+        dac: Dac,
+        options: RunOptions,
+        cancel: &AtomicBool,
+        device_lost: &AtomicBool,
+        reconnect: &dyn Reconnect,
+        progress: impl Fn(&Progress),
+    ) -> (Report, Option<Dac>) {
+        let mut slot = DacSlot::Owned(Some(dac));
+        let mut run = Recoverable {
+            slot: &mut slot,
+            reconnect: Some(reconnect),
+            cancel,
+            device_lost,
+        };
+        let report = self.run_inner(&mut run, options, progress);
+        let dac = match slot {
+            DacSlot::Owned(dac) => dac,
+            DacSlot::Borrowed(_) => None,
+        };
+        (report, dac)
+    }
+
+    fn run_inner(
+        &self,
+        run: &mut Recoverable<'_, '_>,
+        options: RunOptions,
+        progress: impl Fn(&Progress),
+    ) -> Report {
+        let (cancel, device_lost) = (run.cancel, run.device_lost);
+        let dac = run.slot.get();
+        let mut report = Report { schema_version: 1, started_unix_ms: unix_ms(), coverage: "Each advertised alternate: all discrete rates and standard points within ranges. Separate standard admission probes challenge unrepresented exact requests; unexpected admission is not evidence of decoding. DoP transport is not proof of DAC decoding.".into(), signal: json!({"frequency_hz": TONE_HZ, "amplitude_peak": AMPLITUDE, "channel_polarity": "even positive, odd inverted", "dsd": "first-order delta-sigma, initial integrator zero, chronological MSB-first", "digest": "SHA-256 of bytes accepted by stream.write; DoP marker supplied by driver"}), capabilities: Value::Null, mode_coverage: Value::Null, status: "running".into(), plan: vec![], unattempted_plan: vec![], admission_plan: vec![], unattempted_admission_plan: vec![], admission_results: vec![], fallback_results: vec![], termination_reason: None, legs: vec![], host_timing_incidents: vec![], profile_results: vec![], failure_probes: vec![], recoveries: vec![], cancelled: false, error: None };
         self.record("run_started", json!({"options": options, "info": format!("{:?}", dac.info()), "volume": format!("{:?}", dac.volume().map(|v| v.get()))}));
         let caps = match dac.capabilities() {
             Ok(c) => c,
@@ -361,15 +418,8 @@ impl Capture {
             progress(&p);
             self.record("progress", json!(p));
             self.record("mode_transition", json!({"index": index, "request": format!("{:?}", plan.request), "advertised_alt": plan.alt}));
-            let result = self.run_leg(dac, plan, &options, cancel, device_lost);
-            self.record("leg_finished", leg_summary(&result, plan.identity));
-            if matches!(result.status.as_str(), "failed" | "unverified")
-                && result.termination_reason.is_none()
-            {
-                let error = result.error.clone().unwrap_or_default();
-                self.probe_after_failure(dac, &mut report, "exact", &result.request, &error);
-            }
-            let mut terminal = result.termination_reason.clone();
+            let (result, stuck) = self.leg_with_recovery(run, &mut report, "exact", plan, &options);
+            let mut terminal = result.termination_reason.clone().or(stuck);
             let is_dop = matches!(plan.request.encoding, Encoding::DoP);
             let dop_unconfirmed = is_dop
                 && result.negotiated.is_some()
@@ -398,25 +448,23 @@ impl Capture {
                 self.record("progress", json!(p));
                 self.record("stream_settle", json!({"phase": "fallback",
                     "request": format!("{:?}", plan.request), "since_previous_close_ms": since_previous_close_ms()}));
-                let mut fallback =
-                    run_fallback(dac, &caps, &plan.request, &options, cancel, device_lost);
-                fallback["trigger"] = json!(if exact_rejected {
+                let trigger = if exact_rejected {
                     "exact_unsupported"
                 } else {
                     "dop_decoder_unconfirmed"
-                });
-                self.record("fallback_finished", fallback_summary(&fallback));
-                if matches!(fallback["status"].as_str(), Some("failed" | "inconclusive")) {
-                    let request = fallback["target_request"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned();
-                    let error = fallback["error"].to_string();
-                    self.probe_after_failure(dac, &mut report, "fallback", &request, &error);
-                }
+                };
+                let (fallback, stuck) = self.fallback_with_recovery(
+                    run,
+                    &mut report,
+                    &caps,
+                    &plan.request,
+                    trigger,
+                    &options,
+                );
                 if let Some(reason) = fallback.get("termination_reason").and_then(Value::as_str) {
                     terminal = Some(reason.into());
                 }
+                terminal = stuck.or(terminal);
                 report.fallback_results.push(fallback);
                 self.save(&report);
             }
@@ -429,15 +477,7 @@ impl Capture {
         // before the long admission and fallback phases: a later stop cannot
         // cost its evidence.
         if report.termination_reason.is_none() && options.passage_profiles {
-            self.run_profiles(
-                dac,
-                &plans,
-                &mut report,
-                &options,
-                cancel,
-                device_lost,
-                &progress,
-            );
+            self.run_profiles(run, &plans, &mut report, &options, &progress);
         }
         if report.termination_reason.is_none() {
             for (index, plan) in probes.iter().enumerate() {
@@ -453,9 +493,9 @@ impl Capture {
                 };
                 progress(&p);
                 self.record("progress", json!(p));
-                let result = self.run_leg(dac, plan, &options, cancel, device_lost);
-                self.record("admission_finished", leg_summary(&result, plan.identity));
-                let mut terminal = result.termination_reason.clone();
+                let (result, stuck) =
+                    self.leg_with_recovery(run, &mut report, "admission", plan, &options);
+                let mut terminal = result.termination_reason.clone().or(stuck);
                 let is_dop = matches!(plan.request.encoding, Encoding::DoP);
                 let expected_rejected = result.admission.as_deref() == Some("expected_rejected");
                 let dop_unconfirmed = is_dop
@@ -489,26 +529,24 @@ impl Capture {
                     self.record("progress", json!(p));
                     self.record("stream_settle", json!({"phase": "fallback",
                         "request": format!("{:?}", plan.request), "since_previous_close_ms": since_previous_close_ms()}));
-                    let mut fallback =
-                        run_fallback(dac, &caps, &plan.request, &options, cancel, device_lost);
-                    fallback["trigger"] = json!(if expected_rejected {
+                    let trigger = if expected_rejected {
                         "exact_unsupported"
                     } else {
                         "dop_decoder_unconfirmed"
-                    });
-                    self.record("fallback_finished", fallback_summary(&fallback));
-                    if matches!(fallback["status"].as_str(), Some("failed" | "inconclusive")) {
-                        let request = fallback["target_request"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_owned();
-                        let error = fallback["error"].to_string();
-                        self.probe_after_failure(dac, &mut report, "fallback", &request, &error);
-                    }
+                    };
+                    let (fallback, stuck) = self.fallback_with_recovery(
+                        run,
+                        &mut report,
+                        &caps,
+                        &plan.request,
+                        trigger,
+                        &options,
+                    );
                     if let Some(reason) = fallback.get("termination_reason").and_then(Value::as_str)
                     {
                         terminal = Some(reason.into());
                     }
+                    terminal = stuck.or(terminal);
                     report.fallback_results.push(fallback);
                     self.save(&report);
                 }
@@ -530,8 +568,10 @@ impl Capture {
             report.status = "device_lost".into();
         } else if report.cancelled {
             report.status = "cancelled".into();
-        } else if report.termination_reason.as_deref() == Some("retirement_failed")
-            || !required_fallbacks_verified(&report)
+        } else if matches!(
+            report.termination_reason.as_deref(),
+            Some("retirement_failed" | "device_unresponsive")
+        ) || !required_fallbacks_verified(&report)
             || report.legs.len() != plans.len()
             || report.admission_results.len() != probes.len()
         {
@@ -548,7 +588,8 @@ impl Capture {
         {
             report.status = "no_cases".into();
         } else if !plans.is_empty() || !probes.is_empty() {
-            report.status = if report.legs.iter().all(|l| l.status == "passed_usb")
+            report.status = if report.recoveries.is_empty()
+                && report.legs.iter().all(|l| l.status == "passed_usb")
                 && report
                     .profile_results
                     .iter()
@@ -577,20 +618,106 @@ impl Capture {
         self.save(&report);
         report
     }
+    /// One exact or admission leg, recovered and retried once if it wedged
+    /// the device.
+    fn leg_with_recovery(
+        &self,
+        run: &mut Recoverable<'_, '_>,
+        report: &mut Report,
+        phase: &str,
+        plan: &Plan,
+        options: &RunOptions,
+    ) -> (LegResult, Option<String>) {
+        let (cancel, device_lost) = (run.cancel, run.device_lost);
+        let finished = if phase == "admission" {
+            "admission_finished"
+        } else {
+            "leg_finished"
+        };
+        self.with_recovery(
+            run,
+            report,
+            phase,
+            &format!("{:?}", plan.request),
+            |dac| {
+                let result = self.run_leg(dac, plan, options, cancel, device_lost);
+                self.record(finished, leg_summary(&result, plan.identity));
+                result
+            },
+            |result| {
+                (matches!(result.status.as_str(), "failed" | "unverified")
+                    && result.termination_reason.is_none())
+                .then(|| Failure {
+                    close_failed: result.close_outcome["status"] == "failed",
+                    error: result.error.clone().unwrap_or_default(),
+                })
+            },
+            |result| {
+                json!({"status": result.status, "error": result.error,
+                       "error_stage": result.error_stage, "close_outcome": result.close_outcome})
+            },
+            |result, first| result.evidence["first_attempt"] = first,
+        )
+    }
+
+    /// One converted fallback, recovered and retried once if it wedged the
+    /// device. A retirement failure that was recovered stays in the evidence
+    /// (`close_failure`) but no longer ends the run.
+    fn fallback_with_recovery(
+        &self,
+        run: &mut Recoverable<'_, '_>,
+        report: &mut Report,
+        caps: &Capabilities,
+        request: &StreamRequest,
+        trigger: &str,
+        options: &RunOptions,
+    ) -> (Value, Option<String>) {
+        let (cancel, device_lost) = (run.cancel, run.device_lost);
+        let (mut fallback, stuck) = self.with_recovery(
+            run,
+            report,
+            "fallback",
+            &format!("{request:?}"),
+            |dac| {
+                let mut fallback = run_fallback(dac, caps, request, options, cancel, device_lost);
+                fallback["trigger"] = json!(trigger);
+                self.record("fallback_finished", fallback_summary(&fallback));
+                fallback
+            },
+            |fallback| {
+                let terminal = fallback["termination_reason"].as_str();
+                (matches!(fallback["status"].as_str(), Some("failed" | "inconclusive"))
+                    && !matches!(terminal, Some("device_lost" | "cancelled")))
+                .then(|| Failure {
+                    close_failed: terminal == Some("retirement_failed"),
+                    error: fallback["error"].to_string(),
+                })
+            },
+            |fallback| {
+                json!({"status": fallback["status"], "error": fallback["error"],
+                       "close": fallback["close"], "termination_reason": fallback["termination_reason"]})
+            },
+            |fallback, first| fallback["first_attempt"] = first,
+        );
+        if stuck.is_none() && fallback["termination_reason"] == "retirement_failed" {
+            fallback["close_failure"] = json!("retirement_failed");
+            fallback["termination_reason"] = Value::Null;
+        }
+        (fallback, stuck)
+    }
+
     /// The Passage Profiles cases, run right after the exact matrix on the
     /// PCM formats it verified: `eq_apply` at each rate, `live_change` at the highest and
     /// `bypass` at the lowest.
-    #[allow(clippy::too_many_arguments)]
     fn run_profiles(
         &self,
-        dac: &Dac,
+        run: &mut Recoverable<'_, '_>,
         plans: &[Plan],
         report: &mut Report,
         options: &RunOptions,
-        cancel: &AtomicBool,
-        device_lost: &AtomicBool,
         progress: &impl Fn(&Progress),
     ) {
+        let (cancel, device_lost) = (run.cancel, run.device_lost);
         let passed: Vec<(StreamRequest, &Value)> = plans
             .iter()
             .zip(&report.legs)
@@ -624,28 +751,47 @@ impl Capture {
             };
             progress(&p);
             self.record("progress", json!(p));
-            let mut transport = profiles_check::DacTransport {
-                dac,
-                cancel,
-                device_lost,
-            };
-            let result = match name {
-                "eq_apply" => {
-                    profiles_check::eq_apply(&mut transport, &request, options.duration_ms)
-                }
-                "live_change" => profiles_check::live_change(&mut transport, &request),
-                _ => profiles_check::bypass(&mut transport, &request),
-            };
-            self.record(
-                "profile_case_finished",
-                json!({"case": name, "status": result["status"], "checks": result["checks"],
-                       "request": format!("{request:?}")}),
+            let (result, stuck) = self.with_recovery(
+                run,
+                report,
+                name,
+                &format!("{request:?}"),
+                |dac| {
+                    let mut transport = profiles_check::DacTransport {
+                        dac,
+                        cancel,
+                        device_lost,
+                    };
+                    let result = match name {
+                        "eq_apply" => {
+                            profiles_check::eq_apply(&mut transport, &request, options.duration_ms)
+                        }
+                        "live_change" => profiles_check::live_change(&mut transport, &request),
+                        _ => profiles_check::bypass(&mut transport, &request),
+                    };
+                    self.record(
+                        "profile_case_finished",
+                        json!({"case": name, "status": result["status"], "checks": result["checks"],
+                               "request": format!("{request:?}")}),
+                    );
+                    result
+                },
+                |result| {
+                    (result["status"] == "failed").then(|| Failure {
+                        close_failed: result["close"]["status"] == "failed",
+                        error: result["error"].to_string(),
+                    })
+                },
+                |result| {
+                    json!({"status": result["status"], "error": result["error"],
+                           "close": result["close"], "checks": result["checks"]})
+                },
+                |result, first| result["first_attempt"] = first,
             );
-            let terminal = result["termination_reason"].as_str().map(str::to_owned);
-            if result["status"] == "failed" {
-                let error = result["error"].to_string();
-                self.probe_after_failure(dac, report, name, &format!("{request:?}"), &error);
-            }
+            let terminal = result["termination_reason"]
+                .as_str()
+                .map(str::to_owned)
+                .or(stuck);
             report.profile_results.push(result);
             self.save(report);
             if terminal.is_some() {
@@ -655,44 +801,56 @@ impl Capture {
         }
     }
 
-    /// Asks the device directly after a failure (`Dac::probe`), for the
-    /// report: whether it still answers USB and how its clock stands.
-    fn probe_after_failure(
-        &self,
-        dac: &Dac,
-        report: &mut Report,
-        phase: &str,
-        request: &str,
-        error: &str,
-    ) {
-        if report.failure_probes.len() >= MAX_FAILURE_PROBES {
-            return;
-        }
-        let traced = dac.feedback_trace().map(|trace| format_json(&trace.format));
-        let value = match dac.probe(None) {
+    /// Asks the device directly (`Dac::probe`): whether it still answers USB
+    /// and how its clock stands. The flag is whether it answered GET_STATUS.
+    pub(crate) fn device_probe(&self, dac: &Dac) -> (Value, bool) {
+        match dac.probe(None) {
             Ok(probe) => {
                 let outcome = |elapsed: u64, result: Result<Value, String>| match result {
                     Ok(value) => json!({"elapsed_us": elapsed, "ok": value}),
                     Err(error) => json!({"elapsed_us": elapsed, "error": error}),
                 };
-                json!({
-                    "device_status": outcome(probe.device_status.elapsed_us,
-                        probe.device_status.result.clone().map(|s| json!(s))),
-                    "device_descriptor_hex": outcome(probe.device_descriptor.elapsed_us,
-                        probe.device_descriptor.result.clone().map(|bytes| json!(
-                            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()))),
-                    "clock_sample_rate_hz": probe.sample_rate_hz.as_ref().map(|o|
-                        outcome(o.elapsed_us, o.result.clone().map(|r| json!(r)))),
-                    "clock_valid": probe.clock_valid.as_ref().map(|o|
-                        outcome(o.elapsed_us, o.result.clone().map(|v| json!(v)))),
-                })
+                let answered = probe.device_status.result.is_ok();
+                (
+                    json!({
+                        "device_status": outcome(probe.device_status.elapsed_us,
+                            probe.device_status.result.clone().map(|s| json!(s))),
+                        "device_descriptor_hex": outcome(probe.device_descriptor.elapsed_us,
+                            probe.device_descriptor.result.clone().map(|bytes| json!(
+                                bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()))),
+                        "clock_sample_rate_hz": probe.sample_rate_hz.as_ref().map(|o|
+                            outcome(o.elapsed_us, o.result.clone().map(|r| json!(r)))),
+                        "clock_valid": probe.clock_valid.as_ref().map(|o|
+                            outcome(o.elapsed_us, o.result.clone().map(|v| json!(v)))),
+                    }),
+                    answered,
+                )
             }
-            Err(error) => json!({"probe_error": format!("[{}] {error}", error.code())}),
-        };
+            Err(error) => (
+                json!({"probe_error": format!("[{}] {error}", error.code())}),
+                false,
+            ),
+        }
+    }
+
+    /// Records the probe taken after a failure, up to `MAX_FAILURE_PROBES`.
+    pub(crate) fn push_failure_probe(
+        &self,
+        report: &mut Report,
+        dac: &Dac,
+        phase: &str,
+        request: &str,
+        error: &str,
+        probe: &Value,
+    ) {
+        if report.failure_probes.len() >= MAX_FAILURE_PROBES {
+            return;
+        }
+        let traced = dac.feedback_trace().map(|trace| format_json(&trace.format));
         let entry = json!({
             "phase": phase, "request": request, "error": error,
             "elapsed_ms": self.started.elapsed().as_millis() as u64,
-            "last_stream_format": traced, "probe": value,
+            "last_stream_format": traced, "probe": probe,
         });
         self.record("failure_probe", entry.clone());
         report.failure_probes.push(entry);
@@ -1953,6 +2111,7 @@ mod tests {
             host_timing_incidents: vec![],
             profile_results: vec![],
             failure_probes: vec![],
+            recoveries: vec![],
             cancelled: false,
             error: None,
         };

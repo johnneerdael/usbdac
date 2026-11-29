@@ -214,6 +214,41 @@ pub fn write_html_report(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The report page is one script: a syntax error (such as a name
+    /// declared twice) blanks the whole page while the JSON stays fine.
+    /// Checked with `node --check` where Node is installed (CI runners).
+    #[test]
+    fn the_report_script_parses() {
+        let mut script = String::new();
+        let mut rest = TEMPLATE;
+        while let Some(start) = rest.find("<script") {
+            let body = &rest[start..];
+            let open = body.find('>').expect("script tag closes") + 1;
+            let close = body.find("</script>").expect("script ends");
+            if !body[..open].contains("type=") {
+                script.push_str(&body[open..close]);
+                script.push('\n');
+            }
+            rest = &body[close..];
+        }
+        assert!(script.len() > 1000, "found the report script");
+        let path = std::env::temp_dir().join(format!("usbdac-report-{}.js", std::process::id()));
+        std::fs::write(&path, &script).unwrap();
+        let checked = std::process::Command::new("node")
+            .arg("--check")
+            .arg(&path)
+            .output();
+        let _ = std::fs::remove_file(&path);
+        match checked {
+            Ok(output) => assert!(
+                output.status.success(),
+                "report script: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+            Err(_) => eprintln!("node not installed; report script syntax not checked"),
+        }
+    }
+
     #[test]
     fn hostile_script_metadata_is_escaped() {
         let encoded =
