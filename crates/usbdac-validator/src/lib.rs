@@ -539,17 +539,12 @@ impl Capture {
         device_lost: &AtomicBool,
         progress: &impl Fn(&Progress),
     ) {
-        let mut passed = Vec::new();
-        for (plan, leg) in plans.iter().zip(&report.legs) {
-            if leg.status != "passed_usb" {
-                continue;
-            }
-            if let Ok(format) = dac.negotiate(&plan.request) {
-                if exact_format(&plan.request, &format) {
-                    passed.push((plan.request, format));
-                }
-            }
-        }
+        let passed: Vec<(StreamRequest, &Value)> = plans
+            .iter()
+            .zip(&report.legs)
+            .filter(|(_, leg)| leg.status == "passed_usb")
+            .map(|(plan, leg)| (plan.request, &leg.evidence["format"]))
+            .collect();
         let rates = profiles_check::candidates(&passed);
         if rates.is_empty() {
             report

@@ -57,28 +57,39 @@ const AMPLITUDE: f64 = 0.01;
 const CHUNK_FRAMES: usize = 256;
 
 /// The formats the cases run on, from exact legs that passed: one per rate
-/// with the most valid bits, then the subslot, lowest rate first.
-pub(crate) fn candidates(passed: &[(StreamRequest, StreamFormat)]) -> Vec<StreamRequest> {
+/// with the most valid bits, then the subslot, lowest rate first. Each leg's
+/// recorded format (`format_json`) is used as it was verified; nothing is
+/// negotiated again, so a device that stopped responding shows up as failed
+/// cases with its real error rather than as "no format".
+pub(crate) fn candidates(passed: &[(StreamRequest, &Value)]) -> Vec<StreamRequest> {
     let mut best: Vec<(u32, (u8, u8), StreamRequest)> = Vec::new();
     for (request, format) in passed {
-        if !matches!(
-            format.encoding,
-            Encoding::Pcm | Encoding::PcmU8 | Encoding::PcmFloat32
-        ) || pcm_format(format).is_err()
-        {
+        let number = |key: &str| format[key].as_u64().unwrap_or(0);
+        let encoding = match format["encoding"].as_str() {
+            Some("Pcm") => SampleEncoding::SignedInt,
+            Some("PcmU8") => SampleEncoding::Unsigned8,
+            Some("PcmFloat32") => SampleEncoding::Float32,
+            _ => continue,
+        };
+        let (Ok(rate), Ok(channels), Ok(bits), Ok(subslot)) = (
+            u32::try_from(number("sample_rate")),
+            u8::try_from(number("channels")),
+            u8::try_from(number("valid_bits")),
+            u8::try_from(number("subslot_bytes")),
+        ) else {
+            continue;
+        };
+        if PcmFormat::new(rate, channels, bits, subslot, encoding).is_err() {
             continue;
         }
-        let depth = (format.valid_bits, format.subslot_bytes);
-        match best
-            .iter_mut()
-            .find(|(rate, _, _)| *rate == format.sample_rate)
-        {
+        let depth = (bits, subslot);
+        match best.iter_mut().find(|(r, _, _)| *r == rate) {
             Some(entry) if depth > entry.1 => {
                 entry.1 = depth;
                 entry.2 = *request;
             }
             Some(_) => {}
-            None => best.push((format.sample_rate, depth, *request)),
+            None => best.push((rate, depth, *request)),
         }
     }
     best.sort_by_key(|(rate, _, _)| *rate);
@@ -937,6 +948,30 @@ mod tests {
             assert_eq!(result["status"], "passed_usb", "{:#}", result["checks"]);
             assert!(result["bit_exact_frames_after_fade"].as_u64().unwrap() > 20_000);
         }
+    }
+
+    #[test]
+    fn candidates_take_one_deepest_pcm_format_per_rate_from_the_record() {
+        let format = |encoding: &str, rate: u32, channels: u16, bits: u8, sub: u8| {
+            json!({"encoding": encoding, "sample_rate": rate, "channels": channels,
+                   "valid_bits": bits, "subslot_bytes": sub})
+        };
+        let rows = [
+            (request(48_000), format("Pcm", 48_000, 2, 16, 2)),
+            (
+                StreamRequest::pcm(48_000, 2, 24),
+                format("Pcm", 48_000, 2, 24, 3),
+            ),
+            (request(44_100), format("Pcm", 44_100, 2, 24, 3)),
+            (request(96_000), format("DoP", 96_000, 2, 24, 3)),
+            (request(192_000), format("Pcm", 192_000, 8, 24, 3)),
+        ];
+        let passed: Vec<(StreamRequest, &Value)> = rows.iter().map(|(r, f)| (*r, f)).collect();
+        let chosen = candidates(&passed);
+        assert_eq!(
+            chosen,
+            vec![request(44_100), StreamRequest::pcm(48_000, 2, 24)]
+        );
     }
 
     #[test]
