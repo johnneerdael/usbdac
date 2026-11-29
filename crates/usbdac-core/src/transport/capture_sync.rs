@@ -74,6 +74,9 @@ pub(super) struct CompanionAlternate {
     pub(super) service_us: u32,
     pub(super) max_packet_bytes: usize,
     pub(super) format: Option<StreamingInterfaceFormat>,
+    /// The per-alternate rate rule Linux applies to this alternate's clock
+    /// RANGE (`rate_filters::AlternateRateRule`, format.c 448-466), if any.
+    pub(super) rate_rule: Option<super::rate_filters::AlternateRateRule>,
 }
 
 /// What the capture runs at: the facts Linux matches the OUT format against.
@@ -98,7 +101,10 @@ impl CaptureShape {
 
 /// Choose the companion alternate as `snd_usb_find_implicit_fb_sync_format`
 /// does: veto an alternate whose sample format or rate does not match
-/// (`match_endpoint_audioformats`, `implicit.c` 405-435), score 1 plus 1 for
+/// (`match_endpoint_audioformats`, `implicit.c` 405-435; the rate against the
+/// alternate's own table, 419-429, which for a UAC 2.0 alternate on the
+/// capture's clock is that clock's RANGE less what the alternate's rate rule
+/// removes, `format.c` 448-466), score 1 plus 1 for
 /// the same channel count, and keep the first of the highest score
 /// (`implicit.c` 478-488). `same_clock` says whether the alternate runs on the
 /// capture's programmed clock; an alternate that does not, or that this
@@ -121,6 +127,18 @@ pub(super) fn choose(
         if format.format_tag != FORMAT_TAG_PCM
             || format.subslot_size != capture.subslot_bytes
             || format.channels == 0
+        {
+            continue;
+        }
+        // Linux vetoes an alternate whose rate table lacks the capture rate.
+        // The alternate's clock is the capture's (checked below), whose
+        // RANGE the capture selection already matched; a table in the format
+        // descriptor and the alternate's rate rule are checked here.
+        if (!format.sample_rate_ranges.is_empty()
+            && !sampling_frequency_ranges_support_rate(&format.sample_rate_ranges, capture.rate))
+            || alternate
+                .rate_rule
+                .is_some_and(|rule| !rule.allows(capture.rate))
         {
             continue;
         }
@@ -205,7 +223,13 @@ pub(super) fn plan(
         return Ok(None);
     };
     let speed = resolve_device_speed(&claimed.handle.device());
-    let alternates = alternates_on(config, address, speed);
+    let usb_id = claimed
+        .handle
+        .device()
+        .device_descriptor()
+        .ok()
+        .map(|descriptor| (descriptor.vendor_id(), descriptor.product_id()));
+    let alternates = alternates_on(config, address, speed, usb_id);
     let capture_clock = clock::strict_implicit_clock(
         config,
         &claimed.handle,
@@ -266,9 +290,16 @@ pub(super) fn plan_from(
 }
 
 /// The AudioStreaming alternates whose endpoint is `address`.
-fn alternates_on(config: &ConfigDescriptor, address: u8, speed: Speed) -> Vec<CompanionAlternate> {
+fn alternates_on(
+    config: &ConfigDescriptor,
+    address: u8,
+    speed: Speed,
+    usb_id: Option<(u16, u16)>,
+) -> Vec<CompanionAlternate> {
+    let source_backed = settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked;
     let mut alternates = Vec::new();
     for interface in config.interfaces() {
+        let alt_count = interface.descriptors().count();
         for alt in interface.descriptors() {
             if alt.class_code() != USB_CLASS_AUDIO
                 || alt.sub_class_code() != USB_SUBCLASS_AUDIOSTREAMING
@@ -292,6 +323,17 @@ fn alternates_on(config: &ConfigDescriptor, address: u8, speed: Speed) -> Vec<Co
                 service_us: service_interval_micros(speed, ep.interval()),
                 max_packet_bytes: effective_iso_packet_bytes(ep.max_packet_size(), speed),
                 format: scan::parse_streaming_extra(alt.protocol_code(), alt.extra()),
+                rate_rule: (protocol != 0)
+                    .then(|| {
+                        super::rate_filters::AlternateRateRule::for_alternate(
+                            source_backed,
+                            usb_id,
+                            alt.setting_number(),
+                            alt_count,
+                            alt.extra(),
+                        )
+                    })
+                    .flatten(),
             });
         }
     }
@@ -355,6 +397,7 @@ mod tests {
             service_us: 125,
             max_packet_bytes: 1024,
             format: Some(format),
+            rate_rule: None,
         }
     }
 
@@ -390,6 +433,55 @@ mod tests {
         // No matching sample format at all.
         let refused = choose(&alternates[..1], capture(16), SAME).unwrap_err();
         assert!(refused.contains("sample format"), "{refused}");
+    }
+
+    // Whole-Low-wave review: Linux vetoes an alternate whose rate table does
+    // not carry the capture rate (match_endpoint_audioformats, implicit.c
+    // 419-429). A UAC 2.0 alternate's table is its clock's RANGE with the
+    // per-alternate rate rule applied (format.c 448-466); the clock is the
+    // capture's, so the rule decides. A table in the format descriptor is
+    // checked directly.
+    #[test]
+    fn a_companion_alternate_without_the_capture_rate_is_vetoed() {
+        let fixed_44k = StreamingInterfaceFormat {
+            sample_rate_ranges: vec![SamplingFrequencySubrange {
+                min: 44_100,
+                max: 44_100,
+                res: 0,
+            }],
+            ..format(16, 3, 24)
+        };
+        let refused = choose(&[alternate(1, fixed_44k.clone())], capture(16), SAME).unwrap_err();
+        assert!(refused.contains("rate"), "{refused}");
+        // PreSonus Studio alt 2 carries 88.2 and 96 kHz only (format.c 278-305).
+        let studio_alt_2 = CompanionAlternate {
+            rate_rule: Some(
+                super::super::rate_filters::AlternateRateRule::PresonusStudio { alternate: 2 },
+            ),
+            ..alternate(2, format(16, 3, 24))
+        };
+        assert!(choose(&[studio_alt_2.clone()], capture(16), SAME).is_err());
+        // The first alternate that carries the rate is chosen instead.
+        let chosen = choose(
+            &[
+                alternate(1, fixed_44k),
+                studio_alt_2,
+                alternate(3, format(16, 3, 24)),
+            ],
+            capture(16),
+            SAME,
+        )
+        .unwrap();
+        assert_eq!(chosen.alternate, 3);
+        let mut at_96k = capture(16);
+        at_96k.rate = 96_000;
+        let studio = CompanionAlternate {
+            rate_rule: Some(
+                super::super::rate_filters::AlternateRateRule::PresonusStudio { alternate: 2 },
+            ),
+            ..alternate(2, format(16, 3, 24))
+        };
+        assert_eq!(choose(&[studio], at_96k, SAME).unwrap().alternate, 2);
     }
 
     // CAP2-3: the companion runs only where its rate is the capture's already

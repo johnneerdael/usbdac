@@ -7118,6 +7118,7 @@ mod uac1_capture_rate_tests {
                 is_uac1: false,
                 sample_rate_ranges: vec![],
             }),
+            rate_rule: None,
         };
         let same_clock: &dyn Fn(&capture_sync::CompanionAlternate) -> bool = &|_| true;
         let shape = capture_sync::CaptureShape::of(&endpoint);
