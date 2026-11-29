@@ -6273,7 +6273,7 @@ pub(super) mod tests {
             .unwrap()
             .remove(0);
         let attachment = duplex::Attachment::new(endpoint, false, 1).unwrap();
-        let mut reader = attachment.reader(Arc::new(AtomicBool::new(false)));
+        let reader = attachment.reader(Arc::new(AtomicBool::new(false)));
         let bytes: Vec<u8> = (1..=12).collect(); // stereo 24-bit: two frames
         let mut slot = completed_slot(0, &bytes);
         unsafe {
