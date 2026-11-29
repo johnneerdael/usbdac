@@ -898,8 +898,14 @@ pub(super) struct FeedbackTransfers {
 /// SuperSpeed Q32.32 report (USB 3.2 §4.4.8.4.1) keeps its 8 bytes; the scan
 /// admits that shape only after `standard_ss_feedback_shape`.
 ///
-/// Interrupt feedback has no ALSA equivalent; a request may span several
-/// packets there, so it keeps the established `max(4)` length.
+/// Interrupt feedback has no ALSA equivalent (`pcm.c:376-388` refuses a
+/// non-isochronous sync pipe). An interrupt transfer ends only on a short
+/// packet or when the requested length is filled (USB 2.0 §5.7.3, §8.5.3.2),
+/// so a request longer than one packet stays open after a full packet. ISO2-5:
+/// the 3-byte endpoint the scan admits therefore gets exactly 3 bytes, because
+/// a 4-byte request would take the next 3-byte report into its last byte and
+/// overflow. A wider endpoint keeps its established length; its 3- or 4-byte
+/// report is a short packet and ends the transfer.
 fn feedback_request_bytes(endpoint: FeedbackEndpoint, speed: Speed) -> usize {
     match endpoint.transfer_type {
         TransferType::Isochronous
@@ -909,7 +915,9 @@ fn feedback_request_bytes(endpoint: FeedbackEndpoint, speed: Speed) -> usize {
             8
         }
         TransferType::Isochronous => endpoint.max_packet_bytes.min(4),
-        _ => endpoint.max_packet_bytes.max(4),
+        // Admission requires wMaxPacketSize >= 3 (`endpoint.rs`
+        // select_explicit_feedback_endpoint), so this is never below 3.
+        _ => endpoint.max_packet_bytes,
     }
 }
 
@@ -3104,16 +3112,29 @@ mod explicit_feedback_tests {
                 );
             }
         }
-        // Interrupt feedback (no ALSA equivalent) keeps its existing request.
-        let interrupt = FeedbackEndpoint {
-            transfer_type: TransferType::Interrupt,
-            max_packet_bytes: 3,
-            ..feedback_pipe()
-        };
-        let transfers =
-            FeedbackTransfers::new(interrupt, Speed::Full, 16, FeedbackCompatibility::default())
-                .unwrap();
-        assert_eq!(transfers.slots[0].packet_bytes, 4);
+        // Interrupt feedback (no ALSA equivalent). ISO2-5: a 3-byte endpoint
+        // gets exactly one 3-byte packet; a full packet is not a short packet,
+        // so a 4-byte request would stay open and overflow on the next report.
+        // Wider endpoints keep their established request, ended by the short
+        // 3- or 4-byte report.
+        for (max_packet_bytes, expected) in [(3, 3), (4, 4), (8, 8), (64, 64)] {
+            let interrupt = FeedbackEndpoint {
+                transfer_type: TransferType::Interrupt,
+                max_packet_bytes,
+                ..feedback_pipe()
+            };
+            let transfers = FeedbackTransfers::new(
+                interrupt,
+                Speed::Full,
+                16,
+                FeedbackCompatibility::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                transfers.slots[0].packet_bytes, expected,
+                "interrupt wMaxPacketSize={max_packet_bytes}"
+            );
+        }
     }
 
     #[test]
