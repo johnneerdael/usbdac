@@ -1,0 +1,167 @@
+{
+  "schema": "usbdac-validator-summary/1",
+  "derived_from": {
+    "archive_sha256": "e0b2890c52205ee45178873a42e935796a9780ceee9e0ba18a65c0d3937a4ca2",
+    "report_json_sha256": "1d16fd20d50978fdc17f0ba688076a184a3a351b6255fd78175baad9a57c9e72",
+    "note": "The ZIP is retained outside the repository because it holds debug logs."
+  },
+  "started_utc": "2026-11-29T00:13:29.626Z",
+  "host": {
+    "os": "android",
+    "os_version": "Android 17 (SDK 37)",
+    "arch": "arm64-v8a",
+    "manufacturer": "OnePlus",
+    "model": "CPH2747",
+    "build_fingerprint": "OnePlus/CPH2747/OP611FL1:17/CP2A.260605.016/B.R4T3.50a3663-29f0eba-29fce1c:user/release-keys"
+  },
+  "validator": {
+    "app_version": "0.1.23",
+    "driver_version": "0.1.23",
+    "source_revision": null,
+    "quirk_policy": "SourceBacked",
+    "require_hardware_volume": false,
+    "startup_volume": "KEEP"
+  },
+  "device": {
+    "manufacturer": "Efun-SILICON",
+    "product": "SMSL usb audio",
+    "vendor_id": "8888",
+    "product_id": "1719",
+    "bcd_device": "0100"
+  },
+  "usb_path": {
+    "hub_vendor_id": "1a40",
+    "hub_product_id": "0101",
+    "link_speed": "Full"
+  },
+  "active_configuration_sha256": "4c26b6147dd3431d2f54818682ef652e45ebf058e90de9a0d5505ac44f72f907",
+  "suite_status": "passed_usb",
+  "cancelled": false,
+  "error": null,
+  "session_close": "closed",
+  "coverage_rule": "Each advertised alternate: all discrete rates and standard points within ranges. Separate standard admission probes challenge unrepresented exact requests; unexpected admission is not evidence of decoding. DoP transport is not proof of DAC decoding.",
+  "signal": {
+    "amplitude_peak": 0.01,
+    "channel_polarity": "even positive, odd inverted",
+    "digest": "SHA-256 of bytes accepted by stream.write; DoP marker supplied by driver",
+    "dsd": "first-order delta-sigma, initial integrator zero, chronological MSB-first",
+    "frequency_hz": 997.0
+  },
+  "capabilities": {
+    "dop_max_dsd_bit_rate": null,
+    "native_dsd_bit_rates": [],
+    "pcm_bit_depths": [
+      16
+    ],
+    "pcm_sample_rates": [
+      44100,
+      48000
+    ],
+    "supports_dop": false,
+    "supports_native_dsd": false,
+    "supports_pcm": true
+  },
+  "mode_coverage": {
+    "dop": {
+      "attempted": 0,
+      "decoder": "not_observed",
+      "exercised": 0,
+      "passed": 0,
+      "planned": 0,
+      "rate_unit": "dsd_bits_per_second",
+      "rates_hz": [],
+      "status": "no_admitted_cases"
+    },
+    "native_dsd": {
+      "attempted": 0,
+      "exercised": 0,
+      "passed": 0,
+      "planned": 0,
+      "rate_unit": "dsd_bits_per_second",
+      "rates_hz": [],
+      "status": "no_admitted_cases"
+    },
+    "pcm": {
+      "attempted": 2,
+      "exercised": 2,
+      "passed": 2,
+      "planned": 2,
+      "rate_unit": "pcm_samples_per_second",
+      "rates_hz": [
+        44100,
+        48000
+      ],
+      "status": "exercised"
+    }
+  },
+  "admission_statuses": {
+    "expected_rejected": 236
+  },
+  "fallback_statuses": {
+    "passed_usb": 236
+  },
+  "fallback_source_fidelity": {
+    "Lossy": 230,
+    "Lossless": 6
+  },
+  "host_timing_incidents": 0,
+  "limits": "USB transport evidence. The duplex claim fell back to playback before capture. The direct power-on check established enumeration. The playback suite used the hub.",
+  "legs": [
+    {
+      "request": "Pcm 44100 Hz, 16-bit, 2 ch",
+      "status": "passed_usb",
+      "interface": 1,
+      "alt_setting": 1,
+      "encoding": "Pcm",
+      "wire_rate_hz": 44100,
+      "subslot_bytes": 2,
+      "valid_bits": 16,
+      "service_interval_us": 1000,
+      "pacing": "Adaptive",
+      "bit_perfect": true,
+      "clock_verified": true,
+      "payload_verified": true,
+      "feedback_locked": false,
+      "frames_written": 66150,
+      "played_frames": 66150,
+      "completed_transfers": 750,
+      "underruns": 0,
+      "lost_frames": 0,
+      "short_packets": 0,
+      "zero_packets": 0,
+      "urb_timeouts": 0,
+      "payload_bytes": 264600,
+      "payload_sha256": "55caed692b6111dc4c77ad9bffd8c65b0022e4c782b6f011347b28e5aa4b17d2",
+      "dop_decoder_lock": "not_observed",
+      "close": "closed"
+    },
+    {
+      "request": "Pcm 48000 Hz, 16-bit, 2 ch",
+      "status": "passed_usb",
+      "interface": 1,
+      "alt_setting": 1,
+      "encoding": "Pcm",
+      "wire_rate_hz": 48000,
+      "subslot_bytes": 2,
+      "valid_bits": 16,
+      "service_interval_us": 1000,
+      "pacing": "Adaptive",
+      "bit_perfect": true,
+      "clock_verified": true,
+      "payload_verified": true,
+      "feedback_locked": false,
+      "frames_written": 72000,
+      "played_frames": 72000,
+      "completed_transfers": 750,
+      "underruns": 0,
+      "lost_frames": 0,
+      "short_packets": 0,
+      "zero_packets": 0,
+      "urb_timeouts": 0,
+      "payload_bytes": 288000,
+      "payload_sha256": "2063d2bc3c5d370644c3fee9bf852dae62bf8a2a2336557ee1344c0bbc586434",
+      "dop_decoder_lock": "not_observed",
+      "close": "closed"
+    }
+  ]
+}

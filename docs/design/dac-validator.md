@@ -97,11 +97,11 @@ page](../sdk/hardware.md#hardware-matrix).
 
 ### macOS hardware evidence
 
-An administrator-authorized run on 27 November 2026 with macOS 15.8.3 arm64 and the iBasso DC04 Ultra (`0661:0883`) observed access denial on the ordinary claim. Whole-device capture and reclaim of interfaces 1 and 2 succeeded. The run reported USB delivery for all 50 exact playback cases: 30 PCM, 8 native DSD including DSD512 and 48 kHz-family rates, and 12 DoP carriers. All 188 exact admission probes were expected rejections; 41 converted fallbacks passed USB verification and 159 had no fallback. Session close returned `Ok(())`. DoP decoder lock and analog output were not observed. The capture is `macOS-DC04U-admin-whole-capture-playback.zip`. That archive is not in the checked ledger, so it is not counted in the 164 exact cases.
+An administrator-authorized run on 27 November 2026 with macOS 15.8.3 arm64 and the iBasso DC04 Ultra (`0661:0883`) observed access denial on the ordinary claim. Whole-device capture and reclaim of interfaces 1 and 2 succeeded. The run reported USB delivery for all 50 exact playback cases: 30 PCM, 8 native DSD including DSD512 and 48 kHz-family rates, and 12 DoP carriers. All 188 exact admission probes were expected rejections; 41 converted fallbacks passed USB verification and 159 had no fallback. Session close returned `Ok(())`. DoP decoder lock and analog output were not observed. The capture is `macOS-DC04U-admin-whole-capture-playback.zip`. The ledger's 166 exact cases exclude that archive.
 
 An administrator-authorized run on 28 November 2026 with macOS 27.2.1 arm64 and
 an SMSL A50 Pro (`8888:1719`, bcdDevice `0x0100`) passed 2 of 2 exact UAC1 legs
-at 16-bit/44.1 and 48 kHz. The descriptor has a valid playback alternate on
-interface 1 (endpoint `0x05`), but Android did not detect the same device in a
-separate attempt. The [A50 Pro case](../sdk/hardware.md#a50-pro) records the
-descriptor and the diagnosis.
+at 16-bit stereo, 44.1 and 48 kHz. The OnePlus 15 passed those same exact
+formats on 29 November after the amp attached through a USB 2.0 hub.
+The [A50 Pro case](../sdk/hardware.md#a50-pro) records the descriptor,
+initial attachment failure and direct power-on recovery on both hosts.

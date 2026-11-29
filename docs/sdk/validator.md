@@ -115,22 +115,22 @@ its descriptors contain an AudioStreaming interface with an isochronous OUT
 endpoint. It does not filter by vendor, product or device class. If a DAC is
 missing:
 
-1. **Check Android first.** With the DAC connected, run `adb shell dumpsys usb`
-   and look for the VID:PID. If it is absent, Android did not enumerate it;
-   change the cable or adapter, remove any hub, and use a direct port. A USB-C
-   host connection needs a cable or adapter that asserts host mode.
-2. **Look for `unrecognized_usb_attach`.** If the validator recorded that event,
-   Android delivered the device but the descriptor did not produce a playback
-   interface. Keep the report; that is a parser or descriptor issue, not a
-   format issue.
-3. **Try the device on macOS.** The macOS validator uses libusb and a different
-   host stack. A device that passes there but is absent on Android points at
-   enumeration or cabling, not at the audio format.
+1. **Check the USB host state.** Connect to Android with wireless ADB, then run
+   `adb shell dumpsys usb` while the DAC is connected. Check `data_role` and
+   look for the vendor and product IDs in the current host device list.
+   Connection history can include devices that have already detached.
+2. **Check discovery.** If the current host list shows the DAC but the validator
+   does not, save the validator ZIP and the USB dump. An
+   `unrecognized_usb_attach` event indicates an attach reached the validator
+   without producing a playback candidate. Compare the reported interfaces
+   and endpoints.
+3. **Compare the connection.** With a separately powered DAC, try powering
+   it on while USB remains connected. Change one connection variable at a
+   time, such as the cable, hub, or host, and capture the new USB state.
 
-The [SMSL A50 Pro case](hardware.md#a50-pro) is a worked example: its descriptor
-does contain a valid playback alternate, so the app filter is not the cause, and
-the evidence points below the app. The page records the diagnosis and the
-commands rather than claiming a fix.
+For the [SMSL A50 Pro](hardware.md#a50-pro), direct USB-C recovery after
+power-on was observed on Android and macOS. Both validator playback runs used
+a USB 2.0 hub.
 
 ## Build from source {#build}
 

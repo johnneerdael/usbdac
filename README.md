@@ -54,8 +54,8 @@ and permissions allow, and says which route it opened and what it could verify.
 
 ## Measured on real hardware
 
-Between 27 and 28 November 2026 the Android and macOS validators ran **164
-exact-format playback cases on eight DACs** (119 PCM, 26 DoP carrier, 19 native
+Between 27 and 29 November 2026 the Android and macOS validators ran **166
+exact-format playback cases on eight DACs** (121 PCM, 26 DoP carrier, 19 native
 DSD). Every case passed USB delivery bit-perfect, with no underrun, lost frame,
 short packet or transfer timeout. The Android runs used a OnePlus 15
 (CPH2747, Android 17); the macOS run used an Apple Silicon Mac.
@@ -69,7 +69,7 @@ short packet or transfer timeout. The Android runs used a OnePlus 15
 | Topping D10 Balanced | Android | `152a:8750` · `0x0110` | 24 of 24 | 24/32-bit, 44.1–384 kHz | No native; DoP DSD64–DSD128 |
 | Soundcraft Notepad-8FX | Android | `05fc:0031` · `0x0109` | 4 of 4 | 16/24-bit, 44.1/48 kHz | None advertised |
 | AYINO HD950 (C-Media) | Android | `0d8c:000c` · `0x0100` | 2 of 2 | 16-bit, 44.1/48 kHz | None advertised |
-| SMSL A50 Pro | macOS | `8888:1719` · `0x0100` | 2 of 2 | 16-bit, 44.1/48 kHz | None advertised |
+| SMSL A50 Pro | Android and macOS | `8888:1719` · `0x0100` | 2 of 2 on each host | 16-bit, 44.1/48 kHz | None advertised |
 
 These are USB transport results as the host sees them. No analog output or
 acoustic result was observed, and the DoP rows prove the carrier only: decoder
@@ -81,12 +81,11 @@ detail and the gaps; the [hardware status](docs/sdk/evidence.md#hardware-status)
 has the narrative and limits; the [implementation ledger](docs/design/alsa-parity.md)
 records what is implemented but not yet run on a device.
 
-The same A50 Pro that passes on macOS was not detected by Android in a separate
-attempt. Its descriptor does contain a valid playback alternate, so the
-library's device filter is not the cause; the [A50 Pro
-case](https://johnneerdael.github.io/usbdac/hardware.html#a50-pro) records the
-evidence and the checks that separate a cable or enumeration problem from an
-Android descriptor problem.
+The A50 Pro initially failed USB attachment. Playback validation passed
+through a USB 2.0 hub on both hosts. Powering on the amp with the direct USB-C
+cable already connected restored detection on both hosts. The
+[A50 Pro case](https://johnneerdael.github.io/usbdac/hardware.html#a50-pro)
+records the connection sequence and the USB evidence.
 
 **Status: 0.1.** Release preparation adds software validation and PCM playback
 to a virtual QEMU USB audio device, not physical streaming checks. Additional

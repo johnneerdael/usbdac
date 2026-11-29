@@ -6,10 +6,9 @@ asked the device to play, and what the host could verify about the USB transfer.
 [Evidence and status](evidence.md) keeps the narrative and the limits; the
 [capability ledger](status.md) keeps the machine-checked rows.
 
-**The current total is 164 exact-format playback cases on eight DACs: 162 on
-Android and 2 on macOS. All 164 passed USB delivery bit-perfect.** That is a
-transport result, not an analog or listening result. The [DAC Validator](validator.md)
-is the app that produced them; anyone can run it on another device.
+**All 166 exact-format playback cases passed USB delivery bit-perfect.** The
+eight DACs account for 164 cases on Android and two on macOS, with the A50 Pro
+tested on both. The [DAC Validator](validator.md) verifies USB transport.
 
 ## The matrix {#hardware-matrix}
 
@@ -23,15 +22,17 @@ is the app that produced them; anyone can run it on another device.
 | 2026-11-28 | OnePlus 15 · Android 17 | Soundcraft Notepad-8FX | `05fc:0031` · `0x0109` | UAC2, high speed, explicit feedback, 125 µs | 4 of 4 | 16/24-bit, 44.1 and 48 kHz | Not advertised | Not advertised |
 | 2026-11-28 | OnePlus 15 · Android 17 | AYINO HD950 (C-Media USB Headphone Set) | `0d8c:000c` · `0x0100` | UAC1, full speed, adaptive, 1 ms | 2 of 2 | 16-bit, 44.1 and 48 kHz | Not advertised | Not advertised |
 | 2026-11-28 | Apple Silicon · macOS 27.2.1 | SMSL A50 Pro | `8888:1719` · `0x0100` | UAC1, full speed, adaptive, 1 ms | 2 of 2 | 16-bit, 44.1 and 48 kHz | Not advertised | Not advertised |
+| 2026-11-29 | OnePlus 15 · Android 17 | SMSL A50 Pro | `8888:1719` · `0x0100` | USB 2.0 hub, UAC1 full speed, adaptive, 1 ms | 2 of 2 | 16-bit, 44.1 and 48 kHz | Not advertised | Not advertised |
 
-Counts add up as 119 PCM, 26 DoP carrier and 19 native DSD legs. DoP counts the
+Counts add up as 121 PCM, 26 DoP carrier and 19 native DSD legs. DoP counts the
 carrier only: no decoder lock was observed. Native DSD on the DC04U and SMSL USB
 AUDIO used the source-backed `DSD_RAW` rule, which the default `VerifiedOnly`
 policy does not apply.
 
 The 27 November rows were produced by validator app 0.1.10 on a OnePlus 15
 (CPH2747, Android 17, SDK 37). The 28 November Android rows used validator app
-0.1.22 (Topping) and 0.1.23 (Notepad-8FX and AYINO); the macOS row used 0.1.23.
+0.1.22 (Topping) and 0.1.23 (Notepad-8FX and AYINO). Both A50 Pro runs used
+0.1.23.
 The exact source commit of each run was not recorded, so the ledger marks the
 rows `historical-pass`, not `passed`. The raw ZIPs are not committed because
 they contain debug logs. The derived summaries are in
@@ -83,15 +84,31 @@ This is the first macOS hardware run in the checked ledger. The validator design
 notes also describe a 27 November macOS run on an iBasso DC04 Ultra; its archive
 is not in the ledger, so it is not counted here.
 
-## The SMSL A50 Pro on Android {#a50-pro}
+## SMSL A50 Pro attachment and playback {#a50-pro}
 
-The same A50 Pro that passes on macOS was not detected by the Android validator
-in a separate attempt. The macOS run gives enough descriptor detail to rule out
-one explanation and narrow the rest.
+On the OnePlus 15, the initial connection produced a VBUS rise in the kernel
+log while Android reported `data_role=no-data`. The framework had no active
+device entry for `8888:1719`. With the A50 Pro downstream of a USB 2.0 hub, the
+phone entered host mode and enumerated the amp. The hub path also worked on the
+Mac. The Android capture did not identify what triggered the switch to host mode.
 
-The device describes itself as USB 1.10, device class 0, with one configuration
-of 250 bytes and five interfaces (eight interface descriptors once alternates
-are counted):
+In a later direct Mac check, the Type-C configuration channel (CC) was active
+while the USB data transport was inactive. The state persisted with the amp
+unpowered. Restoring the amp's power and selecting USB input with the same
+cable still connected brought up USB2 and enumerated `8888:1719` at 12 Mb/s.
+The operator then powered on the amp while it was connected directly to the
+OnePlus. Android's log and current host inventory confirmed a new attachment
+at the root USB port. These checks establish that the power-on sequence can
+restore detection. The captures do not identify the electrical cause.
+
+A March 2026 owner report also describes direct USB-C connectivity failing
+and returning through a monitor's USB port. The report gives no host-role
+trace or power-on sequence for that event. [A50 Pro owner report](https://reefaquarium.jp/?p=713)
+
+During the hub run, the Android validator read the same 250-byte active
+configuration as the Mac, byte for byte. The device reports USB 1.10. The
+configuration contains five interfaces and seven interface descriptors
+including alternates.
 
 | Interface | Alternate | Class | Entity | Endpoint |
 |---|---|---|---|---|
@@ -103,43 +120,21 @@ are counted):
 | 3 | 0 | HID | consumer control | interrupt IN `0x81` |
 | 4 | 0 | HID | consumer control | none |
 
-The library's discovery does not filter on device class or vendor. `UsbDac.describe()`
-keeps a device when `hasPlayback()` finds any AudioStreaming interface with an
-isochronous OUT endpoint ([`UsbDac.kt`](https://github.com/johnneerdael/usbdac/blob/main/android/usbdac/src/main/kotlin/dev/usbdac/UsbDac.kt#L143),
-[`UsbInterfaces.kt`](https://github.com/johnneerdael/usbdac/blob/main/android/usbdac/src/main/kotlin/dev/usbdac/internal/UsbInterfaces.kt#L84)).
-Interface 1 alternate 1 satisfies that test. **So the app's playback filter is
-not the reason the A50 Pro is missing.** If Android exposed that alternate with
-its endpoint, the validator would list the device.
+On Android, the validator received permission and claimed playback interfaces
+0 and 1 after duplex admission reported no supported PCM capture alternate.
+Both exact 16-bit stereo legs at 44.1 and 48 kHz passed bit-perfect with verified
+clock and payload, zero underruns, lost frames, short packets or transfer
+timeouts, and clean close. All 236 additional exact requests were rejected as
+expected. Their converted PCM fallbacks all passed USB verification. The report
+classified six conversions as lossless and 230 as lossy.
 
-That leaves a failure below the app. In order of likelihood:
-
-1. **Android did not enumerate the device at all.** A USB 1.1 full-speed audio
-   device on a phone's USB-C port depends on the cable or adapter asserting host
-   mode. A charge-only cable, a USB-C to USB-A adapter without the right CC
-   resistor, or a hub that does not forward the device will leave `UsbManager`
-   and the attach broadcast with nothing to report. The Mac's USB-A port does
-   not have that requirement, which fits the observation.
-2. **Android enumerated it but did not expose the alternate setting or its
-   endpoint to `UsbManager`.** This would be a framework or descriptor-parser
-   problem, not a usbdac format problem. It would show as an
-   `unrecognized_usb_attach` event or as a device in `dumpsys usb` that the
-   validator's poll does not describe.
-3. **The attach broadcast was missed.** The validator also polls once a second,
-   so this is unlikely unless `UsbManager.deviceList` is also empty.
-
-To tell these apart, with the amp connected and the validator capturing:
-
-```sh
-adb shell dumpsys usb
-adb shell getprop ro.build.version.sdk
-```
-
-Look for `8888` / `1719` and for the interface list. If Android does not list
-the device, change the cable or adapter and try a direct port with no hub. If
-Android lists it but the validator does not, keep the report: `unrecognized_usb_attach`
-plus the descriptor dump is the evidence needed to fix the parser path. This
-page does not claim a fix; it records what the current evidence proves and what
-it does not.
+For an A50 Pro that fails to appear, leave USB connected, cycle the amp's
+external power, and select USB input. The USB 2.0 hub path is another tested
+option. On Android, check that the phone reports `data_role=host` and lists
+the amp as a current host device. The direct checks verified discovery. The
+playback runs in the matrix used the hub path.
+See the [validator's attach checklist](validator.md#not-detected) to capture
+the failing state.
 
 ## What a pass means {#what-a-pass-means}
 
