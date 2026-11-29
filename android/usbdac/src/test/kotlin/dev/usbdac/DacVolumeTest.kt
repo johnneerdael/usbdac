@@ -309,6 +309,27 @@ class DacVolumeTest {
         assertEquals(VolumeState(-12.0, 0.85, true), volume.knownState.value)
     }
 
+    /**
+     * VOL-10 (whole-Low-wave review): the DAC reported a change and the native re-read failed. The
+     * native side forgot its level and sends VOLUME_LEVEL_UNKNOWN (type 10); the handle must not
+     * keep the older level, which may be quieter than the DAC now plays.
+     */
+    @Test
+    fun aReportedChangeWhoseReadFailedShowsTheUpperBoundAndNoKnownLevel() {
+        val volume = volume()
+        volume.observe(VolumeState(-50.0, 0.4, false))
+        val published = sessionDeviceEvent(10, -1, 0.0, """{"db":0.0,"fraction":1.0,"muted":null}""", volume)
+        assertNull("not published as a level that was read", published)
+        assertNull(volume.knownState.value)
+        assertEquals(VolumeState(0.0, 1.0, null), volume.state.value)
+        // A read makes it known again.
+        assertEquals(volume.refresh(), volume.knownState.value)
+        // A plain volume change is still published and observed.
+        val changed = sessionDeviceEvent(4, 0, -12.0, """{"db":-12.0,"fraction":0.85,"muted":false}""", volume)
+        assertEquals(DacEvent.VolumeChanged(VolumeState(-12.0, 0.85, false)), changed)
+        assertEquals(VolumeState(-12.0, 0.85, false), volume.knownState.value)
+    }
+
     @Test
     fun noRouteMeansNoKnownLevel() {
         val volume = volume()

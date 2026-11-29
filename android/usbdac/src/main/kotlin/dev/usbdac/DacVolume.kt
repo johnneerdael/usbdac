@@ -143,16 +143,18 @@ public class DacVolume internal constructor(
      * button, see [DacEvent.VolumeChanged]). A knob on a DAC that reports nothing is only noticed
      * by [refresh].
      *
-     * After a stream installs another route whose level cannot be read, this is that route's
-     * loudest level ([VolumeRange.maxDb], fraction 1.0, `muted` `null`), never the previous route's
-     * level, which may be quieter than the new route plays; [knownState] is then `null`. While there
+     * After a stream installs another route whose level cannot be read, or the DAC reports a change
+     * whose read-back fails, this is the route's loudest level ([VolumeRange.maxDb], fraction 1.0,
+     * `muted` `null`), never the earlier level, which may be quieter than the DAC plays now;
+     * [knownState] is then `null`. While there
      * is no route ([control] is `null`), this keeps the last level read and [knownState] is `null`.
      */
     public val state: StateFlow<VolumeState> get() = mutableState
 
     /**
      * The level of the route in use as read back from the DAC, or `null` while it is not known:
-     * no route is installed, or the route a stream installed could not be read. It becomes known
+     * no route is installed, the route a stream installed could not be read, or the DAC reported a
+     * change that could not be read back. It becomes known
      * again with the next write, [refresh] or reported change. Equal to [state] whenever it is not
      * `null`.
      */
@@ -218,6 +220,18 @@ public class DacVolume internal constructor(
     /** VOL-10: a [DacEvent.VolumeChanged] the native side sent (a write, or a change the DAC reported). */
     internal fun observe(state: VolumeState) {
         if (!closed) publish(state)
+    }
+
+    /**
+     * VOL-10 (whole-Low-wave review): the DAC reported a change and the native re-read failed, so
+     * the native side forgot its level (`volume_hw.rs` `refresh_notified_volume`). [state] becomes
+     * the route's upper bound and [knownState] `null`, as for a route whose first read fails
+     * (VOL2-4 residual): the older level may be quieter than the DAC now plays.
+     */
+    internal fun observeLevelUnknown() {
+        if (closed) return
+        mutableState.value = unknownLevel(lastControl.range)
+        mutableKnownState.value = null
     }
 
     /** A level read back from the DAC: shown, and known. */
@@ -312,6 +326,22 @@ internal fun followVolumeRoute(
         executor = executor,
         onWriteFailed = onWriteFailed,
     ).also { if (initial == null) it.markLevelUnknown() }
+}
+
+/**
+ * The event a session publishes for one native device event, after its volume handle has seen it
+ * (VOL-10): a [DacEvent.VolumeChanged] updates [volume]; a VOLUME_LEVEL_UNKNOWN (type 10, the DAC
+ * reported a change whose read-back failed) marks [volume]'s level unknown and is not published,
+ * since no level was read.
+ */
+internal fun sessionDeviceEvent(type: Int, a: Long, b: Double, message: String?, volume: DacVolume?): DacEvent? {
+    if (type == EventType.VOLUME_LEVEL_UNKNOWN) {
+        volume?.observeLevelUnknown()
+        return null
+    }
+    val event = decodeEvent(type, a, b, message)
+    if (event is DacEvent.VolumeChanged) volume?.observe(event.state)
+    return event
 }
 
 /**

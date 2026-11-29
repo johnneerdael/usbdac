@@ -7882,7 +7882,9 @@ mod volume_notification_tests {
         let dac = Registered::new(false, true);
         // The knob: the DAC is louder than the cached level.
         dac.set_levels(-30 * DB, -30 * DB);
-        let state = refresh_notified_volume().expect("the level changed");
+        let Some(VolumeNotice::Changed(state)) = refresh_notified_volume() else {
+            panic!("the level changed");
+        };
         assert_eq!(state.db, -30.0);
         assert_eq!(cached_volume_state(), Some(state));
         // Nothing changed since: no event.
@@ -7894,7 +7896,10 @@ mod volume_notification_tests {
         let dac = Registered::new(false, true);
         assert!(cached_volume_state().is_some());
         dac.dac.lock().unwrap().unreachable = true;
-        assert_eq!(refresh_notified_volume(), None);
+        assert!(matches!(
+            refresh_notified_volume(),
+            Some(VolumeNotice::Unknown(_))
+        ));
         assert_eq!(
             cached_volume_state(),
             None,
@@ -7945,7 +7950,9 @@ mod volume_notification_tests {
         );
         let replied = Instant::now();
         gap.monitor_release(replied, delay);
-        let state = reader.join().unwrap().expect("the level changed");
+        let Some(VolumeNotice::Changed(state)) = reader.join().unwrap() else {
+            panic!("the level changed");
+        };
         assert_eq!(state.db, -30.0);
         let finished = Instant::now();
         assert!(finished >= replied + delay);
@@ -7979,6 +7986,36 @@ mod volume_notification_tests {
             Ok(crate::events::DacEvent::VolumeChanged(state)) => assert_eq!(state.db, -25.0),
             other => panic!("expected a volume change, got {other:?}"),
         }
+        hub.shutdown();
+    }
+
+    // VOL-10 (whole-Low-wave review): a notice whose read fails forgets the
+    // cached level, and the host is told so. Without the signal the Kotlin
+    // DacVolume.state could keep an older, possibly quieter level and
+    // knownState would stay non-null. The signal carries the route's upper
+    // bound, as a route whose first read fails is shown (VOL2-4 residual).
+    #[test]
+    fn a_notice_whose_read_fails_sends_the_level_unknown_at_the_upper_bound() {
+        let dac = Registered::new(false, true);
+        let hub = crate::events::EventHub::start();
+        let (sender, receiver) = crossbeam_channel::unbounded();
+        let listener: Arc<dyn crate::events::DacListener> =
+            Arc::new(move |event: crate::events::DacEvent| {
+                let _ = sender.send(event);
+            });
+        hub.set_dac_listener(Some(listener));
+        let max_db = hardware_volume_range().expect("a route").max_db;
+        dac.dac.lock().unwrap().unreachable = true;
+        VolumeNotifications::default().notify(&[(INTERFACE, UNIT)], &hub);
+        match receiver.recv_timeout(Duration::from_secs(5)) {
+            Ok(crate::events::DacEvent::VolumeLevelUnknown(state)) => {
+                assert_eq!(state.db, max_db);
+                assert_eq!(state.fraction, 1.0);
+                assert_eq!(state.muted, None);
+            }
+            other => panic!("expected the level unknown, got {other:?}"),
+        }
+        assert_eq!(cached_volume_state(), None);
         hub.shutdown();
     }
 }

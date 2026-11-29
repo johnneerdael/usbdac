@@ -1454,6 +1454,9 @@ bad handles are `invalid_argument`. A Rust panic is converted to a
 | 7 | DeviceLost | 0 | 0 | null |
 | 8 | CompatibilityFallback | tier code | 0 | reason |
 | 9 | NominalAsyncHostStarvation | host ring empty duration in ms | 0 | null |
+| 10 | VolumeLevelUnknown | muted: always -1 unknown | the route's maximum in dB (an upper bound) | the volume state JSON (fraction 1.0) |
+
+VolumeLevelUnknown follows a change the DAC reported on its status interrupt endpoint whose read-back failed (VOL-10). The level is not known; the state is the route's loudest level, so a display is never quieter than the DAC may play. The Kotlin session does not publish it on `DacSession.events`: it sets `DacVolume.state` to that bound and `DacVolume.knownState` to `null`.
 
 NominalAsyncHostStarvation occurs once per continuous host-ring starvation episode on nominal asynchronous output; refill, pause, or drain resets the episode. It does not measure the DAC FIFO or its drift. The host chooses whether to pause, re-prime, seek, or select another route.
 

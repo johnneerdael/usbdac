@@ -2142,21 +2142,57 @@ pub(super) fn route_drives_any(units: &[(u8, u8)]) -> bool {
 /// when it differs from the cached one. A read that fails forgets the cached
 /// state, which the knob may have made wrong (quieter, or muted), rather than
 /// keep reporting it.
-pub(super) fn refresh_notified_volume() -> Option<VolumeState> {
+/// What a change notice's re-read found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum VolumeNotice {
+    /// The level read back differs from the cached one.
+    Changed(VolumeState),
+    /// The read failed: the cached level is forgotten, and this is the route's
+    /// upper bound (its range maximum, mute unknown) to show instead.
+    Unknown(VolumeState),
+}
+
+impl VolumeNotice {
+    fn event(self) -> crate::events::DacEvent {
+        match self {
+            Self::Changed(state) => crate::events::DacEvent::VolumeChanged(state),
+            Self::Unknown(state) => crate::events::DacEvent::VolumeLevelUnknown(state),
+        }
+    }
+}
+
+/// The level a route shows while it cannot be read: its loudest, so a display
+/// is never quieter than the DAC may play (docs/sdk/decisions-volume.md; the
+/// Kotlin `unknownLevel` of VOL2-4 is the same bound).
+fn unknown_level_of(route: &HardwareVolumeRoute) -> VolumeState {
+    VolumeState {
+        db: volume_range_of(route).max_db,
+        fraction: 1.0,
+        muted: None,
+    }
+}
+
+pub(super) fn refresh_notified_volume() -> Option<VolumeNotice> {
     let _hold = HARDWARE_VOLUME_MUTEX.lock();
     let (state, route) = volume_route().ok()?;
     match refresh_route_snapshot(&state.device, &route) {
         Ok((snapshot, _)) => {
             let volume = volume_state_of(&snapshot);
             publish_hardware_volume_snapshot(state.hardware_volume_generation, volume).ok()?;
-            (state.hardware_volume_state != Some(volume)).then_some(volume)
+            (state.hardware_volume_state != Some(volume)).then_some(VolumeNotice::Changed(volume))
         }
         Err(error) => {
             log_warn!("[USB] Reading the volume after a change notice failed: {error}");
-            if !crate::error::is_device_gone(&error) {
-                publish_or_forget(state.hardware_volume_generation, None);
+            if crate::error::is_device_gone(&error) {
+                // DeviceLost follows; there is no level to show.
+                return None;
             }
-            None
+            // VOL-10 (whole-Low-wave review): the DAC said its level changed
+            // and the read failed, so the cached level is forgotten and the
+            // host is told, or its display (Kotlin DacVolume.state) would keep
+            // an older level that may be quieter than the DAC now plays.
+            publish_or_forget(state.hardware_volume_generation, None);
+            Some(VolumeNotice::Unknown(unknown_level_of(&route)))
         }
     }
 }
@@ -2177,7 +2213,8 @@ pub(crate) struct VolumeNotifications {
 
 impl VolumeNotifications {
     /// A notice for `units`: read the route again if it drives one of them,
-    /// and send `VolumeChanged` when the level differs.
+    /// and send `VolumeChanged` when the level differs, or
+    /// `VolumeLevelUnknown` when the read fails.
     pub(super) fn notify(&self, units: &[(u8, u8)], events: &EventSink) {
         if !route_drives_any(units) {
             return;
@@ -2226,8 +2263,8 @@ impl VolumeNotifications {
             .spawn(move || {
                 let _scope = context.enter();
                 loop {
-                    if let Some(volume) = refresh_notified_volume() {
-                        events.emit_dac(crate::events::DacEvent::VolumeChanged(volume));
+                    if let Some(notice) = refresh_notified_volume() {
+                        events.emit_dac(notice.event());
                     }
                     if state
                         .compare_exchange(

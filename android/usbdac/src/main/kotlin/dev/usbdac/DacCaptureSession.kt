@@ -44,7 +44,8 @@ public class DacCaptureSession internal constructor(
 
     private val listener = object : NativeListener {
         override fun onEvent(type: Int, a: Long, b: Double, message: String?) {
-            val event = decodeEvent(type, a, b, message)
+            // No volume handle here: a VOL-10 level-unknown signal has nothing to update.
+            val event = sessionDeviceEvent(type, a, b, message, null) ?: return
             if (event == DacEvent.DeviceLost) mutableState.update { if (it == DacState.CLOSED) it else DacState.LOST }
             mutableEvents.tryEmit(event)
         }

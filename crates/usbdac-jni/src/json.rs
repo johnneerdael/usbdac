@@ -492,6 +492,7 @@ pub mod event_type {
     pub const DEVICE_LOST: i32 = 7;
     pub const COMPATIBILITY_FALLBACK: i32 = 8;
     pub const NOMINAL_ASYNC_HOST_STARVATION: i32 = 9;
+    pub const VOLUME_LEVEL_UNKNOWN: i32 = 10;
 }
 
 /// Numeric code of an error, for `onEvent(ERROR, code, ...)`.
@@ -540,6 +541,16 @@ pub fn event(event: &DacEvent) -> (i32, i64, f64, Option<String>) {
         }
         DacEvent::VolumeChanged(state) => (
             event_type::VOLUME_CHANGED,
+            match state.muted {
+                Some(true) => 1,
+                Some(false) => 0,
+                None => -1,
+            },
+            state.db,
+            Some(volume_state(state).to_string()),
+        ),
+        DacEvent::VolumeLevelUnknown(state) => (
+            event_type::VOLUME_LEVEL_UNKNOWN,
             match state.muted {
                 Some(true) => 1,
                 Some(false) => 0,
@@ -1363,6 +1374,16 @@ mod tests {
         assert_eq!((kind, muted, db), (4, 1, -12.5));
         let parsed: Value = serde_json::from_str(&message.unwrap()).unwrap();
         assert_eq!(parsed["fraction"], 0.6);
+        // VOL-10: a notice whose read failed has its own code, so the host
+        // marks the level unknown instead of showing it as read.
+        let (kind, muted, db, message) = event(&DacEvent::VolumeLevelUnknown(VolumeState {
+            db: 0.0,
+            fraction: 1.0,
+            muted: None,
+        }));
+        assert_eq!((kind, muted, db), (10, -1, 0.0));
+        let parsed: Value = serde_json::from_str(&message.unwrap()).unwrap();
+        assert_eq!(parsed["fraction"], 1.0);
     }
 }
 

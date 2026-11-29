@@ -149,6 +149,13 @@ pub enum DacEvent {
     BitPerfectChanged(bool),
     /// The hardware volume or mute changed through this library.
     VolumeChanged(VolumeState),
+    /// The DAC reported a change on its status interrupt endpoint (a knob or
+    /// button) and reading the level back failed, so the level is not known.
+    /// The state is the route's loudest level (its range maximum, fraction
+    /// 1.0, `muted` `None`): an upper bound to show instead of the last level
+    /// read, which may be quieter than the DAC now plays. The next write, read
+    /// or reported change that reads a level ends it. (VOL-10)
+    VolumeLevelUnknown(VolumeState),
     /// Feedback pacing lost its live lock. Explicit playback holds its last
     /// good rate for a bounded grace period, then fails if reports do not recover.
     /// Emitted once per stale transition after publishing the cleared lock.

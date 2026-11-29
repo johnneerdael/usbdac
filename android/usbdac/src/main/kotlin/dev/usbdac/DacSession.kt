@@ -117,9 +117,8 @@ public class DacSession private constructor(
 
     private val deviceListener = object : NativeListener {
         override fun onEvent(type: Int, a: Long, b: Double, message: String?) {
-            val event = decodeEvent(type, a, b, message)
+            val event = sessionDeviceEvent(type, a, b, message, volumeHandle) ?: return
             if (event is DacEvent.DeviceLost) mutableState.update { if (it == DacState.CLOSED) it else DacState.LOST }
-            if (event is DacEvent.VolumeChanged) volumeHandle?.observe(event.state)
             mutableEvents.tryEmit(event)
         }
     }

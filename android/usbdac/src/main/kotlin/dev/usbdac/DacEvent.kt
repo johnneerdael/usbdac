@@ -89,6 +89,9 @@ internal object EventType {
     const val DEVICE_LOST = 7
     const val COMPATIBILITY_FALLBACK = 8
     const val NOMINAL_ASYNC_HOST_STARVATION = 9
+
+    /** VOL-10: handled by the session's volume handle ([sessionDeviceEvent]), never published. */
+    const val VOLUME_LEVEL_UNKNOWN = 10
 }
 
 /** Converts one native `onEvent` call into a [DacEvent]. */
