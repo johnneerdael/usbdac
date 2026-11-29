@@ -331,6 +331,62 @@ impl Revalidation {
     }
 }
 
+/// The gap a `QUIRK_FLAG_CTL_MSG_DELAY*` device needs after every class
+/// request (`references/linux/sound/usb/quirks.c:2221-2236`,
+/// `snd_usb_ctl_msg_quirk`, run after each `snd_usb_ctl_msg` at
+/// `helper.c:101`: 20 ms, 1 ms or 5 ms after a class request, failed ones
+/// included) (LIFE2-3).
+///
+/// The monitor runs on the USB event owner, whose bus queue is 16 ms deep
+/// (`iso_packet_scheduler::DEFAULT_BUS_QUEUE_MS`), so it cannot sleep 20 ms
+/// the way Linux's process context does. It keeps the same spacing without
+/// blocking: on a delay row it sends at most one status request per poll,
+/// none before the gap after the previous reply has passed, and the
+/// verification budget grows by one gap per request sent.
+#[derive(Debug)]
+struct ClassPacer {
+    delay: Duration,
+    next: Option<Instant>,
+}
+
+impl ClassPacer {
+    fn new(delay: Duration) -> Self {
+        Self { delay, next: None }
+    }
+    fn paced(&self) -> bool {
+        !self.delay.is_zero()
+    }
+    fn ready(&self, now: Instant) -> bool {
+        self.next.map_or(true, |next| now >= next)
+    }
+    /// Record that a class request completed at `at`, successfully or not.
+    fn sent(&mut self, at: Instant) {
+        if self.paced() {
+            self.next = Some(at + self.delay);
+        }
+    }
+    /// Wait out the gap before a request that must go out now (arming,
+    /// before the endpoint's first data submission).
+    fn wait(&self) {
+        if let Some(remaining) = self
+            .next
+            .and_then(|next| next.checked_duration_since(Instant::now()))
+        {
+            std::thread::sleep(remaining);
+        }
+    }
+}
+
+/// A status interrupt on a delay row, checked one request per poll
+/// ([`ClassPacer`]). The check is a pure function of the packet and the
+/// replies, so each poll replays it from the start with the replies already
+/// received and sends only the next request.
+struct PacedNotification {
+    packet: Vec<u8>,
+    replies: Vec<Result<(usize, Vec<u8>), Error>>,
+    started: Instant,
+}
+
 struct EndpointStatus {
     control: u8,
     disabled: bool,
@@ -342,11 +398,13 @@ struct EndpointStatus {
     uac1: Option<Uac1Status>,
     uac1_reads: Vec<RawExpectedRead>,
     revalidation: Option<Revalidation>,
+    paced: Option<PacedNotification>,
 }
 
 pub(super) struct AudioStatus {
     endpoints: Vec<EndpointStatus>,
     fault_capture_control: Option<u8>,
+    pacer: ClassPacer,
 }
 
 fn capture_only_scope<'a>(
@@ -381,6 +439,7 @@ impl AudioStatus {
             return Ok(Self {
                 endpoints: Vec::new(),
                 fault_capture_control: None,
+                pacer: ClassPacer::new(Duration::ZERO),
             });
         }
         let config = claimed
@@ -579,6 +638,7 @@ impl AudioStatus {
                     uac1: Some(status),
                     uac1_reads,
                     revalidation: None,
+                    paced: None,
                 });
                 continue;
             }
@@ -729,6 +789,7 @@ impl AudioStatus {
                 uac1: None,
                 uac1_reads: Vec::new(),
                 revalidation: None,
+                paced: None,
             });
         }
         // Resolve contradictory targets before arming any endpoint.
@@ -738,6 +799,9 @@ impl AudioStatus {
         Ok(Self {
             endpoints,
             fault_capture_control: None,
+            pacer: ClassPacer::new(Duration::from_micros(
+                crate::settings::settings().control_delay_us(),
+            )),
         })
     }
 
@@ -747,12 +811,19 @@ impl AudioStatus {
         claimed: &ClaimedHandle,
         address: u8,
     ) -> Result<(), Error> {
-        let deadline = Instant::now() + VERIFICATION_BUDGET;
+        let mut deadline = Instant::now() + VERIFICATION_BUDGET;
         for endpoint in &mut self.endpoints {
             for fault in &mut endpoint.faults {
                 if fault.address.interface == address && !fault.armed {
+                    // LIFE2-3: before this endpoint's first data submission a
+                    // delay row's gap (quirks.c:2221-2236) is waited out, and
+                    // the budget grows by it.
+                    self.pacer.wait();
                     // Reading clears the sticky flag. A valid old true value is intentionally ignored.
-                    read_fault(claimed, fault.address, deadline)?;
+                    let result = read_fault(claimed, fault.address, deadline);
+                    self.pacer.sent(Instant::now());
+                    deadline += self.pacer.delay;
+                    result?;
                     fault.armed = true;
                 }
             }
@@ -767,6 +838,7 @@ impl AudioStatus {
             if endpoint.control == control {
                 endpoint.disabled = true;
                 endpoint.revalidation = None;
+                endpoint.paced = None;
             }
         }
     }
@@ -835,10 +907,22 @@ impl AudioStatus {
                     recovery.next = 0;
                     recovery.fallback = false;
                     endpoint.slot.submit(&claimed.handle, endpoint.endpoint)?;
+                } else if self.pacer.paced() {
+                    // LIFE2-3: a delay row checks the packet over several
+                    // polls; the interrupt is rearmed once the check is done.
+                    endpoint.paced = Some(PacedNotification {
+                        packet: bytes.to_vec(),
+                        replies: Vec::new(),
+                        started: Instant::now(),
+                    });
                 } else {
                     let deadline = Instant::now() + VERIFICATION_BUDGET;
-                    if let Some(status) = &endpoint.uac1 {
-                        status.poll(bytes, |request_type, request, value, index, length| {
+                    check_notification(
+                        endpoint.uac1.as_ref(),
+                        &endpoint.reads,
+                        &endpoint.faults,
+                        bytes,
+                        &mut |request_type, request, value, index, length| {
                             raw_read_control(
                                 claimed,
                                 request_type,
@@ -848,29 +932,38 @@ impl AudioStatus {
                                 length,
                                 deadline,
                             )
-                            .map(|(_, response)| response)
-                        })?;
-                    } else {
-                        notified_reads(&endpoint.reads, bytes, |read| {
-                            read_control(claimed, read.address, read.expected.len(), deadline)
-                        })?;
-                        for index in triggered_faults(&endpoint.faults, bytes) {
-                            let fault = &endpoint.faults[index];
-                            if read_fault(claimed, fault.address, deadline)? {
-                                let name = if fault.address.selector == 2 {
-                                    "overrun"
-                                } else {
-                                    "underrun"
-                                };
-                                return Err(Error::Transfer(format!(
-                                    "Confirmed audio endpoint {:#04x} {name}",
-                                    fault.address.interface
-                                )));
-                            }
-                        }
-                    }
+                        },
+                    )?;
                     endpoint.slot.submit(&claimed.handle, endpoint.endpoint)?;
                 }
+            }
+            if let Some(paced) = endpoint.paced.as_mut() {
+                let (uac1, reads, faults) = (&endpoint.uac1, &endpoint.reads, &endpoint.faults);
+                let outcome = poll_paced(
+                    paced,
+                    &mut self.pacer,
+                    Instant::now(),
+                    |packet, request| {
+                        check_notification(uac1.as_ref(), reads, faults, packet, request)
+                    },
+                    |request_type, request, value, index, length, deadline| {
+                        raw_read_control(
+                            claimed,
+                            request_type,
+                            request,
+                            value,
+                            index,
+                            length,
+                            deadline,
+                        )
+                    },
+                );
+                if let Some(outcome) = outcome {
+                    endpoint.paced = None;
+                    outcome?;
+                    endpoint.slot.submit(&claimed.handle, endpoint.endpoint)?;
+                }
+                continue;
             }
             let Some(recovery) = endpoint.revalidation.as_ref() else {
                 continue;
@@ -884,6 +977,19 @@ impl AudioStatus {
             let read_count = endpoint.reads.len();
             let armed_faults: Vec<_> = endpoint.faults.iter().filter(|fault| fault.armed).collect();
             let total = raw_count + read_count + armed_faults.len();
+            // LIFE2-3: a delay row's gap after the previous class request
+            // (quirks.c:2221-2236); this endpoint tries again next poll.
+            if index < total && !self.pacer.ready(Instant::now()) {
+                continue;
+            }
+            // Each request gets the budget plus the gap it waited.
+            let pacer = &mut self.pacer;
+            let mut paced_request = |revalidation: Option<&mut Revalidation>| {
+                pacer.sent(Instant::now());
+                if let Some(revalidation) = revalidation {
+                    revalidation.deadline += pacer.delay;
+                }
+            };
             if index < raw_count {
                 let read = &endpoint.uac1_reads[index];
                 let using_fallback = recovery.fallback;
@@ -902,6 +1008,7 @@ impl AudioStatus {
                     deadline,
                 );
                 revalidation_attempted = true;
+                paced_request(endpoint.revalidation.as_mut());
                 let observation = match &result {
                     Ok((length, response)) => Some((*length, response.as_slice())),
                     Err(Error::DeviceLost) => return Err(Error::DeviceLost),
@@ -924,11 +1031,15 @@ impl AudioStatus {
                     }
                 }
             } else if index < raw_count + read_count {
-                read_expected(claimed, &endpoint.reads[index - raw_count], deadline)?;
+                let result = read_expected(claimed, &endpoint.reads[index - raw_count], deadline);
+                paced_request(endpoint.revalidation.as_mut());
+                result?;
                 revalidation_attempted = true;
             } else if index < total {
                 let fault = armed_faults[index - raw_count - read_count];
-                if read_fault(claimed, fault.address, deadline)? {
+                let result = read_fault(claimed, fault.address, deadline);
+                paced_request(endpoint.revalidation.as_mut());
+                if result? {
                     return Err(Error::Transfer(format!(
                         "Confirmed audio endpoint {:#04x} fault",
                         fault.address.interface
@@ -996,6 +1107,117 @@ fn notified_reads(
         check_expected(&reads[index], read(&reads[index]))?;
     }
     Ok(())
+}
+
+/// A class request: request type, request, value, index and length, answered
+/// with the reply length and data.
+type ClassRequest<'a> = dyn FnMut(u8, u8, u16, u16, usize) -> Result<(usize, Vec<u8>), Error> + 'a;
+
+/// Everything a status interrupt `packet` asks to be checked: the UAC1
+/// GET_STAT and route reads, or the UAC2/ADC3 expected reads and endpoint
+/// faults, each sent through `request` in a fixed order.
+fn check_notification(
+    uac1: Option<&Uac1Status>,
+    reads: &[ExpectedRead],
+    faults: &[EndpointFault],
+    packet: &[u8],
+    request: &mut ClassRequest<'_>,
+) -> Result<(), Error> {
+    if let Some(status) = uac1 {
+        return status.poll(packet, |request_type, code, value, index, length| {
+            request(request_type, code, value, index, length).map(|(_, response)| response)
+        });
+    }
+    notified_reads(reads, packet, |read| {
+        let address = read.address;
+        request(
+            address.request_type(),
+            CURRENT_ATTRIBUTE,
+            u16::from(address.selector) << 8,
+            address.index(),
+            read.expected.len(),
+        )
+    })?;
+    for index in triggered_faults(faults, packet) {
+        let address = faults[index].address;
+        let reply = request(
+            address.request_type(),
+            CURRENT_ATTRIBUTE,
+            u16::from(address.selector) << 8,
+            address.index(),
+            1,
+        );
+        if fault_reply(reply)? {
+            let name = if address.selector == 2 {
+                "overrun"
+            } else {
+                "underrun"
+            };
+            return Err(Error::Transfer(format!(
+                "Confirmed audio endpoint {:#04x} {name}",
+                address.interface
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// One poll of a paced status check (LIFE2-3, [`ClassPacer`]). `check` runs
+/// the whole check from the start; replies already received are replayed,
+/// and at most one new request goes out through `send`, only once the
+/// pacer's gap has passed, with a deadline of the budget plus one gap per
+/// request sent before it. Returns `None` while the check needs another
+/// poll, and its outcome once it has every reply it asks for.
+fn poll_paced(
+    paced: &mut PacedNotification,
+    pacer: &mut ClassPacer,
+    now: Instant,
+    check: impl FnOnce(&[u8], &mut ClassRequest<'_>) -> Result<(), Error>,
+    mut send: impl FnMut(u8, u8, u16, u16, usize, Instant) -> Result<(usize, Vec<u8>), Error>,
+) -> Option<Result<(), Error>> {
+    let PacedNotification {
+        packet,
+        replies,
+        started,
+    } = paced;
+    let mut cursor = 0;
+    let mut sent = false;
+    let mut deferred = false;
+    let outcome = check(packet, &mut |request_type,
+                                      request,
+                                      value,
+                                      index,
+                                      length| {
+        if let Some(reply) = replies.get(cursor) {
+            cursor += 1;
+            return reply.clone();
+        }
+        if sent || !pacer.ready(now) {
+            deferred = true;
+            // Every check returns a gone device at once, with no log and
+            // no fallback, so this unwinds the replay. It is discarded.
+            return Err(Error::DeviceLost);
+        }
+        let gaps = u32::try_from(replies.len()).unwrap_or(u32::MAX);
+        let deadline = *started + VERIFICATION_BUDGET + pacer.delay.saturating_mul(gaps);
+        let reply = send(request_type, request, value, index, length, deadline);
+        pacer.sent(Instant::now());
+        sent = true;
+        replies.push(reply.clone());
+        cursor += 1;
+        reply
+    });
+    (!deferred).then_some(outcome)
+}
+
+fn fault_reply(reply: Result<(usize, Vec<u8>), Error>) -> Result<bool, Error> {
+    let (length, response) = reply?;
+    if length != 1 {
+        return Err(Error::Control(
+            "Invalid audio endpoint fault CUR length".into(),
+        ));
+    }
+    parse_fault(&response)
 }
 
 fn read_expected(
@@ -1122,13 +1344,7 @@ fn parse_fault(response: &[u8]) -> Result<bool, Error> {
 }
 
 fn read_fault(claimed: &ClaimedHandle, address: Address, deadline: Instant) -> Result<bool, Error> {
-    let (length, response) = read_control(claimed, address, 1, deadline)?;
-    if length != 1 {
-        return Err(Error::Control(
-            "Invalid audio endpoint fault CUR length".into(),
-        ));
-    }
-    parse_fault(&response)
+    fault_reply(read_control(claimed, address, 1, deadline))
 }
 
 // UAC1 EP_GENERAL is exactly seven bytes. Duplicate advertisements,
@@ -1598,6 +1814,112 @@ mod tests {
         let mut merged = vec![ExpectedRead::new(3, 0, 1, &[2])];
         add_read(&mut merged, ExpectedRead::active_alternate(3, 2)).unwrap();
         assert!(check_expected(&merged[0], Err(Error::Control("stall".into()))).is_err());
+    }
+
+    // LIFE2-3: quirks.c:2221-2236 leaves a gap after every class request on a
+    // CTL_MSG_DELAY row. The monitor keeps it without sleeping on the USB
+    // event owner: one request per poll, each with the budget plus its gaps.
+    fn clock_notification() -> (Vec<ExpectedRead>, Vec<u8>) {
+        let reads = vec![
+            ExpectedRead::new(1, 9, 1, &48_000u32.to_le_bytes()),
+            ExpectedRead::new(1, 9, 2, &[1]),
+        ];
+        (reads, vec![0, 1, 0, 1, 1, 9, 0, 1, 0, 2, 1, 9])
+    }
+
+    fn clock_reply(value: u16) -> Result<(usize, Vec<u8>), Error> {
+        Ok(if value >> 8 == 1 {
+            (4, 48_000u32.to_le_bytes().to_vec())
+        } else {
+            (1, vec![1])
+        })
+    }
+
+    #[test]
+    fn a_delay_row_sends_one_status_request_per_poll_after_its_gap() {
+        let (reads, packet) = clock_notification();
+        let gap = Duration::from_millis(20);
+        let mut pacer = ClassPacer::new(gap);
+        let started = Instant::now();
+        let mut paced = PacedNotification {
+            packet,
+            replies: Vec::new(),
+            started,
+        };
+        let mut sent = Vec::new();
+        let mut poll = |paced: &mut PacedNotification, pacer: &mut ClassPacer, now| {
+            poll_paced(
+                paced,
+                pacer,
+                now,
+                |packet, request| check_notification(None, &reads, &[], packet, request),
+                |_, _, value, _, _, deadline| {
+                    sent.push((value, deadline));
+                    clock_reply(value)
+                },
+            )
+        };
+        assert_eq!(poll(&mut paced, &mut pacer, started), None);
+        // The gap has not passed: nothing is sent.
+        assert_eq!(poll(&mut paced, &mut pacer, Instant::now()), None);
+        let later = Instant::now() + gap + Duration::from_millis(1);
+        assert_eq!(poll(&mut paced, &mut pacer, later), Some(Ok(())));
+        assert_eq!(
+            sent,
+            vec![
+                (0x0100, started + VERIFICATION_BUDGET),
+                (0x0200, started + VERIFICATION_BUDGET + gap),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_paced_check_stops_on_the_first_changed_reply() {
+        let (reads, packet) = clock_notification();
+        let mut pacer = ClassPacer::new(Duration::from_millis(5));
+        let mut paced = PacedNotification {
+            packet,
+            replies: Vec::new(),
+            started: Instant::now(),
+        };
+        let outcome = poll_paced(
+            &mut paced,
+            &mut pacer,
+            Instant::now(),
+            |packet, request| check_notification(None, &reads, &[], packet, request),
+            |_, _, _, _, _, _| Ok((4, 44_100u32.to_le_bytes().to_vec())),
+        );
+        assert!(matches!(outcome, Some(Err(Error::Control(_)))));
+        // A gone device is never mistaken for the replay's own unwinding.
+        let mut paced = PacedNotification {
+            packet: paced.packet,
+            replies: Vec::new(),
+            started: Instant::now(),
+        };
+        let mut pacer = ClassPacer::new(Duration::from_millis(5));
+        let outcome = poll_paced(
+            &mut paced,
+            &mut pacer,
+            Instant::now(),
+            |packet, request| check_notification(None, &reads, &[], packet, request),
+            |_, _, _, _, _, _| Err(Error::DeviceLost),
+        );
+        assert_eq!(outcome, Some(Err(Error::DeviceLost)));
+    }
+
+    #[test]
+    fn without_a_delay_row_a_notification_is_checked_at_once() {
+        let pacer = ClassPacer::new(Duration::ZERO);
+        assert!(!pacer.paced());
+        assert!(pacer.ready(Instant::now()));
+        let (reads, packet) = clock_notification();
+        let mut sent = Vec::new();
+        let outcome = check_notification(None, &reads, &[], &packet, &mut |_, _, value, _, _| {
+            sent.push(value);
+            clock_reply(value)
+        });
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(sent, vec![0x0100, 0x0200]);
     }
 
     #[test]

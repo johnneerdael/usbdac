@@ -1293,6 +1293,22 @@ leaves the stream rate-unverified. Every other flag still applies only under
 `QuirkPolicy::SourceBacked`. The tier of each flag is decided in
 `AlsaQuirkFlag::applies_under` ([source-backed compatibility](../sdk/source-backed-quirks.md)).
 
+The in-stream status monitor (`transport/audio_status.rs`) keeps the
+`CTL_MSG_DELAY*` gap too (LIFE2-3), but cannot sleep it the way
+`snd_usb_ctl_msg_quirk` does (`quirks.c` 2221-2236): it runs on the USB
+event owner, whose bus queue is 16 ms deep, so a 20 ms sleep would starve
+the isochronous stream. On a delay row it sends at most one class request
+per poll and none before the gap after the previous reply has passed, and
+each request's deadline is the 50 ms verification budget plus one gap per
+request sent before it. A notification is checked over as many polls as it
+has reads and is rearmed when the check finishes; a revalidation spaces its
+reads the same way. Arming an endpoint fault control, before the endpoint's
+first data submission, waits the gap out between reads. The gap is per
+status monitor: a class request sent from another thread (volume, for
+example) sleeps its own gap after its reply but does not hold the monitor
+back. Linux sends no request at all on these notifications, so the monitor
+still sends more than Linux does.
+
 ### Owned ADC3 routing wake
 
 Existing ADC3 routing discovery verifies known D0 state without sending
