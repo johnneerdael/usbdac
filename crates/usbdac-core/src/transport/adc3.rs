@@ -197,14 +197,32 @@ fn validate_adc3_format_control(header: &wire::AsHeader) -> Result<(), String> {
         _ => Err("ADC3 AS Format control is reserved or writable".into()),
     }
 }
+/// The ADC3 AS header as the transport reads it (DESC2-6), the way UAC2 reads
+/// its own since DESC-1 and DESC-2:
+/// - bmFormats 0 is PCM: Linux's "format type 0 is detected, processed as
+///   PCM" (`references/linux/sound/usb/format.c:91-97`). For UAC3 Linux first
+///   marks such an alternate Type III (`format.c:913-916`) and plays it S16_LE
+///   (`format.c:750-767`); that agrees with this reading on a 2-byte subslot,
+///   and on a wider one the subslot container is used, as for UAC2 format 0.
+/// - bBitResolution wider than the subslot is the full subslot
+///   (`container_bit_resolution`; `format.c:72-75`, `105-130`).
+fn adc3_as_header(data: &[u8]) -> Result<wire::AsHeader, crate::descriptors::DescriptorError> {
+    let mut header = wire::parse_as_header(data)?;
+    if header.formats == 0 {
+        dev_eprintln!("[USB] ADC3 bmFormats 0 has no format bit; processed as PCM, as Linux does");
+        header.formats = 1;
+    }
+    header.bit_resolution = container_bit_resolution(header.subslot_size, header.bit_resolution);
+    Ok(header)
+}
 fn adc3_pcm_encoding(header: &wire::AsHeader, capture: bool) -> Option<PcmEncoding> {
-    if ambiguous_type_i_pcm(
-        Some((header.formats & 7) as u32),
+    // DESC-7 / FMT-7: PCM|IEEE_FLOAT at 4/32 plays signed PCM, as Linux offers
+    // S32_LE from it (format.c:127-128, 146-147); see `resolve_type_i_ambiguity`.
+    let formats = u64::from(super::scan::resolve_type_i_ambiguity(
+        (header.formats & 7) as u32,
         header.subslot_size,
         header.bit_resolution,
-    ) {
-        return None;
-    }
+    )) | (header.formats & !7);
     // Capture exposes raw signed PCM bytes with valid bits left-justified in
     // the complete subslot. Keep playback's narrower supported format policy.
     let signed_capture = capture
@@ -213,30 +231,29 @@ fn adc3_pcm_encoding(header: &wire::AsHeader, capture: bool) -> Option<PcmEncodi
         && header.bit_resolution <= header.subslot_size * 8;
     // Signed 8-bit PCM and unsigned PCM8 have identical geometry but different
     // sample interpretation; an advertised choice alone does not select one.
-    if signed_capture
-        && header.formats & 3 == 3
-        && header.subslot_size == 1
-        && header.bit_resolution == 8
+    if signed_capture && formats & 3 == 3 && header.subslot_size == 1 && header.bit_resolution == 8
     {
         return None;
     }
-    if header.formats & 1 != 0
+    // DESC2-6 / FMT2-3: playback sizes the container from bSubslotSize, as
+    // Linux does for UAC3 (format.c:72-75, then 105-130), so a 3/20 or 2/12
+    // alternate carries the standard depth `pcm_request_depth` names
+    // (Frmts30 §2.3.1.3, uac3_frmts30.txt:416-422).
+    if formats & 1 != 0
         && (signed_capture
             || (!capture
-                && matches!(header.subslot_size, 2..=4)
-                && matches!(header.bit_resolution, 16 | 24 | 32)))
+                && crate::capabilities::pcm_request_depth(
+                    header.subslot_size,
+                    header.bit_resolution,
+                )
+                .is_some()))
     {
         return Some(PcmEncoding::Signed);
     }
-    if !capture && header.formats & 2 != 0 && header.subslot_size == 1 && header.bit_resolution == 8
-    {
+    if !capture && formats & 2 != 0 && header.subslot_size == 1 && header.bit_resolution == 8 {
         return Some(PcmEncoding::Unsigned8);
     }
-    if !capture
-        && header.formats & 4 != 0
-        && header.subslot_size == 4
-        && header.bit_resolution == 32
-    {
+    if !capture && formats & 4 != 0 && header.subslot_size == 4 && header.bit_resolution == 32 {
         return Some(PcmEncoding::Float32);
     }
     None
@@ -301,15 +318,25 @@ fn adc3_playback_format(route: &Adc3Route, rate: u32) -> Result<PlaybackFormat, 
             .ok_or("ADC3 native DSD bit rate overflows")?,
         None => 0,
     };
+    let pcm_encoding = route
+        .header
+        .as_ref()
+        .and_then(|h| adc3_pcm_encoding(h, false))
+        .unwrap_or(PcmEncoding::Signed);
     Ok(PlaybackFormat {
-        pcm_encoding: route
-            .header
-            .as_ref()
-            .and_then(|h| adc3_pcm_encoding(h, false))
-            .unwrap_or(PcmEncoding::Signed),
+        pcm_encoding,
         sample_rate: rate,
         channels: route.pcm.0,
-        bit_depth: if native.is_some() { 1 } else { route.pcm.2 },
+        // DESC2-6: a signed PCM route is requested at the depth its container
+        // carries (`pcm_request_depth`), as UAC2 since DESC2-1.
+        bit_depth: match native {
+            Some(_) => 1,
+            None if pcm_encoding == PcmEncoding::Signed => {
+                crate::capabilities::pcm_request_depth(route.pcm.1, route.pcm.2)
+                    .unwrap_or(route.pcm.2)
+            }
+            None => route.pcm.2,
+        },
         is_dop: false,
         dsd_transport: if native.is_some() {
             DsdTransportMode::Native
@@ -1829,7 +1856,7 @@ fn adc3_alternate_base(
             let [h] = headers.as_slice() else {
                 return Err("ADC3 AS header missing or ambiguous".into());
             };
-            let h = wire::parse_as_header(h).map_err(|e| e.to_string())?;
+            let h = adc3_as_header(h).map_err(|e| e.to_string())?;
             validate_adc3_format_control(&h)?;
             route.native_dsd = adc3_standard_encoding(&h, capture)?;
             let c = cluster(handle, control, h.cluster_id)?;
@@ -4552,9 +4579,14 @@ pub(super) fn adc3_candidate_matches_ranges(
         {
             requested.sample_rate
         }
+        // DESC2-6 / FMT2-3: signed PCM matches the depth the container
+        // carries (`alternate_carries_depth`); U8 and float stay exact.
         (DsdTransportMode::None, None)
-            if requested.bit_depth == candidate.bit_resolution
-                && requested.pcm_encoding.format_tag() == candidate.format_tag =>
+            if alternate_carries_depth(
+                requested,
+                candidate.subslot_size,
+                candidate.bit_resolution,
+            ) && requested.pcm_encoding.format_tag() == candidate.format_tag =>
         {
             requested.sample_rate
         }
@@ -5701,13 +5733,111 @@ mod tests {
         }
         h.formats = 1;
         assert_eq!(adc3_pcm_encoding(&h, false), None);
+        // DESC2-6 / FMT2-3: playback sizes the container from bSubslotSize
+        // (format.c:72-75 for UAC3, then 105-130), so 2/12 carries 16 bits.
         h.subslot_size = 2;
         h.bit_resolution = 12;
-        assert_eq!(adc3_pcm_encoding(&h, false), None);
+        assert_eq!(adc3_pcm_encoding(&h, false), Some(PcmEncoding::Signed));
         h.subslot_size = 4;
         h.bit_resolution = 32;
+        // DESC-7 / FMT-7: PCM|IEEE_FLOAT at 4/32 is read as signed PCM, as
+        // ALSA offers S32_LE from it (format.c:127-128, 146-147).
         h.formats = 5;
-        assert_eq!(adc3_pcm_encoding(&h, true), None);
+        assert_eq!(adc3_pcm_encoding(&h, true), Some(PcmEncoding::Signed));
+        assert_eq!(adc3_pcm_encoding(&h, false), Some(PcmEncoding::Signed));
+        h.formats = 4;
+        assert_eq!(adc3_pcm_encoding(&h, false), Some(PcmEncoding::Float32));
+    }
+
+    // DESC2-6 / FMT2-3: a full-ADC3 PCM alternate whose bBitResolution is
+    // below its subslot plays as the depth the subslot carries, as UAC1/UAC2
+    // do since DESC-2 (format.c:72-75, 105-130; Frmts30 §2.3.1.3,
+    // uac3_frmts30.txt:416-422). DoP stays exact.
+    #[test]
+    fn adc3_playback_admits_non_standard_resolutions_by_container() {
+        let mut h = format_control_route(0).header.unwrap();
+        h.formats = 1;
+        for (slot, bits) in [(3, 20), (4, 20), (4, 24), (2, 12), (3, 18), (4, 28)] {
+            h.subslot_size = slot;
+            h.bit_resolution = bits;
+            assert_eq!(
+                adc3_pcm_encoding(&h, false),
+                Some(PcmEncoding::Signed),
+                "{slot}/{bits}"
+            );
+        }
+        let ranges = [SamplingFrequencySubrange {
+            min: 48_000,
+            max: 48_000,
+            res: 0,
+        }];
+        let signed = |bit_depth| PlaybackFormat {
+            pcm_encoding: PcmEncoding::Signed,
+            sample_rate: 48_000,
+            channels: 2,
+            bit_depth,
+            is_dop: false,
+            dsd_transport: DsdTransportMode::None,
+            dsd_bit_rate: 0,
+        };
+        let mut candidate = pcm_candidate();
+        candidate.subslot_size = 3;
+        candidate.bit_resolution = 20;
+        assert!(adc3_candidate_matches_ranges(
+            &candidate,
+            &ranges,
+            signed(24)
+        ));
+        assert!(!adc3_candidate_matches_ranges(
+            &candidate,
+            &ranges,
+            signed(16)
+        ));
+        assert!(!adc3_candidate_matches_ranges(
+            &candidate,
+            &ranges,
+            signed(32)
+        ));
+        candidate.subslot_size = 4;
+        assert!(adc3_candidate_matches_ranges(
+            &candidate,
+            &ranges,
+            signed(24)
+        ));
+        let dop = PlaybackFormat {
+            is_dop: true,
+            dsd_transport: DsdTransportMode::DoP,
+            ..signed(24)
+        };
+        assert!(!adc3_candidate_matches_ranges(&candidate, &ranges, dop));
+        let mut route = format_control_route(0);
+        route.native_dsd = None;
+        route.header.as_mut().unwrap().formats = 1;
+        route.pcm = (2, 3, 20);
+        assert_eq!(adc3_playback_format(&route, 48_000).unwrap().bit_depth, 24);
+    }
+
+    // DESC2-6: the ADC3 AS header keeps bmFormats 0 and a bBitResolution wider
+    // than the subslot; the transport reads them as UAC2 does (DESC-1, DESC-2):
+    // format 0 as PCM ("format type 0 is detected, processed as PCM",
+    // format.c:91-97) and the resolution clamped to the container
+    // (format.c:105-130).
+    #[test]
+    fn adc3_as_header_reads_format_zero_and_wide_resolution_as_linux() {
+        let mut d = vec![23, 0x24, 1, 5, 0, 0, 0, 0, 0x34, 0x12];
+        d.extend_from_slice(&0u64.to_le_bytes());
+        d.extend_from_slice(&[3, 32, 0, 0, 0]);
+        let raw = wire::parse_as_header(&d).unwrap();
+        assert_eq!(
+            (raw.formats, raw.subslot_size, raw.bit_resolution),
+            (0, 3, 32)
+        );
+        let h = adc3_as_header(&d).unwrap();
+        assert_eq!((h.formats, h.subslot_size, h.bit_resolution), (1, 3, 24));
+        assert_eq!(adc3_pcm_encoding(&h, false), Some(PcmEncoding::Signed));
+        // RAW_DATA alone is a format and stays non-PCM.
+        d[10..18].copy_from_slice(&(1u64 << 6).to_le_bytes());
+        assert_eq!(adc3_as_header(&d).unwrap().formats, 1 << 6);
     }
 
     #[test]

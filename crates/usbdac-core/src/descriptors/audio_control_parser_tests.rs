@@ -92,8 +92,13 @@ fn malformed_declared_lengths_and_variable_spans_return_without_panicking() {
                 let _ = control.parse_processing_unit(&data);
                 let _ = control.parse_extension_unit(&data);
                 let _ = streaming.parse(&data);
-                let _ = streaming.parse_as_general(&data);
-                let _ = streaming.parse_as_general_v2(&data);
+                #[allow(deprecated)]
+                {
+                    let _ = streaming.parse_as_general(&data);
+                    let _ = streaming.parse_as_general_v2(&data);
+                }
+                let _ = super::parse_uac1_as_general(&data);
+                let _ = super::parse_uac2_as_general(&data);
                 let _ = streaming.parse_format_type_i(&data);
                 let _ = streaming.parse_format_type_ii(&data);
                 let _ = streaming.parse_format_type_iii(&data);

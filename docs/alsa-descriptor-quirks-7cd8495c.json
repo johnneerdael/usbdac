@@ -1,5 +1,5 @@
 {
-  "source_commit": "c03c1a14507dfaf8b856c2608f9ac216021fc222",
+  "source_commit": "7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046",
   "source_path": "sound/usb/quirks-table.h",
   "scope": "Each literal USB match macro is a source fact; matching alone does not activate descriptor changes. Nonliteral macro-generated identities remain in the pinned source.",
   "entries": [
@@ -15,7 +15,7 @@
       "source_line": 117,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L117"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L117"
     },
     {
       "vendor_id": 1054,
@@ -29,7 +29,7 @@
       "source_line": 128,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L128"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L128"
     },
     {
       "vendor_id": 1054,
@@ -40,7 +40,7 @@
       "source_line": 147,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L147"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L147"
     },
     {
       "vendor_id": 1054,
@@ -51,7 +51,7 @@
       "source_line": 149,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L149"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L149"
     },
     {
       "vendor_id": 1054,
@@ -62,7 +62,7 @@
       "source_line": 151,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L151"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L151"
     },
     {
       "vendor_id": 1054,
@@ -73,7 +73,7 @@
       "source_line": 153,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L153"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L153"
     },
     {
       "vendor_id": 12722,
@@ -84,7 +84,7 @@
       "source_line": 155,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L155"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L155"
     },
     {
       "vendor_id": 1054,
@@ -101,7 +101,7 @@
       "source_line": 164,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L164"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L164"
     },
     {
       "vendor_id": 1060,
@@ -117,7 +117,7 @@
       "source_line": 196,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L196"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L196"
     },
     {
       "vendor_id": 1133,
@@ -128,7 +128,7 @@
       "source_line": 217,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L217"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L217"
     },
     {
       "vendor_id": 1133,
@@ -139,7 +139,7 @@
       "source_line": 218,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L218"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L218"
     },
     {
       "vendor_id": 1133,
@@ -150,7 +150,7 @@
       "source_line": 219,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L219"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L219"
     },
     {
       "vendor_id": 1133,
@@ -161,7 +161,7 @@
       "source_line": 220,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L220"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L220"
     },
     {
       "vendor_id": 1133,
@@ -172,7 +172,7 @@
       "source_line": 221,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L221"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L221"
     },
     {
       "vendor_id": 1133,
@@ -183,22 +183,18 @@
       "source_line": 222,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L222"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L222"
     },
     {
       "vendor_id": 1133,
       "product_id": 2448,
       "match_macro": "USB_AUDIO_DEVICE",
       "extra_match_arguments": null,
-      "quirk_types": [
-        "QUIRK_ANY_INTERFACE",
-        "QUIRK_DATA_MIDI_YAMAHA",
-        "QUIRK_DRIVER_INFO"
-      ],
+      "quirk_types": [],
       "source_line": 223,
       "status": "reference_only",
-      "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L223"
+      "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L223"
     },
     {
       "vendor_id": 1177,
@@ -215,7 +211,7 @@
       "source_line": 328,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L328"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L328"
     },
     {
       "vendor_id": 1177,
@@ -232,7 +228,7 @@
       "source_line": 341,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L341"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L341"
     },
     {
       "vendor_id": 1177,
@@ -250,7 +246,7 @@
       "source_line": 354,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L354"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L354"
     },
     {
       "vendor_id": 1177,
@@ -267,7 +263,7 @@
       "source_line": 368,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L368"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L368"
     },
     {
       "vendor_id": 1177,
@@ -284,7 +280,7 @@
       "source_line": 381,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L381"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L381"
     },
     {
       "vendor_id": 1177,
@@ -302,18 +298,17 @@
       "source_line": 394,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L394"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L394"
     },
     {
       "vendor_id": 1177,
-      "product_id": 5912,
+      "product_id": 5398,
       "match_macro": "USB_DEVICE",
       "extra_match_arguments": null,
       "quirk_types": [
-        "QUIRK_ANY_INTERFACE",
-        "QUIRK_AUTODETECT",
         "QUIRK_COMPOSITE_END",
         "QUIRK_DATA_COMPOSITE",
+        "QUIRK_DATA_IGNORE",
         "QUIRK_DATA_MIDI_YAMAHA",
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
@@ -321,7 +316,24 @@
       "source_line": 408,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L408"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L408"
+    },
+    {
+      "vendor_id": 1177,
+      "product_id": 5912,
+      "match_macro": "USB_DEVICE",
+      "extra_match_arguments": null,
+      "quirk_types": [
+        "QUIRK_COMPOSITE_END",
+        "QUIRK_DATA_COMPOSITE",
+        "QUIRK_DATA_MIDI_YAMAHA",
+        "QUIRK_DATA_STANDARD_AUDIO",
+        "QUIRK_DRIVER_INFO"
+      ],
+      "source_line": 422,
+      "status": "reference_only",
+      "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L422"
     },
     {
       "vendor_id": 1410,
@@ -335,10 +347,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 460,
+      "source_line": 474,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L460"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L474"
     },
     {
       "vendor_id": 1410,
@@ -352,10 +364,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 506,
+      "source_line": 520,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L506"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L520"
     },
     {
       "vendor_id": 1410,
@@ -369,10 +381,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 524,
+      "source_line": 538,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L524"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L538"
     },
     {
       "vendor_id": 1410,
@@ -386,10 +398,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 542,
+      "source_line": 556,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L542"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L556"
     },
     {
       "vendor_id": 1410,
@@ -403,10 +415,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 562,
+      "source_line": 576,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L562"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L576"
     },
     {
       "vendor_id": 1410,
@@ -420,10 +432,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 580,
+      "source_line": 594,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L580"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L594"
     },
     {
       "vendor_id": 1410,
@@ -437,10 +449,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 598,
+      "source_line": 612,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L598"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L612"
     },
     {
       "vendor_id": 1410,
@@ -454,10 +466,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 617,
+      "source_line": 631,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L617"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L631"
     },
     {
       "vendor_id": 1410,
@@ -471,10 +483,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 635,
+      "source_line": 649,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L635"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L649"
     },
     {
       "vendor_id": 1410,
@@ -488,10 +500,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 655,
+      "source_line": 669,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L655"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L669"
     },
     {
       "vendor_id": 1410,
@@ -504,10 +516,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 681,
+      "source_line": 695,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L681"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L695"
     },
     {
       "vendor_id": 1410,
@@ -518,10 +530,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 694,
+      "source_line": 708,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L694"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L708"
     },
     {
       "vendor_id": 1410,
@@ -532,10 +544,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 706,
+      "source_line": 720,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L706"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L720"
     },
     {
       "vendor_id": 1410,
@@ -549,10 +561,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 718,
+      "source_line": 732,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L718"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L732"
     },
     {
       "vendor_id": 1410,
@@ -566,10 +578,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 737,
+      "source_line": 751,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L737"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L751"
     },
     {
       "vendor_id": 1410,
@@ -580,10 +592,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 756,
+      "source_line": 770,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L756"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L770"
     },
     {
       "vendor_id": 1410,
@@ -594,10 +606,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 768,
+      "source_line": 782,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L768"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L782"
     },
     {
       "vendor_id": 1410,
@@ -612,10 +624,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 784,
+      "source_line": 798,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L784"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L798"
     },
     {
       "vendor_id": 1410,
@@ -626,10 +638,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 832,
+      "source_line": 846,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L832"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L846"
     },
     {
       "vendor_id": 1410,
@@ -640,10 +652,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 844,
+      "source_line": 858,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L844"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L858"
     },
     {
       "vendor_id": 1410,
@@ -656,10 +668,10 @@
         "QUIRK_DATA_EDIROL_UAXX",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 860,
+      "source_line": 874,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L860"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L874"
     },
     {
       "vendor_id": 1410,
@@ -670,10 +682,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 874,
+      "source_line": 888,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L874"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L888"
     },
     {
       "vendor_id": 1410,
@@ -684,10 +696,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 886,
+      "source_line": 900,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L886"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L900"
     },
     {
       "vendor_id": 1410,
@@ -698,10 +710,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 898,
+      "source_line": 912,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L898"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L912"
     },
     {
       "vendor_id": 1410,
@@ -712,10 +724,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 913,
+      "source_line": 927,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L913"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L927"
     },
     {
       "vendor_id": 1410,
@@ -729,10 +741,10 @@
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 929,
+      "source_line": 943,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L929"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L943"
     },
     {
       "vendor_id": 1410,
@@ -743,10 +755,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 943,
+      "source_line": 957,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L943"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L957"
     },
     {
       "vendor_id": 1410,
@@ -757,10 +769,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 955,
+      "source_line": 969,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L955"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L969"
     },
     {
       "vendor_id": 1410,
@@ -773,10 +785,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 967,
+      "source_line": 981,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L967"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L981"
     },
     {
       "vendor_id": 1410,
@@ -787,10 +799,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 981,
+      "source_line": 995,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L981"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L995"
     },
     {
       "vendor_id": 1410,
@@ -803,10 +815,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 993,
+      "source_line": 1007,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L993"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1007"
     },
     {
       "vendor_id": 1410,
@@ -817,10 +829,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1006,
+      "source_line": 1020,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1006"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1020"
     },
     {
       "vendor_id": 1410,
@@ -833,10 +845,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1021,
+      "source_line": 1035,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1021"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1035"
     },
     {
       "vendor_id": 1410,
@@ -847,10 +859,10 @@
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1033,
+      "source_line": 1047,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1033"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1047"
     },
     {
       "vendor_id": 1410,
@@ -861,10 +873,10 @@
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1041,
+      "source_line": 1055,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1041"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1055"
     },
     {
       "vendor_id": 1410,
@@ -877,10 +889,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1050,
+      "source_line": 1064,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1050"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1064"
     },
     {
       "vendor_id": 1410,
@@ -891,10 +903,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1063,
+      "source_line": 1077,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1063"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1077"
     },
     {
       "vendor_id": 1410,
@@ -905,10 +917,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1075,
+      "source_line": 1089,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1075"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1089"
     },
     {
       "vendor_id": 1410,
@@ -921,10 +933,10 @@
         "QUIRK_DATA_EDIROL_UAXX",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1091,
+      "source_line": 1105,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1091"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1105"
     },
     {
       "vendor_id": 1410,
@@ -935,10 +947,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1105,
+      "source_line": 1119,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1105"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1119"
     },
     {
       "vendor_id": 1410,
@@ -949,10 +961,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1117,
+      "source_line": 1131,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1117"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1131"
     },
     {
       "vendor_id": 1410,
@@ -963,10 +975,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1129,
+      "source_line": 1143,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1129"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1143"
     },
     {
       "vendor_id": 1410,
@@ -977,10 +989,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1141,
+      "source_line": 1155,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1141"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1155"
     },
     {
       "vendor_id": 1410,
@@ -993,10 +1005,10 @@
         "QUIRK_DATA_EDIROL_UAXX",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1156,
+      "source_line": 1170,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1156"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1170"
     },
     {
       "vendor_id": 1410,
@@ -1010,10 +1022,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1170,
+      "source_line": 1184,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1170"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1184"
     },
     {
       "vendor_id": 1410,
@@ -1026,10 +1038,10 @@
         "QUIRK_DATA_EDIROL_UAXX",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1190,
+      "source_line": 1204,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1190"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1204"
     },
     {
       "vendor_id": 1410,
@@ -1040,10 +1052,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1204,
+      "source_line": 1218,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1204"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1218"
     },
     {
       "vendor_id": 1410,
@@ -1057,10 +1069,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1214,
+      "source_line": 1228,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1214"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1228"
     },
     {
       "vendor_id": 1410,
@@ -1075,10 +1087,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1231,
+      "source_line": 1245,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1231"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1245"
     },
     {
       "vendor_id": 1410,
@@ -1093,10 +1105,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1282,
+      "source_line": 1392,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1282"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1392"
     },
     {
       "vendor_id": 1410,
@@ -1110,10 +1122,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1332,
+      "source_line": 1538,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1332"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1538"
     },
     {
       "vendor_id": 1410,
@@ -1124,10 +1136,10 @@
         "QUIRK_DRIVER_INFO",
         "QUIRK_NODEV_INTERFACE"
       ],
-      "source_line": 1352,
+      "source_line": 1558,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1352"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1558"
     },
     {
       "vendor_id": 1410,
@@ -1138,10 +1150,10 @@
         "QUIRK_DRIVER_INFO",
         "QUIRK_NODEV_INTERFACE"
       ],
-      "source_line": 1358,
+      "source_line": 1564,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1358"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1564"
     },
     {
       "vendor_id": 1410,
@@ -1149,15 +1161,13 @@
       "match_macro": "USB_DEVICE",
       "extra_match_arguments": null,
       "quirk_types": [
-        "QUIRK_ANY_INTERFACE",
-        "QUIRK_AUTODETECT",
         "QUIRK_DRIVER_INFO",
         "QUIRK_NODEV_INTERFACE"
       ],
-      "source_line": 1364,
+      "source_line": 1570,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1364"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1570"
     },
     {
       "vendor_id": 1784,
@@ -1168,10 +1178,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1390,
+      "source_line": 1596,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1390"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1596"
     },
     {
       "vendor_id": 1891,
@@ -1183,10 +1193,10 @@
         "QUIRK_DATA_MIDI_MIDIMAN",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1403,
+      "source_line": 1609,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1403"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1609"
     },
     {
       "vendor_id": 1891,
@@ -1198,10 +1208,10 @@
         "QUIRK_DATA_MIDI_MIDIMAN",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1414,
+      "source_line": 1620,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1414"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1620"
     },
     {
       "vendor_id": 1891,
@@ -1213,10 +1223,10 @@
         "QUIRK_DATA_MIDI_MIDIMAN",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1425,
+      "source_line": 1631,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1425"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1631"
     },
     {
       "vendor_id": 1891,
@@ -1228,10 +1238,10 @@
         "QUIRK_DATA_MIDI_MIDIMAN",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1436,
+      "source_line": 1642,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1436"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1642"
     },
     {
       "vendor_id": 1891,
@@ -1243,10 +1253,10 @@
         "QUIRK_DATA_MIDI_MIDIMAN",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1452,
+      "source_line": 1658,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1452"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1658"
     },
     {
       "vendor_id": 1891,
@@ -1258,10 +1268,10 @@
         "QUIRK_DATA_MIDI_MIDIMAN",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1463,
+      "source_line": 1669,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1463"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1669"
     },
     {
       "vendor_id": 1891,
@@ -1273,10 +1283,10 @@
         "QUIRK_DATA_MIDI_MIDIMAN",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1474,
+      "source_line": 1680,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1474"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1680"
     },
     {
       "vendor_id": 1891,
@@ -1291,10 +1301,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1485,
+      "source_line": 1691,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1485"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1691"
     },
     {
       "vendor_id": 1891,
@@ -1305,10 +1315,10 @@
         "QUIRK_DATA_MIDI_MIDIMAN",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1516,
+      "source_line": 1722,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1516"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1722"
     },
     {
       "vendor_id": 1891,
@@ -1319,10 +1329,10 @@
         "QUIRK_DATA_MIDI_MIDIMAN",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1527,
+      "source_line": 1733,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1527"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1733"
     },
     {
       "vendor_id": 1891,
@@ -1337,10 +1347,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1538,
+      "source_line": 1744,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1538"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1744"
     },
     {
       "vendor_id": 1891,
@@ -1354,10 +1364,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1563,
+      "source_line": 1769,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1563"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1769"
     },
     {
       "vendor_id": 1891,
@@ -1365,10 +1375,10 @@
       "match_macro": "USB_DEVICE_VENDOR_SPEC",
       "extra_match_arguments": null,
       "quirk_types": [],
-      "source_line": 1583,
+      "source_line": 1789,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1583"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1789"
     },
     {
       "vendor_id": 1891,
@@ -1382,10 +1392,10 @@
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1586,
+      "source_line": 1792,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1586"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1792"
     },
     {
       "vendor_id": 1891,
@@ -1399,10 +1409,10 @@
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1646,
+      "source_line": 1852,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1646"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1852"
     },
     {
       "vendor_id": 1891,
@@ -1416,10 +1426,10 @@
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1706,
+      "source_line": 1912,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1706"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1912"
     },
     {
       "vendor_id": 1891,
@@ -1433,10 +1443,10 @@
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1762,
+      "source_line": 1968,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1762"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L1968"
     },
     {
       "vendor_id": 1891,
@@ -1451,10 +1461,10 @@
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1826,
+      "source_line": 2032,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1826"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2032"
     },
     {
       "vendor_id": 1999,
@@ -1465,10 +1475,10 @@
         "QUIRK_DATA_MIDI_YAMAHA",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1842,
+      "source_line": 2048,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1842"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2048"
     },
     {
       "vendor_id": 1999,
@@ -1476,17 +1486,13 @@
       "match_macro": "USB_DEVICE",
       "extra_match_arguments": null,
       "quirk_types": [
-        "QUIRK_COMPOSITE_END",
-        "QUIRK_DATA_COMPOSITE",
-        "QUIRK_DATA_IGNORE",
         "QUIRK_DATA_MIDI_YAMAHA",
-        "QUIRK_DATA_RAW_BYTES",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1851,
+      "source_line": 2057,
       "status": "reference_only",
-      "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1851"
+      "reason": "MIDI-only registration: outside this audio stream/control driver",
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2057"
     },
     {
       "vendor_id": 2154,
@@ -1497,10 +1503,10 @@
         "QUIRK_DATA_MIDI_EMAGIC",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1881,
+      "source_line": 2087,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1881"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2087"
     },
     {
       "vendor_id": 2154,
@@ -1511,10 +1517,10 @@
         "QUIRK_DATA_MIDI_EMAGIC",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1892,
+      "source_line": 2098,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1892"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2098"
     },
     {
       "vendor_id": 2154,
@@ -1525,10 +1531,10 @@
         "QUIRK_DATA_MIDI_EMAGIC",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1903,
+      "source_line": 2109,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1903"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2109"
     },
     {
       "vendor_id": 2372,
@@ -1539,10 +1545,10 @@
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1916,
+      "source_line": 2122,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1916"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2122"
     },
     {
       "vendor_id": 2372,
@@ -1553,10 +1559,10 @@
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1925,
+      "source_line": 2131,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1925"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2131"
     },
     {
       "vendor_id": 2372,
@@ -1567,10 +1573,10 @@
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1934,
+      "source_line": 2140,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1934"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2140"
     },
     {
       "vendor_id": 2536,
@@ -1581,10 +1587,10 @@
         "QUIRK_DRIVER_INFO",
         "QUIRK_MIDI_AKAI"
       ],
-      "source_line": 1944,
+      "source_line": 2150,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1944"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2150"
     },
     {
       "vendor_id": 2536,
@@ -1598,10 +1604,10 @@
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1955,
+      "source_line": 2161,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1955"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2161"
     },
     {
       "vendor_id": 2638,
@@ -1615,10 +1621,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1968,
+      "source_line": 2174,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1968"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2174"
     },
     {
       "vendor_id": 2638,
@@ -1632,10 +1638,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 1986,
+      "source_line": 2192,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L1986"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2192"
     },
     {
       "vendor_id": 3277,
@@ -1646,10 +1652,10 @@
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2005,
+      "source_line": 2211,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2005"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2211"
     },
     {
       "vendor_id": 3277,
@@ -1660,10 +1666,10 @@
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2013,
+      "source_line": 2219,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2013"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2219"
     },
     {
       "vendor_id": 3277,
@@ -1674,10 +1680,10 @@
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2021,
+      "source_line": 2227,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2021"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2227"
     },
     {
       "vendor_id": 3277,
@@ -1688,10 +1694,10 @@
         "QUIRK_DRIVER_INFO",
         "QUIRK_MIDI_CME"
       ],
-      "source_line": 2029,
+      "source_line": 2235,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2029"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2235"
     },
     {
       "vendor_id": 4157,
@@ -1699,10 +1705,10 @@
       "match_macro": "USB_DEVICE",
       "extra_match_arguments": null,
       "quirk_types": [],
-      "source_line": 2039,
+      "source_line": 2245,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2039"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2245"
     },
     {
       "vendor_id": 4157,
@@ -1710,10 +1716,10 @@
       "match_macro": "USB_DEVICE",
       "extra_match_arguments": null,
       "quirk_types": [],
-      "source_line": 2040,
+      "source_line": 2246,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2040"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2246"
     },
     {
       "vendor_id": 4661,
@@ -1724,10 +1730,10 @@
         "QUIRK_DRIVER_INFO",
         "QUIRK_MIDI_NOVATION"
       ],
-      "source_line": 2044,
+      "source_line": 2250,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2044"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2250"
     },
     {
       "vendor_id": 4661,
@@ -1738,10 +1744,10 @@
         "QUIRK_DRIVER_INFO",
         "QUIRK_MIDI_NOVATION"
       ],
-      "source_line": 2053,
+      "source_line": 2259,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2053"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2259"
     },
     {
       "vendor_id": 4661,
@@ -1752,10 +1758,10 @@
         "QUIRK_DATA_RAW_BYTES",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2062,
+      "source_line": 2268,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2062"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2268"
     },
     {
       "vendor_id": 4661,
@@ -1766,10 +1772,10 @@
         "QUIRK_DATA_RAW_BYTES",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2070,
+      "source_line": 2276,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2070"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2276"
     },
     {
       "vendor_id": 4661,
@@ -1784,10 +1790,10 @@
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2078,
+      "source_line": 2284,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2078"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2284"
     },
     {
       "vendor_id": 4661,
@@ -1801,10 +1807,10 @@
         "QUIRK_DATA_RAW_BYTES",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2140,
+      "source_line": 2346,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2140"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2346"
     },
     {
       "vendor_id": 4661,
@@ -1815,10 +1821,10 @@
         "QUIRK_DATA_RAW_BYTES",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2171,
+      "source_line": 2440,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2171"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2440"
     },
     {
       "vendor_id": 4661,
@@ -1829,10 +1835,10 @@
         "QUIRK_DRIVER_INFO",
         "QUIRK_MIDI_NOVATION"
       ],
-      "source_line": 2179,
+      "source_line": 2448,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2179"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2448"
     },
     {
       "vendor_id": 4926,
@@ -1846,10 +1852,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2191,
+      "source_line": 2460,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2191"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2460"
     },
     {
       "vendor_id": 6790,
@@ -1860,10 +1866,10 @@
         "QUIRK_DRIVER_INFO",
         "QUIRK_MIDI_CH345"
       ],
-      "source_line": 2228,
+      "source_line": 2497,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2228"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2497"
     },
     {
       "vendor_id": 7992,
@@ -1871,10 +1877,10 @@
       "match_macro": "USB_DEVICE",
       "extra_match_arguments": null,
       "quirk_types": [],
-      "source_line": 2238,
+      "source_line": 2507,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2238"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2507"
     },
     {
       "vendor_id": 18258,
@@ -1885,10 +1891,10 @@
         "QUIRK_DRIVER_INFO",
         "QUIRK_MIDI_CME"
       ],
-      "source_line": 2242,
+      "source_line": 2511,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2242"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2511"
     },
     {
       "vendor_id": 28932,
@@ -1899,10 +1905,10 @@
         "QUIRK_DRIVER_INFO",
         "QUIRK_MIDI_CME"
       ],
-      "source_line": 2254,
+      "source_line": 2523,
       "status": "reference_only",
       "reason": "MIDI-only registration: outside this audio stream/control driver",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2254"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2523"
     },
     {
       "vendor_id": 3514,
@@ -1916,10 +1922,10 @@
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2264,
+      "source_line": 2533,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2264"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2533"
     },
     {
       "vendor_id": 3514,
@@ -1934,10 +1940,10 @@
         "QUIRK_DATA_MIDI_MIDIMAN",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2320,
+      "source_line": 2589,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2320"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2589"
     },
     {
       "vendor_id": 3514,
@@ -1952,10 +1958,10 @@
         "QUIRK_DATA_MIDI_FIXED_ENDPOINT",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2382,
+      "source_line": 2651,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2382"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2651"
     },
     {
       "vendor_id": 1604,
@@ -1969,10 +1975,10 @@
         "QUIRK_DATA_IGNORE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2452,
+      "source_line": 2721,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2452"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2721"
     },
     {
       "vendor_id": 5454,
@@ -1987,10 +1993,10 @@
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2487,
+      "source_line": 2756,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2487"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2756"
     },
     {
       "vendor_id": 1118,
@@ -2003,10 +2009,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2543,
+      "source_line": 2812,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2543"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2812"
     },
     {
       "vendor_id": 8204,
@@ -2020,10 +2026,10 @@
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2588,
+      "source_line": 2857,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2588"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2857"
     },
     {
       "vendor_id": 5766,
@@ -2031,17 +2037,16 @@
       "match_macro": "USB_DEVICE",
       "extra_match_arguments": null,
       "quirk_types": [
-        "QUIRK_ANY_INTERFACE",
         "QUIRK_COMPOSITE_END",
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DATA_STANDARD_MIDI",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2625,
+      "source_line": 2894,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2625"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2894"
     },
     {
       "vendor_id": 5093,
@@ -2053,10 +2058,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2652,
+      "source_line": 2921,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2652"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2921"
     },
     {
       "vendor_id": 2578,
@@ -2071,10 +2076,10 @@
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2669,
+      "source_line": 2938,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2669"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2938"
     },
     {
       "vendor_id": 6479,
@@ -2088,10 +2093,10 @@
         "QUIRK_DATA_IGNORE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2708,
+      "source_line": 2977,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2708"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L2977"
     },
     {
       "vendor_id": 6581,
@@ -2105,10 +2110,10 @@
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2767,
+      "source_line": 3036,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2767"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3036"
     },
     {
       "vendor_id": 2045,
@@ -2122,10 +2127,10 @@
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2798,
+      "source_line": 3067,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2798"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3067"
     },
     {
       "vendor_id": 11123,
@@ -2138,10 +2143,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2858,
+      "source_line": 3129,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2858"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3129"
     },
     {
       "vendor_id": 11123,
@@ -2154,10 +2159,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2939,
+      "source_line": 3210,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2939"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3210"
     },
     {
       "vendor_id": 11123,
@@ -2170,10 +2175,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 2988,
+      "source_line": 3259,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L2988"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3259"
     },
     {
       "vendor_id": 11123,
@@ -2186,10 +2191,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3037,
+      "source_line": 3308,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3037"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3308"
     },
     {
       "vendor_id": 11123,
@@ -2202,10 +2207,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3087,
+      "source_line": 3358,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3087"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3358"
     },
     {
       "vendor_id": 11123,
@@ -2218,10 +2223,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3136,
+      "source_line": 3407,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3136"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3407"
     },
     {
       "vendor_id": 11123,
@@ -2234,10 +2239,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3194,
+      "source_line": 3465,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3194"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3465"
     },
     {
       "vendor_id": 11123,
@@ -2250,10 +2255,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3243,
+      "source_line": 3514,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3243"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3514"
     },
     {
       "vendor_id": 11123,
@@ -2266,10 +2271,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3298,
+      "source_line": 3569,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3298"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3569"
     },
     {
       "vendor_id": 11123,
@@ -2282,14 +2287,13 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO",
-        "QUIRK_FLAG_ALIGN_TRANSFER",
         "QUIRK_IGNORE_INTERFACE",
         "QUIRK_MIDI_STANDARD_INTERFACE"
       ],
-      "source_line": 3349,
+      "source_line": 3620,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3349"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3620"
     },
     {
       "vendor_id": 21325,
@@ -2301,13 +2305,12 @@
         "QUIRK_DATA_AUDIOFORMAT",
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DATA_STANDARD_MIXER",
-        "QUIRK_DRIVER_INFO",
-        "QUIRK_FLAG_ALIGN_TRANSFER"
+        "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3425,
+      "source_line": 3696,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3425"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3696"
     },
     {
       "vendor_id": 21325,
@@ -2321,10 +2324,10 @@
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3464,
+      "source_line": 3735,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3464"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3735"
     },
     {
       "vendor_id": 2276,
@@ -2337,10 +2340,26 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3495,
+      "source_line": 3766,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3495"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3766"
+    },
+    {
+      "vendor_id": 2276,
+      "product_id": 401,
+      "match_macro": "USB_DEVICE_VENDOR_SPEC",
+      "extra_match_arguments": null,
+      "quirk_types": [
+        "QUIRK_COMPOSITE_END",
+        "QUIRK_DATA_AUDIOFORMAT",
+        "QUIRK_DATA_COMPOSITE",
+        "QUIRK_DRIVER_INFO"
+      ],
+      "source_line": 3818,
+      "status": "reference_only",
+      "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3818"
     },
     {
       "vendor_id": 11123,
@@ -2353,10 +2372,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3547,
+      "source_line": 3865,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3547"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3865"
     },
     {
       "vendor_id": 2276,
@@ -2369,10 +2388,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3599,
+      "source_line": 3917,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3599"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3917"
     },
     {
       "vendor_id": 11123,
@@ -2385,10 +2404,10 @@
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3653,
+      "source_line": 3971,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3653"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L3971"
     },
     {
       "vendor_id": 5013,
@@ -2401,10 +2420,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3701,
+      "source_line": 4019,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3701"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L4019"
     },
     {
       "vendor_id": 11091,
@@ -2418,10 +2437,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3719,
+      "source_line": 4037,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3719"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L4037"
     },
     {
       "vendor_id": 11091,
@@ -2435,10 +2454,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3774,
+      "source_line": 4092,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3774"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L4092"
     },
     {
       "vendor_id": 11091,
@@ -2452,10 +2471,10 @@
         "QUIRK_DATA_STANDARD_AUDIO",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3829,
+      "source_line": 4147,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3829"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L4147"
     },
     {
       "vendor_id": 65453,
@@ -2463,21 +2482,16 @@
       "match_macro": "USB_DEVICE_VENDOR_SPEC",
       "extra_match_arguments": null,
       "quirk_types": [
-        "QUIRK_AF16RIG",
-        "QUIRK_AF16RIG_CLOCK",
         "QUIRK_COMPOSITE_END",
-        "QUIRK_DATA_AUDIOFORMAT",
         "QUIRK_DATA_COMPOSITE",
         "QUIRK_DATA_IGNORE",
         "QUIRK_DATA_STANDARD_AUDIO",
-        "QUIRK_DATA_STANDARD_MIXER",
-        "QUIRK_DRIVER_INFO",
-        "QUIRK_RME_DIGIFACE"
+        "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 3886,
+      "source_line": 4204,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L3886"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L4204"
     },
     {
       "vendor_id": 7285,
@@ -2485,7 +2499,6 @@
       "match_macro": "USB_DEVICE",
       "extra_match_arguments": null,
       "quirk_types": [
-        "QUIRK_AF16RIG",
         "QUIRK_AF16RIG_CLOCK",
         "QUIRK_COMPOSITE_END",
         "QUIRK_DATA_COMPOSITE",
@@ -2493,10 +2506,10 @@
         "QUIRK_DATA_STANDARD_MIXER",
         "QUIRK_DRIVER_INFO"
       ],
-      "source_line": 4115,
+      "source_line": 4433,
       "status": "reference_only",
       "reason": "Reference-only descriptor/registration plan; exact interface layout, ranges and ownership are not independently implemented",
-      "source_url": "https://github.com/torvalds/linux/blob/c03c1a14507dfaf8b856c2608f9ac216021fc222/sound/usb/quirks-table.h#L4115"
+      "source_url": "https://github.com/torvalds/linux/blob/7cd8495c0f16275c4f9abe1cef09a7b5fcd6d046/sound/usb/quirks-table.h#L4433"
     }
   ]
 }

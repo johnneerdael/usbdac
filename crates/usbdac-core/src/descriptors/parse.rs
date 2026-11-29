@@ -105,10 +105,18 @@ pub fn parse_ac_descriptor(data: &[u8]) -> Result<AudioControlDescriptor, Descri
 }
 
 // ── AS ──
+#[deprecated(
+    note = "AsInterfaceGeneral cannot hold a UAC 2.0 AS_GENERAL; use parse_uac1_as_general or parse_uac2_as_general"
+)]
+#[allow(deprecated)]
 pub fn parse_as_interface_general(data: &[u8]) -> Result<AsInterfaceGeneral, DescriptorError> {
     AS_PARSER.parse_as_general_v2(data)
 }
 
+#[deprecated(
+    note = "AsInterfaceGeneralV2 cannot hold a UAC 2.0 AS_GENERAL; use parse_uac1_as_general or parse_uac2_as_general"
+)]
+#[allow(deprecated)]
 pub fn parse_as_general_descriptor(
     data: &[u8],
 ) -> Result<AudioStreamingDescriptor, DescriptorError> {

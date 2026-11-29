@@ -88,6 +88,13 @@ impl AlternateRateRule {
         })
     }
 
+    /// Whether the rule gives the alternate no rate at all: a PreSonus Studio
+    /// alternate other than 1 to 3 (`s1810c_valid_sample_rate`, format.c:
+    /// 278-305). Every Focusrite rule admits some rate.
+    pub(super) fn admits_no_rate(self) -> bool {
+        matches!(self, Self::PresonusStudio { alternate } if !(1..=3).contains(&alternate))
+    }
+
     pub(super) fn allows(self, rate: u32) -> bool {
         match self {
             Self::PresonusStudio { alternate } => match alternate {
@@ -222,11 +229,211 @@ pub(super) fn range_request_failed(
     }])
 }
 
+/// Linux's UAC1 rate-table device corrections (DESC2-5), applied where it
+/// builds an alternate's table from the Type I descriptor
+/// (`parse_audio_format_rates_v1`, references/linux/sound/usb/format.c:206-275).
+///
+/// SourceBacked only: each one replaces a rate the descriptor reports with
+/// one it does not (or, for the Jabra, may not) report, and none is verified
+/// on hardware, so like the fixed 48 kHz table (ruling 38) it is not a pure
+/// removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Uac1RateCorrection {
+    /// "C-Media CM6501 mislabels its 96 kHz altsetting", likewise the
+    /// Terratec Aureon 7.1 USB (C-Media 6206) and the Ozone Z90:
+    /// `0d8c:0201`, `0d8c:0102`, `0d8c:0078`, `0ccd:00b1`, alt 5 with a
+    /// 392-byte wMaxPacketSize and a one-rate table reporting 48 kHz plays
+    /// 96 kHz (format.c:234-243).
+    CmediaHighRate,
+    /// "Creative VF0420/VF0470 Live Cams report 16 kHz instead of 8kHz":
+    /// `041e:4064`, `041e:4068` (format.c:244-248).
+    CreativeHalfRate,
+    /// Jabra Evolve 65 `0b0e:030b`, `0b0e:030c`: "only 48kHz for playback
+    /// while keeping 16kHz for capture", so a table that is not exactly one
+    /// rate becomes the fixed 48 kHz table (format.c:266-272).
+    JabraFixed48k,
+}
+
+impl Uac1RateCorrection {
+    /// `extra` is the alternate's class-specific interface descriptors and
+    /// `max_packet_bytes` its first endpoint's raw wMaxPacketSize, as Linux's
+    /// `fp->maxpacksize` (`get_endpoint(alts, 0)`).
+    pub(super) fn for_alternate(
+        source_backed: bool,
+        usb_id: Option<(u16, u16)>,
+        alternate: u8,
+        max_packet_bytes: Option<u16>,
+        extra: &[u8],
+    ) -> Option<Self> {
+        let id = usb_id.filter(|_| source_backed)?;
+        let format = DescriptorIter::new(extra).find(|descriptor| {
+            descriptor.len() >= 8
+                && descriptor[1] == CS_INTERFACE
+                && descriptor[2] == FORMAT_TYPE
+                && descriptor[3] == 1
+        })?;
+        let nr_rates = format[7];
+        match id {
+            (0x0d8c, 0x0201 | 0x0102 | 0x0078) | (0x0ccd, 0x00b1)
+                if nr_rates == 1 && alternate == 5 && max_packet_bytes == Some(392) =>
+            {
+                Some(Self::CmediaHighRate)
+            }
+            (0x041e, 0x4064 | 0x4068) if nr_rates > 0 => Some(Self::CreativeHalfRate),
+            (0x0b0e, 0x030b | 0x030c) if nr_rates != 1 => Some(Self::JabraFixed48k),
+            _ => None,
+        }
+    }
+
+    /// The corrected table, from the ranges the descriptor's own table gave.
+    pub(super) fn correct(
+        self,
+        ranges: &[SamplingFrequencySubrange],
+    ) -> Vec<SamplingFrequencySubrange> {
+        let fixed = |rate| SamplingFrequencySubrange {
+            min: rate,
+            max: rate,
+            res: 0,
+        };
+        let relabel = |from: u32, to: u32| {
+            ranges
+                .iter()
+                .map(|range| {
+                    if range.min == from && range.max == from {
+                        fixed(to)
+                    } else {
+                        *range
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let corrected = match self {
+            Self::CmediaHighRate => relabel(48_000, 96_000),
+            Self::CreativeHalfRate => relabel(16_000, 8_000),
+            Self::JabraFixed48k => vec![fixed(48_000)],
+        };
+        if corrected != ranges {
+            log_info!(
+                "[USB] UAC1 rate table correction {self:?}: {} -> {}",
+                format_sampling_frequency_ranges(ranges),
+                format_sampling_frequency_ranges(&corrected),
+            );
+        }
+        corrected
+    }
+}
+
+/// Whether a UAC1 rate correction can apply to this device at all, for the
+/// descriptor-only exclusion certificate, which reads the raw tables.
+pub(super) fn uac1_rate_corrections_possible(source_backed: bool, usb_id: (u16, u16)) -> bool {
+    source_backed
+        && matches!(
+            usb_id,
+            (0x0d8c, 0x0201 | 0x0102 | 0x0078)
+                | (0x0ccd, 0x00b1)
+                | (0x041e, 0x4064 | 0x4068)
+                | (0x0b0e, 0x030b | 0x030c)
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const FOCUSRITE: Option<(u16, u16)> = Some((0x1235, 0x8211));
+
+    fn table(rates: &[u32]) -> Vec<SamplingFrequencySubrange> {
+        rates
+            .iter()
+            .map(|&rate| SamplingFrequencySubrange {
+                min: rate,
+                max: rate,
+                res: 0,
+            })
+            .collect()
+    }
+
+    /// A UAC1 Type I format descriptor with `rates` (bSamFreqType 0 when empty:
+    /// a continuous 8-48 kHz range).
+    fn uac1_extra(rates: &[u32]) -> Vec<u8> {
+        let mut format = vec![0, 0x24, 2, 1, 2, 2, 16, rates.len() as u8];
+        if rates.is_empty() {
+            format.extend([0x40, 0x1f, 0, 0x80, 0xbb, 0]);
+        }
+        for rate in rates {
+            format.extend(&rate.to_le_bytes()[..3]);
+        }
+        format[0] = format.len() as u8;
+        let mut extra = vec![7, 0x24, 1, 1, 1, 1, 0];
+        extra.extend(format);
+        extra
+    }
+
+    // DESC2-5: Linux's UAC1 rate-table corrections
+    // (references/linux/sound/usb/format.c:234-248, 266-272), SourceBacked.
+    #[test]
+    fn uac1_rate_table_corrections_match_linux_exactly() {
+        let correct = |id, alternate, packet, rates: &[u32]| {
+            Uac1RateCorrection::for_alternate(true, Some(id), alternate, packet, &uac1_extra(rates))
+                .map(|rule| rule.correct(&table(rates)))
+        };
+        // C-Media CM6501 / CM6206 / Ozone Z90 and 0ccd:00b1: alt 5, 392-byte
+        // packets, one 48 kHz rate is 96 kHz.
+        for id in [
+            (0x0d8c, 0x0201),
+            (0x0d8c, 0x0102),
+            (0x0d8c, 0x0078),
+            (0x0ccd, 0x00b1),
+        ] {
+            assert_eq!(
+                correct(id, 5, Some(392), &[48_000]),
+                Some(table(&[96_000])),
+                "{id:04x?}"
+            );
+            assert_eq!(correct(id, 4, Some(392), &[48_000]), None);
+            assert_eq!(correct(id, 5, Some(288), &[48_000]), None);
+            assert_eq!(correct(id, 5, Some(392), &[44_100, 48_000]), None);
+            assert_eq!(correct(id, 5, Some(392), &[44_100]), Some(table(&[44_100])));
+        }
+        assert_eq!(correct((0x0d8c, 0x0203), 5, Some(392), &[48_000]), None);
+        // Creative VF0420 / VF0470: 16 kHz is 8 kHz.
+        for id in [(0x041e, 0x4064), (0x041e, 0x4068)] {
+            assert_eq!(
+                correct(id, 1, None, &[16_000, 48_000]),
+                Some(table(&[8_000, 48_000]))
+            );
+            assert_eq!(correct(id, 1, None, &[]), None);
+        }
+        // Jabra Evolve 65: any table that is not one rate is 48 kHz only.
+        let continuous = vec![SamplingFrequencySubrange {
+            min: 8_000,
+            max: 48_000,
+            res: 1,
+        }];
+        for id in [(0x0b0e, 0x030b), (0x0b0e, 0x030c)] {
+            assert_eq!(
+                correct(id, 1, None, &[16_000, 44_100, 48_000]),
+                Some(table(&[48_000]))
+            );
+            assert_eq!(correct(id, 1, None, &[16_000]), None);
+            assert_eq!(
+                Uac1RateCorrection::for_alternate(true, Some(id), 1, None, &uac1_extra(&[]))
+                    .map(|rule| rule.correct(&continuous)),
+                Some(table(&[48_000]))
+            );
+        }
+        // Default policy: nothing applies.
+        assert_eq!(
+            Uac1RateCorrection::for_alternate(
+                false,
+                Some((0x0b0e, 0x030b)),
+                1,
+                None,
+                &uac1_extra(&[16_000, 48_000])
+            ),
+            None
+        );
+    }
 
     // DESC2-3: Line 6 Helix/HX/Pod Go and the RØDECaster Pro do not answer
     // the UAC2 sampling-frequency RANGE request; Linux then uses a fixed

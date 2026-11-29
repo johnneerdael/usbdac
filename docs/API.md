@@ -440,7 +440,9 @@ next standard depth that fits its subslot, as Linux sizes the format from
 bit-perfect (`BitPerfectBlocker::FormatChanged`), because the DAC does not
 receive the low bits written. An alternate with every requested bit always
 ranks ahead of such an alternate. A `bBitResolution` larger than the subslot is
-read as the full subslot. DoP still needs an alternate of exactly the carrier
+read as the full subslot. This applies to UAC 1.0, 2.0 and full UAC 3.0 (ADC3)
+alternates alike; an ADC3 alternate with `bmFormats` 0 is played as PCM, as a
+UAC 2.0 one is. DoP still needs an alternate of exactly the carrier
 depth. `pcm_bit_depths` lists the alternates' valid bits, not request depths.
 
 `StreamFormat` is what will go on the wire: `sample_rate` (PCM rate, DoP
@@ -725,10 +727,25 @@ For an in-app capture flow and Kotlin and Rust export examples, see
 
 ### Descriptor parsing
 
-`usbdac_core::descriptors` exposes the UAC 1.0, 2.0 and 3.0 descriptor parsers the
-transport uses (`AudioControlParser`, `AudioStreamingParser`, `DescriptorIter`,
-`parse_*` functions and the descriptor types). They work on byte slices and need
-no device. They are lower level than the rest and may change before 1.0.
+`usbdac_core::descriptors` exposes UAC 1.0, 2.0 and 3.0 descriptor parsers
+(`AudioControlParser`, `AudioStreamingParser`, `DescriptorIter`, `parse_*`
+functions and the descriptor types). They work on byte slices and need no device.
+They are lower level than the rest and may change before 1.0; the transport
+parses AudioStreaming descriptors with its own code.
+
+A descriptor does not say whether it is UAC 1.0 or 2.0, so the AudioStreaming
+decoders tell the layouts apart by `bLength`: a Format Type I or III under 11
+bytes, a Format Type II of 8 bytes and a class-specific endpoint descriptor of 8
+bytes or more are UAC 2.0, longer ones UAC 1.0. `FormatTypeI.sample_rates` is the
+UAC 1.0 table (`[lower, upper]` when continuous) and empty for UAC 2.0, whose rates
+come from the clock. `AsInterfaceGeneralV2` cannot hold a UAC 2.0 AS_GENERAL, so
+`parse_as_general`, `parse_as_general_v2`, `parse_as_interface_general` and
+`parse_as_general_descriptor` are deprecated: use `parse_uac1_as_general`
+(`AsInterfaceGeneralV1`) or `parse_uac2_as_general` (`Uac2AsGeneral`) when the
+interface protocol is known. `EndpointSpecific.b_endpoint_address` holds the
+descriptor subtype (the descriptor has no address), and `pitch_control`,
+`data_overrun_control` and `data_underrun_control` read reserved bits; all four
+are deprecated.
 
 ### Capture, duplex and routing
 
@@ -767,7 +784,10 @@ capture.rate_verified() -> bool              // false in the rate-unverified tie
 - `ChannelMap` is the ordered channel identity (`ChannelPosition`) from the
   descriptors: the terminal's channel configuration for UAC 1.0, the AS channel
   cluster for UAC 2.0, the high-capability cluster for UAC 3.0. Unnamed channels keep
-  their zero-based wire index. Nothing is reordered.
+  their zero-based wire index. Nothing is reordered. A descriptor mask with more bits
+  set than channels labels the first set bits, and reserved bits name nothing, as
+  Linux's `convert_chmap` reads it; the public `ChannelMap::uac1`/`uac2`
+  constructors stay strict.
 - `CaptureStats` keeps the causes of missing input apart: `missing_frames` and the
   failed, short, empty and malformed packet counters describe the bus,
   `overrun_frames` is audio dropped because the reader was too slow,

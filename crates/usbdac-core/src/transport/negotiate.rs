@@ -548,6 +548,21 @@ fn descriptor_shape_absent(claimed: &ClaimedHandle, format: PlaybackFormat, spee
     if certificate_format(format).is_none() {
         return false;
     }
+    // DESC2-5: the certificate reads the raw UAC1 tables, so it proves nothing
+    // on a device whose tables Linux corrects (`Uac1RateCorrection`).
+    if claimed
+        .handle
+        .device()
+        .device_descriptor()
+        .map_or(true, |descriptor| {
+            super::rate_filters::uac1_rate_corrections_possible(
+                settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked,
+                (descriptor.vendor_id(), descriptor.product_id()),
+            )
+        })
+    {
+        return false;
+    }
     let Ok(config) = claimed.handle.device().active_config_descriptor() else {
         return false;
     };

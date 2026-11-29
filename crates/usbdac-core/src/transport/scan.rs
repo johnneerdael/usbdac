@@ -10,8 +10,10 @@ fn type_i_pcm_tag(tag: u16) -> bool {
     )
 }
 
-/// Descriptor possibilities do not select a live numeric decoder. Reject equal-geometry
-/// signed32/float32 ambiguity until a protocol-backed active-format control is implemented.
+/// Descriptor possibilities do not select a live numeric decoder: a signed32 and
+/// float32 reading of the same geometry cannot be told apart on the wire (the
+/// UAC2 Audio Data Format control is GET-only, `uac2_audio20.txt:6456-6468`).
+/// See [`resolve_type_i_ambiguity`] for how such an alternate is used.
 pub(super) fn ambiguous_type_i_pcm(bits: Option<u32>, slot: u8, depth: u8) -> bool {
     let Some(bits) = bits else {
         return false;
@@ -20,6 +22,24 @@ pub(super) fn ambiguous_type_i_pcm(bits: Option<u32>, slot: u8, depth: u8) -> bo
     let unsigned = bits & 2 != 0 && slot == 1 && depth == 8;
     let float = bits & 4 != 0 && slot == 4 && depth == 32;
     u8::from(signed) + u8::from(unsigned) + u8::from(float) > 1
+}
+
+/// DESC-7 / FMT-7: an alternate whose bmFormats offers PCM and IEEE_FLOAT at
+/// the same 4-byte/32-bit geometry keeps its integer reading. Linux adds both
+/// `S32_LE` and `FLOAT_LE` to it (`references/linux/sound/usb/format.c:127-128`,
+/// `146-147`); signed PCM is the reading every such device accepts, so the
+/// alternate plays integer PCM, and the float bit is withheld because no
+/// request can select the float decoder. Only signed32/float32 can collide
+/// (`ambiguous_type_i_pcm`), so only the float bit is ever cleared.
+pub(super) fn resolve_type_i_ambiguity(bits: u32, slot: u8, depth: u8) -> u32 {
+    if ambiguous_type_i_pcm(Some(bits), slot, depth) {
+        dev_eprintln!(
+            "[USB] bmFormats {bits:#x} offers PCM and IEEE_FLOAT at {slot}/{depth}; using signed PCM, as Linux offers S32_LE"
+        );
+        bits & !4
+    } else {
+        bits
+    }
 }
 
 /// Read-only preflight: base AudioControl/playback claims are already held.
@@ -253,9 +273,27 @@ struct ImplicitSourceCandidate {
     standard_pcm: bool,
 }
 
-/// Audio IADs are authoritative function membership; no adjacency heuristic.
+/// UAC2 audio functions as `(AudioControl interface, member interfaces)`.
+/// Audio IADs are authoritative function membership, as Linux uses them
+/// (DESC-8, `references/linux/sound/usb/card.c:397-441`):
+/// - The USB core gives an interface the IAD whose range holds it with no
+///   class, subclass or protocol check (`drivers/usb/core/message.c`
+///   `find_iad`, outside the snapshot), and Linux takes the AudioControl
+///   interface's association (`card.c:399-400`). So an IAD holding exactly one
+///   UAC2 AudioControl interface (alt 0, protocol 0x20) is that interface's
+///   function whatever its own subclass and protocol say.
+/// - "Firmware writers cannot count to three": when no IAD holds the
+///   AudioControl interface, Linux takes the IAD of the next interface if it
+///   is class AUDIO, protocol 0x20 (the NuForce UDH-100, `card.c:402-415`),
+///   and the function is the control interface plus that IAD's range.
+/// - An IAD of class AUDIO, subclass 0, protocol 0x20 that holds no UAC2
+///   control interface is kept with its first interface as the control, as
+///   before; callers still check that it is one.
+///
+/// No other adjacency heuristic is used.
 pub(super) fn audio_functions(raw: &[u8]) -> Vec<(u8, Vec<u8>)> {
-    let mut result = Vec::new();
+    let mut iads = Vec::new();
+    let mut controls = Vec::new();
     let mut offset = 0;
     while offset + 2 <= raw.len() {
         let len = usize::from(raw[offset]);
@@ -263,14 +301,57 @@ pub(super) fn audio_functions(raw: &[u8]) -> Vec<(u8, Vec<u8>)> {
             break;
         }
         let d = &raw[offset..offset + len];
-        if d[1] == 0x0b && len >= 8 && d[4] == USB_CLASS_AUDIO && d[5] == 0 && d[6] == 0x20 {
-            let first = d[2];
-            let count = d[3];
+        if d[1] == 0x0b && len >= 8 {
+            let (first, count) = (d[2], d[3]);
             if count > 0 && u16::from(first) + u16::from(count) <= 256 {
-                result.push((first, (0..count).map(|n| first + n).collect()));
+                iads.push((first, count, [d[4], d[5], d[6]]));
             }
+        } else if d[1] == 4
+            && len >= 9
+            && d[3] == 0
+            && d[5] == USB_CLASS_AUDIO
+            && d[6] == USB_SUBCLASS_AUDIOCONTROL
+            && d[7] == 0x20
+        {
+            controls.push(d[2]);
         }
         offset += len;
+    }
+    let holds = |first: u8, count: u8, interface: u8| {
+        interface >= first && u16::from(interface) < u16::from(first) + u16::from(count)
+    };
+    let mut result = Vec::new();
+    for &(first, count, function) in &iads {
+        let ids: Vec<u8> = (0..count).map(|n| first + n).collect();
+        let held: Vec<u8> = controls
+            .iter()
+            .copied()
+            .filter(|&control| holds(first, count, control))
+            .collect();
+        let exact = function == [USB_CLASS_AUDIO, 0, 0x20];
+        if let [control] = held.as_slice() {
+            if !exact {
+                dev_eprintln!(
+                    "[USB] IAD {first}+{count} declares {:02x}/{:02x}/{:02x}; using it for UAC2 AudioControl interface {control}, as Linux does",
+                    function[0], function[1], function[2]
+                );
+            }
+            result.push((*control, ids));
+        } else if held.is_empty()
+            && function[0] == USB_CLASS_AUDIO
+            && function[2] == 0x20
+            && first > 0
+            && controls.contains(&(first - 1))
+            && !iads.iter().any(|&(f, c, _)| holds(f, c, first - 1))
+        {
+            dev_eprintln!(
+                "[USB] IAD {first}+{count} starts one past AudioControl interface {}; associating them, as Linux does for the NuForce UDH-100",
+                first - 1
+            );
+            result.push((first - 1, std::iter::once(first - 1).chain(ids).collect()));
+        } else if exact {
+            result.push((first, ids));
+        }
     }
     result
 }
@@ -869,18 +950,33 @@ pub(super) fn validate_registration_handoff(
 /// the v2/v3 RANGE parser (references/linux/sound/usb/format.c:421-480).
 /// None when a rule leaves none of the clock's rates, so the alternate is not
 /// offered: an empty list would otherwise read as "no rate information".
+/// A UAC1 table takes Linux's v1 device corrections instead (DESC2-5,
+/// `Uac1RateCorrection`, format.c:234-248, 266-272); `max_packet_bytes` is
+/// the alternate's first endpoint's wMaxPacketSize.
 fn alternate_rate_ranges(
     usb_id: Option<(u16, u16)>,
     is_uac1: bool,
     alternate: u8,
     alt_count: usize,
     extra: &[u8],
+    max_packet_bytes: Option<u16>,
     ranges: Vec<SamplingFrequencySubrange>,
 ) -> Option<Vec<SamplingFrequencySubrange>> {
-    if is_uac1 || ranges.is_empty() {
-        return Some(ranges);
-    }
     let source_backed = settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked;
+    if is_uac1 {
+        return Some(
+            match super::rate_filters::Uac1RateCorrection::for_alternate(
+                source_backed,
+                usb_id,
+                alternate,
+                max_packet_bytes,
+                extra,
+            ) {
+                Some(correction) => correction.correct(&ranges),
+                None => ranges,
+            },
+        );
+    }
     let Some(rule) = super::rate_filters::AlternateRateRule::for_alternate(
         source_backed,
         usb_id,
@@ -890,6 +986,13 @@ fn alternate_rate_ranges(
     ) else {
         return Some(ranges);
     };
+    // DESC2-4: an empty list is "no rate information" and stays so, except on
+    // an alternate the rule gives no rate at all, which Linux never offers
+    // (format.c:448-466); the requested rate is checked at selection
+    // (`alternate_rule_refuses_rate`).
+    if ranges.is_empty() {
+        return (!rule.admits_no_rate()).then_some(ranges);
+    }
     let filtered = super::rate_filters::filter_alternate_rates(&ranges, |rate| rule.allows(rate));
     log_info!(
         "[USB] Alternate {} rate rule {:?}: {} -> {}",
@@ -899,6 +1002,55 @@ fn alternate_rate_ranges(
         format_sampling_frequency_ranges(&filtered),
     );
     (!filtered.is_empty()).then_some(filtered)
+}
+
+/// DESC2-4: whether a per-alternate rate rule refuses `rate` on an alternate
+/// whose clock RANGE gave no ranges (an empty or unreadable reply). Linux runs
+/// the rules for every audioformat it builds (format.c:448-466) and offers no
+/// alternate whose RANGE read failed (format.c:653), and the PreSonus Studio
+/// "will hang refusing to do any further audio I/O" on another rate
+/// (format.c:280-284), so selection checks the requested rate itself, as
+/// capture does (`capture_stream::retain_capture_alternate_rates`).
+fn alternate_rule_refuses_rate(
+    usb_id: Option<(u16, u16)>,
+    is_uac1: bool,
+    alternate: u8,
+    alt_count: usize,
+    extra: &[u8],
+    rate: u32,
+) -> bool {
+    !is_uac1
+        && super::rate_filters::AlternateRateRule::for_alternate(
+            settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked,
+            usb_id,
+            alternate,
+            alt_count,
+            extra,
+        )
+        .is_some_and(|rule| !rule.allows(rate))
+}
+
+/// DESC2-4: the standard implicit-feedback grid (one clock RANGE shared by
+/// every alternate on the terminal) with this alternate's rate rule applied,
+/// as Linux applies it per audioformat (format.c:448-466). Empty when the
+/// rule leaves no rate, so the alternate gets no implicit route.
+fn standard_grid_alternate_ranges(
+    usb_id: Option<(u16, u16)>,
+    alternate: u8,
+    alt_count: usize,
+    extra: &[u8],
+    grid: &[SamplingFrequencySubrange],
+) -> Vec<SamplingFrequencySubrange> {
+    alternate_rate_ranges(
+        usb_id,
+        false,
+        alternate,
+        alt_count,
+        extra,
+        None,
+        grid.to_vec(),
+    )
+    .unwrap_or_default()
 }
 
 /// Clock-derived rate ranges, queried once per (interface, terminal) in a
@@ -1225,6 +1377,10 @@ pub(super) fn build_usb_capability_model(
                 descriptor.setting_number(),
                 interface.descriptors().count(),
                 descriptor.extra(),
+                descriptor
+                    .endpoint_descriptors()
+                    .next()
+                    .map(|endpoint| endpoint.max_packet_size()),
                 sample_rate_ranges,
             ) else {
                 continue;
@@ -1326,6 +1482,14 @@ pub(super) fn build_usb_capability_model(
                             (!ranges.is_empty()).then_some((clock, ranges))
                         });
                     let plan = grid.as_ref().map(|(clock, ranges)| {
+                        // DESC2-4: the shared grid takes this alternate's rule.
+                        let ranges = standard_grid_alternate_ranges(
+                            usb_id,
+                            descriptor.setting_number(),
+                            interface.descriptors().count(),
+                            descriptor.extra(),
+                            ranges,
+                        );
                         standard_implicit_routes(
                             &implicit_sources,
                             &config_descriptor,
@@ -1334,7 +1498,7 @@ pub(super) fn build_usb_capability_model(
                             &endpoint,
                             &stream_format,
                             clock,
-                            ranges,
+                            &ranges,
                             max_packet_bytes,
                             service_interval_us,
                         )
@@ -1895,6 +2059,7 @@ pub(super) fn select_stream_candidates(
         implicit_source_inventory(&config_descriptor, handle, speed, Some(claimed_interfaces));
     let mut refused_unsynchronized = false;
     let mut refused_claim = None;
+    let mut interval_refusal: Option<String> = None;
     let allow_unsynchronized_async = settings().allow_unsynchronized_async();
     let mut candidates = Vec::new();
     let prefer_padded_24bit_transport = settings().prefer_padded_24bit();
@@ -2003,6 +2168,10 @@ pub(super) fn select_stream_candidates(
                 descriptor.setting_number(),
                 interface.descriptors().count(),
                 descriptor.extra(),
+                descriptor
+                    .endpoint_descriptors()
+                    .next()
+                    .map(|endpoint| endpoint.max_packet_size()),
                 sample_rate_ranges,
             ) else {
                 continue;
@@ -2027,6 +2196,28 @@ pub(super) fn select_stream_candidates(
                     effective_sample_rate,
                 )
             {
+                continue;
+            }
+
+            // DESC2-4: with no RANGE to filter, the rule is applied to the
+            // requested rate, so an unreadable RANGE never lets a rate the
+            // rule forbids reach the clock.
+            if sample_rate_ranges.is_empty()
+                && alternate_rule_refuses_rate(
+                    usb_id,
+                    stream_format.is_uac1,
+                    descriptor.setting_number(),
+                    interface.descriptors().count(),
+                    descriptor.extra(),
+                    effective_sample_rate,
+                )
+            {
+                dev_eprintln!(
+                    "USB direct skipping interface {} alt {}: its rate rule excludes {} Hz",
+                    descriptor.interface_number(),
+                    descriptor.setting_number(),
+                    effective_sample_rate
+                );
                 continue;
             }
 
@@ -2059,6 +2250,18 @@ pub(super) fn select_stream_candidates(
                         descriptor.interface_number(),
                         descriptor.setting_number(),
                     );
+                    // DESC-3: a documented usbfs limit; report it if nothing
+                    // else can carry the stream.
+                    interval_refusal =
+                        usbfs_interval_refusal(speed, endpoint.address(), 0, 0, 0, 0)
+                            .map(|reason| {
+                                format!(
+                                    "interface {} alt {}: {reason}",
+                                    descriptor.interface_number(),
+                                    descriptor.setting_number()
+                                )
+                            })
+                            .or(interval_refusal);
                     continue;
                 }
 
@@ -2175,6 +2378,22 @@ pub(super) fn select_stream_candidates(
                 );
 
                 if bytes_per_frame == 0 || max_packet_bytes < required_max_packet_bytes {
+                    // DESC-3: say so when only usbfs's bInterval schedule
+                    // keeps this endpoint from carrying the stream.
+                    if let Some(reason) = usbfs_interval_refusal(
+                        speed,
+                        endpoint.address(),
+                        endpoint.interval(),
+                        max_packet_bytes,
+                        effective_sample_rate,
+                        bytes_per_frame,
+                    ) {
+                        interval_refusal = Some(format!(
+                            "interface {} alt {}: {reason}",
+                            descriptor.interface_number(),
+                            descriptor.setting_number()
+                        ));
+                    }
                     continue;
                 }
                 if let Some(source) = implicit_feedback {
@@ -2323,10 +2542,16 @@ pub(super) fn select_stream_candidates(
             label_rate, playback_format.bit_depth, playback_format.channels
         )));
     }
-    Err(SelectError::NoMatch(format!(
-        "No isochronous OUT endpoint can carry {} / {}-bit / {} ch",
-        label_rate, playback_format.bit_depth, playback_format.channels
-    )))
+    Err(SelectError::NoMatch(match interval_refusal {
+        Some(reason) => format!(
+            "No isochronous OUT endpoint can carry {} / {}-bit / {} ch; {reason}",
+            label_rate, playback_format.bit_depth, playback_format.channels
+        ),
+        None => format!(
+            "No isochronous OUT endpoint can carry {} / {}-bit / {} ch",
+            label_rate, playback_format.bit_depth, playback_format.channels
+        ),
+    }))
 }
 
 /// Log every descriptor-level endpoint that *could* be a UAC2 feedback source,
@@ -2910,6 +3135,51 @@ pub(super) fn effective_iso_packet_bytes(raw_max_packet_size: u16, speed: Speed)
     base_bytes.saturating_mul(transactions)
 }
 
+/// DESC-3: why an isochronous OUT endpoint's bInterval keeps it from carrying
+/// the stream, when that is the reason, as a refusal a user can act on.
+///
+/// Linux's in-kernel driver ignores bInterval at full speed and outside 1..=4
+/// at high speed and services every frame or microframe
+/// (`snd_usb_parse_datainterval`, `references/linux/sound/usb/helper.c:107-121`),
+/// because it sets `urb->interval` itself. Through usbfs the kernel schedules
+/// an isochronous URB at `1 << (bInterval - 1)` frames of its own parsed copy
+/// of bInterval (`drivers/usb/core/devio.c`), which it rewrites when out of
+/// range at enumeration (an isochronous 0 becomes 4 at full speed, 8 ms;
+/// `drivers/usb/core/config.c`; both outside the snapshot). A user-space
+/// driver cannot do what Linux does, so `service_interval_micros` uses what
+/// usbfs schedules (`docs/design/alsa-parity.md`, "Endpoint bInterval through
+/// usbfs"). `None` when bInterval is not the reason (the packet carries the
+/// stream, or would not carry it at Linux's interval either).
+pub(super) fn usbfs_interval_refusal(
+    speed: Speed,
+    endpoint: u8,
+    interval: u8,
+    max_packet_bytes: usize,
+    rate: u32,
+    bytes_per_frame: usize,
+) -> Option<String> {
+    let high = matches!(speed, Speed::High | Speed::Super | Speed::SuperPlus);
+    let linux_us = if high { 125 } else { 1_000 };
+    if interval == 0 {
+        return Some(format!(
+            "endpoint 0x{endpoint:02x} declares bInterval 0, which USB Audio forbids; Linux's in-kernel driver services it every {linux_us} us, but through usbfs the kernel rewrites it at enumeration and schedules it every 8 ms, which a user-space driver cannot change, so it is not used (use the device through Android's own USB audio, or ask the vendor for a firmware fix)"
+        ));
+    }
+    let linux_ignores = if high { interval > 4 } else { interval > 1 };
+    let usbfs_us = service_interval_micros(speed, interval);
+    if !linux_ignores
+        || bytes_per_frame == 0
+        || max_packet_bytes >= required_max_packet_bytes(rate, usbfs_us, bytes_per_frame)
+        || max_packet_bytes < required_max_packet_bytes(rate, linux_us, bytes_per_frame)
+    {
+        return None;
+    }
+    Some(format!(
+        "endpoint 0x{endpoint:02x} declares bInterval {interval}, so usbfs services it every {usbfs_us} us and its {max_packet_bytes}-byte packets cannot carry that much audio; Linux's in-kernel driver ignores this bInterval and services it every {} (helper.c snd_usb_parse_datainterval), which a user-space driver cannot do (use the device through Android's own USB audio, or ask the vendor for a firmware fix)",
+        if high { "125 us" } else { "1 ms" }
+    ))
+}
+
 pub(super) fn service_interval_micros(speed: Speed, interval: u8) -> u32 {
     let exponent = interval.saturating_sub(1).min(15) as u32;
     let multiplier = 1u32 << exponent;
@@ -3177,6 +3447,17 @@ pub(super) fn container_bit_resolution(subslot_size: u8, bit_resolution: u8) -> 
     }
 }
 
+/// The AudioStreaming protocol as Linux reads it (DESC-12): 0x20 (UAC2) and
+/// 0x30 (UAC3) are kept, and every other value is UAC1, as
+/// `snd_usb_parse_audio_interface` assumes "unknown interface protocol %#02x,
+/// assuming v1" (`references/linux/sound/usb/stream.c:1178-1184`).
+pub(super) fn alsa_as_protocol(protocol: u8) -> u8 {
+    match protocol {
+        0x20 | 0x30 => protocol,
+        _ => 0,
+    }
+}
+
 pub(super) fn parse_streaming_extra(
     protocol: u8,
     bytes: &[u8],
@@ -3189,7 +3470,12 @@ pub(super) fn parse_streaming_extra(
     let mut terminal_link = None;
     let mut sample_rate_ranges = Vec::new();
 
-    let is_uac1 = match protocol {
+    if !matches!(protocol, 0x00 | 0x20 | 0x30) {
+        dev_eprintln!(
+            "[USB] unknown AudioStreaming protocol {protocol:#04x}; assuming UAC1, as Linux does"
+        );
+    }
+    let is_uac1 = match alsa_as_protocol(protocol) {
         0x00 => true,
         0x20 => false,
         _ => return None,
@@ -3294,9 +3580,8 @@ pub(super) fn parse_streaming_extra(
         container_bit_resolution(subslot_size, bit_resolution?)
     };
 
-    if ambiguous_type_i_pcm(uac2_formats, subslot_size, bit_resolution) {
-        return None;
-    }
+    let uac2_formats =
+        uac2_formats.map(|bits| resolve_type_i_ambiguity(bits, subslot_size, bit_resolution));
 
     Some(StreamingInterfaceFormat {
         format_tag,
@@ -3843,6 +4128,54 @@ mod implicit_discovery_tests {
         assert!(audio_functions(&[8, 0x0b, 255, 2, 1, 0, 0x20, 0]).is_empty());
         assert!(audio_functions(&[8, 0x0b, 4, 3, 1, 0, 0, 0]).is_empty());
     }
+
+    fn interface(number: u8, subclass: u8, protocol: u8) -> [u8; 9] {
+        [9, 4, number, 0, 0, 1, subclass, protocol, 0]
+    }
+
+    // DESC-8: the USB core gives an interface the IAD whose range holds it with
+    // no class, subclass or protocol check (drivers/usb/core/message.c
+    // find_iad, outside the snapshot), and Linux takes the AudioControl
+    // interface's association as its function (card.c:399-400).
+    #[test]
+    fn a_sloppy_iad_holding_a_uac2_control_interface_is_its_function() {
+        for (subclass, protocol) in [(1, 0), (0, 0), (2, 0x20), (0, 0x10)] {
+            let mut raw = vec![8, 0x0b, 0, 2, 1, subclass, protocol, 0];
+            raw.extend(interface(0, 1, 0x20));
+            raw.extend(interface(1, 2, 0x20));
+            assert_eq!(
+                audio_functions(&raw),
+                vec![(0, vec![0, 1])],
+                "IAD {subclass}/{protocol:#x}"
+            );
+        }
+        // An IAD holding no UAC2 control interface still needs 1/0/0x20.
+        let mut raw = vec![8, 0x0b, 0, 2, 1, 1, 0, 0];
+        raw.extend(interface(0, 1, 0x00));
+        raw.extend(interface(1, 2, 0x00));
+        assert!(audio_functions(&raw).is_empty());
+        let mut raw = vec![8, 0x0b, 0, 2, 1, 0, 0x30, 0];
+        raw.extend(interface(0, 1, 0x30));
+        raw.extend(interface(1, 2, 0x30));
+        assert!(audio_functions(&raw).is_empty());
+    }
+
+    // DESC-8: "Firmware writers cannot count to three. So to find the IAD on
+    // the NuForce UDH-100, also check the next interface" (card.c:402-415):
+    // a UAC2 control interface no IAD holds takes the audio IAD (class AUDIO,
+    // protocol 0x20) that starts at the next interface.
+    #[test]
+    fn a_nuforce_iad_one_past_the_control_interface_is_its_function() {
+        let mut raw = interface(0, 1, 0x20).to_vec();
+        raw.extend([8, 0x0b, 1, 2, 1, 0, 0x20, 0]);
+        raw.extend(interface(1, 2, 0x20));
+        raw.extend(interface(2, 2, 0x20));
+        assert_eq!(audio_functions(&raw), vec![(0, vec![0, 1, 2])]);
+        // Not when the control interface already has an IAD of its own.
+        let mut owned = vec![8, 0x0b, 0, 1, 1, 0, 0x20, 0];
+        owned.extend(raw);
+        assert_eq!(audio_functions(&owned), vec![(0, vec![0]), (1, vec![1, 2])]);
+    }
 }
 
 #[cfg(test)]
@@ -4363,7 +4696,7 @@ mod rate_cache_tests {
         let presonus = Some((0x194f, 0x010c));
         // VerifiedOnly (the default): the clock's list is kept.
         assert_eq!(
-            alternate_rate_ranges(presonus, false, 2, 4, &[], clock.clone()),
+            alternate_rate_ranges(presonus, false, 2, 4, &[], None, clock.clone()),
             Some(clock.clone())
         );
         crate::settings::install(crate::settings::Settings::for_device(
@@ -4374,22 +4707,187 @@ mod rate_cache_tests {
             &DeviceInfo::new(0x194f, 0x010c, "Studio 1810c"),
         ));
         assert_eq!(
-            alternate_rate_ranges(presonus, false, 2, 4, &[], clock.clone()),
+            alternate_rate_ranges(presonus, false, 2, 4, &[], None, clock.clone()),
             Some(rates(&[88_200, 96_000]))
         );
         // Alt 3 carries none of these rates: the alternate is not offered.
         assert_eq!(
-            alternate_rate_ranges(presonus, false, 3, 4, &[], clock.clone()),
+            alternate_rate_ranges(presonus, false, 3, 4, &[], None, clock.clone()),
             None
         );
         // UAC1 tables and an empty "no information" list are left alone.
         assert_eq!(
-            alternate_rate_ranges(presonus, true, 3, 4, &[], clock.clone()),
+            alternate_rate_ranges(presonus, true, 3, 4, &[], None, clock.clone()),
             Some(clock)
         );
         assert_eq!(
-            alternate_rate_ranges(presonus, false, 3, 4, &[], Vec::new()),
+            alternate_rate_ranges(presonus, false, 3, 4, &[], None, Vec::new()),
             Some(Vec::new())
+        );
+    }
+
+    // DESC-3: an endpoint refused because of its bInterval says why, and what
+    // Linux does instead (helper.c:107-121), since usbfs schedules the
+    // kernel's own copy of bInterval (devio.c, config.c; outside the
+    // snapshot) and user space cannot service it as Linux's driver does.
+    #[test]
+    fn binterval_refusals_name_the_usbfs_limit() {
+        let zero = usbfs_interval_refusal(Speed::Full, 0x01, 0, 196, 48_000, 4).unwrap();
+        assert!(zero.contains("bInterval 0"), "{zero}");
+        assert!(zero.contains("Linux"), "{zero}");
+        assert!(zero.contains("usbfs"), "{zero}");
+        // Full speed, bInterval 4: 8 ms needs 1536 bytes; 196 fit 1 ms.
+        let slow = usbfs_interval_refusal(Speed::Full, 0x01, 4, 196, 48_000, 4).unwrap();
+        assert!(
+            slow.contains("bInterval 4") && slow.contains("8000 us"),
+            "{slow}"
+        );
+        assert!(slow.contains("1 ms"), "{slow}");
+        // Not the reason when the packet would not fit 1 ms either, or fits.
+        assert_eq!(
+            usbfs_interval_refusal(Speed::Full, 0x01, 4, 100, 48_000, 4),
+            None
+        );
+        assert_eq!(
+            usbfs_interval_refusal(Speed::Full, 0x01, 1, 100, 48_000, 4),
+            None
+        );
+        assert_eq!(
+            usbfs_interval_refusal(Speed::Full, 0x01, 4, 1536, 48_000, 4),
+            None
+        );
+        // High speed: Linux uses bInterval - 1 for 1..=4 only, 125 us otherwise.
+        assert_eq!(
+            usbfs_interval_refusal(Speed::High, 0x01, 4, 196, 48_000, 4),
+            None
+        );
+        let high = usbfs_interval_refusal(Speed::High, 0x01, 6, 100, 48_000, 4).unwrap();
+        assert!(
+            high.contains("bInterval 6") && high.contains("125 us"),
+            "{high}"
+        );
+    }
+
+    // DESC2-4: the per-alternate rule also runs when the clock's RANGE is
+    // empty or unreadable, on the requested rate, as capture does; and on the
+    // standard implicit-feedback grid, per alternate. Linux runs the rules for
+    // every audioformat (format.c:448-466) and offers no alternate whose
+    // RANGE read failed (format.c:653); PreSonus notes that another rate
+    // "will hang refusing to do any further audio I/O" (format.c:280-284).
+    #[test]
+    fn rate_rules_apply_on_an_empty_range_and_the_implicit_grid() {
+        use crate::{DacConfig, DeviceInfo, QuirkPolicy};
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        let presonus = Some((0x194f, 0x010c));
+        let grid = rates(&[44_100, 48_000, 88_200, 96_000, 176_400, 192_000]);
+        // Default policy: nothing is filtered or refused.
+        assert!(!alternate_rule_refuses_rate(
+            presonus,
+            false,
+            2,
+            4,
+            &[],
+            48_000
+        ));
+        assert_eq!(
+            standard_grid_alternate_ranges(presonus, 2, 4, &[], &grid),
+            grid
+        );
+        crate::settings::install(crate::settings::Settings::for_device(
+            DacConfig {
+                quirk_policy: QuirkPolicy::SourceBacked,
+                ..DacConfig::default()
+            },
+            &DeviceInfo::new(0x194f, 0x010c, "Studio 1810c"),
+        ));
+        // Empty RANGE: the requested rate is checked against the rule.
+        assert!(alternate_rule_refuses_rate(
+            presonus,
+            false,
+            2,
+            4,
+            &[],
+            48_000
+        ));
+        assert!(!alternate_rule_refuses_rate(
+            presonus,
+            false,
+            2,
+            4,
+            &[],
+            96_000
+        ));
+        assert!(!alternate_rule_refuses_rate(
+            presonus,
+            true,
+            2,
+            4,
+            &[],
+            48_000
+        ));
+        assert!(!alternate_rule_refuses_rate(
+            Some((0x194f, 0x0100)),
+            false,
+            2,
+            4,
+            &[],
+            48_000
+        ));
+        // An alternate the rule leaves with no rate at all is not offered.
+        assert_eq!(
+            alternate_rate_ranges(presonus, false, 4, 5, &[], None, Vec::new()),
+            None
+        );
+        // The implicit grid is filtered per alternate.
+        assert_eq!(
+            standard_grid_alternate_ranges(presonus, 2, 4, &[], &grid),
+            rates(&[88_200, 96_000])
+        );
+        assert!(standard_grid_alternate_ranges(presonus, 4, 5, &[], &grid).is_empty());
+    }
+
+    // DESC2-5: Linux corrects these UAC1 rate tables where it builds them
+    // (format.c:234-248, 266-272); SourceBacked only.
+    #[test]
+    fn uac1_rate_table_corrections_apply_to_the_alternate_under_source_backed() {
+        use crate::{DacConfig, DeviceInfo, QuirkPolicy};
+        let context = super::super::context::SessionContext::unregistered();
+        let _entered = context.enter();
+        let jabra = Some((0x0b0e, 0x030b));
+        let table = rates(&[16_000, 44_100, 48_000]);
+        let mut extra = vec![7, 0x24, 1, 1, 1, 1, 0];
+        extra.extend([17, 0x24, 2, 1, 2, 2, 16, 3]);
+        for rate in [16_000u32, 44_100, 48_000] {
+            extra.extend(&rate.to_le_bytes()[..3]);
+        }
+        assert_eq!(
+            alternate_rate_ranges(jabra, true, 1, 2, &extra, Some(196), table.clone()),
+            Some(table.clone())
+        );
+        crate::settings::install(crate::settings::Settings::for_device(
+            DacConfig {
+                quirk_policy: QuirkPolicy::SourceBacked,
+                ..DacConfig::default()
+            },
+            &DeviceInfo::new(0x0b0e, 0x030b, "Jabra EVOLVE 65"),
+        ));
+        assert_eq!(
+            alternate_rate_ranges(jabra, true, 1, 2, &extra, Some(196), table.clone()),
+            Some(rates(&[48_000]))
+        );
+        // Another device keeps its table.
+        assert_eq!(
+            alternate_rate_ranges(
+                Some((0x0b0e, 0x0300)),
+                true,
+                1,
+                2,
+                &extra,
+                Some(196),
+                table.clone()
+            ),
+            Some(table)
         );
     }
 
@@ -4477,6 +4975,23 @@ mod undefined_format_tests {
                 res: 0
             }]
         );
+    }
+
+    #[test]
+    fn unknown_as_protocol_is_parsed_as_uac1_as_linux_assumes_v1() {
+        // DESC-12: references/linux/sound/usb/stream.c:1178-1184.
+        for protocol in [0x01, 0x10, 0x21, 0xff] {
+            assert_eq!(alsa_as_protocol(protocol), 0, "protocol {protocol:#x}");
+            let parsed = parse_streaming_extra(protocol, &uac1(1)).unwrap();
+            assert!(parsed.is_uac1, "protocol {protocol:#x}");
+            assert_eq!(parsed.format_tag, FORMAT_TAG_PCM);
+            assert_eq!(parsed.sample_rate_ranges.len(), 1);
+        }
+        assert_eq!(alsa_as_protocol(0), 0);
+        assert_eq!(alsa_as_protocol(0x20), 0x20);
+        assert_eq!(alsa_as_protocol(0x30), 0x30);
+        // UAC3 keeps its own parser.
+        assert!(parse_streaming_extra(0x30, &uac1(1)).is_none());
     }
 
     fn pcm(bit_depth: u8) -> PlaybackFormat {

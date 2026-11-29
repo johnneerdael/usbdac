@@ -69,7 +69,11 @@ pub fn parse_as_header(data: &[u8]) -> Result<AsHeader, DescriptorError> {
         return Err(invalid("zero AS cluster ID"));
     }
     let formats = u64::from_le_bytes(d[10..18].try_into().unwrap());
-    if formats == 0 || d[18] == 0 || d[19] == 0 || u16::from(d[19]) > u16::from(d[18]) * 8 {
+    // bmFormats 0 and a bBitResolution wider than bSubslotSize * 8 are decoded
+    // as they are (DESC2-6): Linux plays both (format 0 as PCM,
+    // references/linux/sound/usb/format.c:91-97; the container from the
+    // subslot, 72-75 and 105-130), and the transport reads them that way.
+    if d[18] == 0 || d[19] == 0 {
         return Err(invalid("invalid AS format geometry"));
     }
     Ok(AsHeader {

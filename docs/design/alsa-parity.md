@@ -204,6 +204,29 @@ once, after the call succeeds. Each retry is logged as
 hand-back in `UsbInterfaces.kt` uses Android's `setInterface` and does not
 retry.
 
+### Endpoint bInterval through usbfs
+
+Linux's in-kernel driver does not use `bInterval` for audio data endpoints at
+full speed, nor outside 1 to 4 at high speed: it services every frame or
+microframe (`snd_usb_parse_datainterval`,
+`references/linux/sound/usb/helper.c` 107-121), because it sets
+`urb->interval` itself. A user-space driver cannot. Through usbfs the kernel
+schedules an isochronous URB every `1 << (bInterval - 1)` frames or
+microframes of its own parsed copy of `bInterval` (`drivers/usb/core/devio.c`),
+and at enumeration it rewrites an out-of-range value, so an isochronous
+`bInterval` of 0 becomes 4 at full speed and 7 at high speed, 8 ms either way
+(`drivers/usb/core/config.c`); neither file is in the pinned snapshot. The
+library therefore sizes an endpoint for the interval usbfs will actually
+schedule (`scan::service_interval_micros`, 2^(bInterval-1) frames or
+microframes) and skips an endpoint whose `bInterval` is 0 (UAC 1.0 §4.6.1.1:
+"Must be set to 1", `references/usb-if/text/uac1_audio10.txt` 3129-3131).
+When that is why no endpoint can carry a request, the `Unsupported` refusal
+names the endpoint, its `bInterval`, the interval usbfs uses and the one Linux
+would use (`scan::usbfs_interval_refusal`). Such a device plays on Linux and
+through Android's own USB audio, but not through this library; this is a
+platform limit, not something a quirk can change. The capture and implicit
+feedback paths skip such endpoints without a refusal of their own.
+
 ### Android hand-back of the whole card
 
 The Kotlin SDK claims only the interfaces a session drives: AudioControl,
@@ -1075,6 +1098,9 @@ fall back to the matching input terminal of that same function with equal
 channel count, following the upstream comparison. Full ADC3 uses the parsed
 HC cluster and fixed BADD layouts derive from the verified endpoint profile.
 Retain stable unnamed indices when descriptions are unavailable or ambiguous.
+A mask with more bits than channels labels the first set bits, and reserved
+bits are ignored, as upstream `convert_chmap` truncates
+(`references/linux/sound/usb/stream.c:303-317`).
 Apply no speaker inference to native RAW_DATA and expose its transport
 channels as unnamed when no source-backed identity exists. Compare maps on
 stream open to catch changed descriptors, and serialize through the same
