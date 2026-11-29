@@ -778,7 +778,10 @@ capture.rate_verified() -> bool              // false in the rate-unverified tie
   `GET_SAMPLE_RATE` row by default; any device with `require_verified_rate = false` or
   `ClockReadbackPolicy::AllowUnusableAfterSuccessfulSet`) opens with `false`, through the
   same gate as playback; a failed SET without an exact read-back and a different positive
-  rate refuse with `ClockUnverified`. A vendor rate request also reports `false`. The
+  rate refuse with `ClockUnverified`. A UAC 2.0 clock admitted by the same opt-outs
+  (its read-back failed or read 0 after an acknowledged SET, or, under
+  `require_verified_rate = false` or `SkipClockValidation`, its Clock Validity read
+  FALSE) also opens with `false`. A vendor rate request also reports `false`. The
   JNI `captureFormat` JSON carries it as `rate_verified`, Kotlin as
   `DacCaptureStream.rateVerified`.
 - `ChannelMap` is the ordered channel identity (`ChannelPosition`) from the

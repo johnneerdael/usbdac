@@ -1123,6 +1123,7 @@ impl Attachment {
             // Playback owns both programming and activation of this IN source.
             // Its existing clock transaction has already selected the wire rate.
             let choice = input_clock(claimed, &self.endpoint);
+            let multiplied = clock::has_multiplier(choice.as_ref());
             let reported = if let Some(route) = self.endpoint.adc3_route.as_ref() {
                 adc3::verify_adc3_rate_route(&claimed.handle, route).map_err(Error::Control)?;
                 if let Some(clock) = choice.as_ref() {
@@ -1159,6 +1160,20 @@ impl Attachment {
                 );
                 capture_stream::swap_capture_gate(self.endpoint.format.sample_rate(), false)?;
                 self.rate_verified.store(false, Ordering::Release);
+            } else if self.endpoint.adc3_route.is_none() {
+                // CAP2-2: the read-back of the source playback programmed goes
+                // through the playback gate, with playback's acknowledged SET
+                // as the attempt, so the host's opt-outs admit an unusable
+                // read-back here as they did for playback. UAC3 stays exact,
+                // as its playback does (`adc3::configure_adc3_post_activation`).
+                let verified = capture_stream::uac2_capture_rate_admission(
+                    self.endpoint.format.sample_rate(),
+                    reported,
+                    session::playback_clock_set_acknowledged(),
+                    false,
+                    multiplied,
+                )?;
+                self.rate_verified.store(verified, Ordering::Release);
             } else if reported != Some(self.endpoint.format.sample_rate()) {
                 return Err(Error::ClockUnverified {
                     requested_hz: self.endpoint.format.sample_rate(),
@@ -1174,6 +1189,7 @@ impl Attachment {
                 claimed,
                 &self.endpoint,
                 Some((&clock, 0)),
+                true,
             )? {
                 capture_stream::CaptureActivation::Unavailable => return Ok(false),
                 capture_stream::CaptureActivation::Active { rate_verified } => {
@@ -1182,19 +1198,35 @@ impl Attachment {
             }
         } else {
             let mut expected_source = None;
+            let mut owner_programmed = false;
             if let Some(clock) = input_clock(claimed, &self.endpoint) {
-                let original = get_sampling_frequency(
+                let reading = get_sampling_frequency(
                     &claimed.handle,
                     clock.control_interface,
                     clock.source_id,
-                )
-                .map_err(Error::Control)?;
+                );
+                let original = if self.endpoint.adc3_route.is_some() {
+                    // UAC3 keeps its exact read-back, as its playback does.
+                    Some(reading.map_err(Error::Control)?)
+                } else {
+                    // CAP2-2: an unreadable or zero original is admitted only
+                    // under the host's read-back opt-outs; there is then no
+                    // original to hand back or drift-check.
+                    clock::capture_source_original(
+                        clock.source_id,
+                        reading,
+                        clock::capture_unverified_rate_admitted(clock::has_multiplier(Some(
+                            &clock,
+                        ))),
+                    )
+                    .map_err(Error::Control)?
+                };
                 let target = capture_source_rate(&self.endpoint, Some(&clock))?;
                 let shared_root = expected.clock.as_ref().is_some_and(|output| {
                     (output.control_interface, output.source_id)
                         == (clock.control_interface, clock.source_id)
                 });
-                if shared_root && original != target {
+                if shared_root && original.is_some_and(|original| original != target) {
                     return Err(Error::InvalidState(
                         "shared duplex capture source changed from the committed playback rate"
                             .into(),
@@ -1203,11 +1235,16 @@ impl Attachment {
                 if self.endpoint.adc3_route.is_none() {
                     verify_uac2_clock_factors(&claimed.handle, &clock).map_err(Error::Control)?;
                 }
-                if self.endpoint.adc3_route.is_none() || shared_root {
-                    expected_source = Some((clock.clone(), original));
-                }
-                if !shared_root && original != target {
-                    *self.original_rate.lock() = Some((clock, original, target, false));
+                // A shared root is playback's: its acknowledged SET is the
+                // attempt the capture rate gate counts.
+                owner_programmed = shared_root && session::playback_clock_set_acknowledged();
+                if let Some(original) = original.or(shared_root.then_some(target)) {
+                    if self.endpoint.adc3_route.is_none() || shared_root {
+                        expected_source = Some((clock.clone(), original));
+                    }
+                    if !shared_root && original != target {
+                        *self.original_rate.lock() = Some((clock, original, target, false));
+                    }
                 }
             }
             match capture_stream::configure_capture_endpoint_guarded(
@@ -1216,6 +1253,7 @@ impl Attachment {
                 expected_source
                     .as_ref()
                     .map(|(choice, original)| (choice, *original)),
+                owner_programmed,
             )? {
                 capture_stream::CaptureActivation::Unavailable => return Ok(false),
                 capture_stream::CaptureActivation::Active { rate_verified } => {

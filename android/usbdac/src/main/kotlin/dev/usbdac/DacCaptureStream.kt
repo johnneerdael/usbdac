@@ -88,7 +88,10 @@ public class DacCaptureStream internal constructor(
      * alternate has one fixed rate, or the live rate proof measured it before any frame was
      * delivered. False when the stream opened rate-unverified (a USB Audio 1.0 endpoint whose
      * rate write was acknowledged but could not be read back, for example on a device Linux
-     * flags `GET_SAMPLE_RATE`) and for a vendor rate request.
+     * flags `GET_SAMPLE_RATE`; or a USB Audio 2.0 clock whose read-back failed or whose Clock
+     * Validity read false, admitted by `requireVerifiedRate = false`,
+     * `ALLOW_UNUSABLE_AFTER_SUCCESSFUL_SET` or `SkipClockValidation`) and for a vendor rate
+     * request.
      */
     public val rateVerified: Boolean,
     private val onClosed: () -> Unit,
