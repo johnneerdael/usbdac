@@ -34,6 +34,7 @@ class DacVolumePlayerTest {
             override fun setMute(value: Boolean): VolumeState { muted = value; return state() }
             override fun originalDb(): Double? = -20.0
             override fun handBack() = true
+            override fun control(): VolumeControlInfo? = null
         }
         val dac = DacVolume(backend, VolumeRange(-80.0, 0.0, 1.0), true, state(),
             StartupVolumeReport(listOf(-20.0), listOf(-40.0), -20.0, true, false, -40.0),
