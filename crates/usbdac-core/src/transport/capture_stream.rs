@@ -475,6 +475,41 @@ fn sole_endpoint(interface: &RawInterface<'_>) -> bool {
             == 1
 }
 
+/// The CS_ENDPOINT descriptor that carries the EP_GENERAL record of the
+/// data endpoint at `index`, searched where Linux searches
+/// (`parse_uac_endpoint_attributes`, references/linux/sound/usb/stream.c:595-607):
+/// after the data endpoint, then after the alternate's other endpoint
+/// ("Creamware Noah has this descriptor after the 2nd endpoint"), then among
+/// the interface's descriptors before its first endpoint ("Some devices have
+/// it directly *before* the standard endpoint"). The first CS_ENDPOINT
+/// descriptor of the first place that has one is taken (CAP-6).
+fn uac1_capture_ep_general<'a>(interface: &RawInterface<'a>, index: usize) -> Option<&'a [u8]> {
+    let after = |at: usize| {
+        interface.descriptors[at + 1..]
+            .iter()
+            .take_while(|d| d[1] != 5)
+            .find(|d| d[1] == 0x25)
+            .copied()
+    };
+    let endpoints = || {
+        interface
+            .descriptors
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.len() >= 2 && d[1] == 5)
+            .map(|(at, _)| at)
+    };
+    after(index)
+        .or_else(|| endpoints().find(|&at| at != index).and_then(after))
+        .or_else(|| {
+            let first = endpoints().next().unwrap_or(interface.descriptors.len());
+            interface.descriptors[..first]
+                .iter()
+                .find(|d| d[1] == 0x25)
+                .copied()
+        })
+}
+
 fn scoped_endpoint_descriptors<'a>(
     interface: &'a RawInterface<'_>,
     index: usize,
@@ -558,14 +593,25 @@ pub(super) fn capture_candidates(
             }
             let mut endpoint_descriptors: Vec<_> =
                 scoped_endpoint_descriptors(interface, index).collect();
+            // A UAC1 EP_GENERAL found elsewhere (CAP-6) is recorded right
+            // after the data endpoint, where the activation proof
+            // (`uac1_capture_sampling_control`) reads the endpoint's record.
+            if interface.protocol == 0
+                && !interface.descriptors[index + 1..]
+                    .iter()
+                    .take_while(|d| d[1] != 5)
+                    .any(|d| d[1] == 0x25)
+            {
+                if let Some(record) = uac1_capture_ep_general(interface, index) {
+                    let at = ep.len();
+                    endpoint_descriptors.splice(at..at, record.iter().copied());
+                }
+            }
             if let Some((_, timing_index)) = timing {
                 endpoint_descriptors.extend(scoped_endpoint_descriptors(interface, timing_index));
             }
-            let sampling_control = interface.descriptors[index + 1..]
-                .iter()
-                .take_while(|d| d[1] != 5)
-                .find(|d| d.len() >= 7 && d[1] == 0x25 && d[2] == 1)
-                .is_some_and(|d| d[3] & 1 != 0);
+            let sampling_control = uac1_capture_ep_general(interface, index)
+                .is_some_and(|d| d.len() >= 7 && d[2] == 1 && d[3] & 1 != 0);
             let candidate = CaptureEndpoint {
                 configuration,
                 interface: interface.number,
@@ -5549,6 +5595,68 @@ pub(super) mod tests {
         assert!(capture_candidates(&raw, 1, Speed::Full, 44_100, None)
             .unwrap()
             .is_empty());
+    }
+
+    // CAP-6: Linux looks for the EP_GENERAL descriptor after the first
+    // endpoint, then after the second, then among the interface's own
+    // descriptors (references/linux/sound/usb/stream.c:595-607).
+    #[test]
+    fn a_uac1_capture_rate_control_before_the_endpoint_is_found() {
+        let mut raw = configuration(0);
+        let format = raw
+            .windows(5)
+            .position(|w| w == [11, 0x24, 2, 1, 2])
+            .unwrap();
+        raw.splice(
+            format..format + 11,
+            [14, 0x24, 2, 1, 2, 3, 24, 2, 0x44, 0xac, 0, 0x80, 0xbb, 0],
+        );
+        let control = raw.windows(3).position(|w| w == [7, 0x25, 1]).unwrap();
+        let record: Vec<u8> = raw.drain(control..control + 7).collect();
+        let endpoint = raw.windows(3).position(|w| w == [9, 5, 0x81]).unwrap();
+        raw.splice(endpoint..endpoint, record);
+        update_configuration_length(&mut raw);
+        let candidates = capture_candidates(&raw, 1, Speed::Full, 48_000, None).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].sampling_control);
+        assert!(uac1_capture_sampling_control(&candidates[0]).unwrap());
+    }
+
+    #[test]
+    fn the_uac1_capture_ep_general_is_searched_where_linux_searches() {
+        let set: &[u8] = &[7, 0x25, 1, 1, 0, 0, 0];
+        let clear: &[u8] = &[7, 0x25, 1, 0, 0, 0, 0];
+        let general: &[u8] = &[7, 0x24, 1, 3, 1, 1, 0];
+        let data: &[u8] = &[9, 5, 0x81, 5, 0, 2, 1, 0, 0];
+        let other: &[u8] = &[9, 5, 0x02, 1, 3, 0, 1, 0, 0];
+        let interface = |descriptors: Vec<&'static [u8]>| RawInterface {
+            number: 1,
+            alternate: 1,
+            class: 1,
+            subclass: 2,
+            protocol: 0,
+            declared_endpoints: 2,
+            descriptors,
+        };
+        let found = |descriptors: Vec<&'static [u8]>, index: usize| {
+            uac1_capture_ep_general(&interface(descriptors), index).map(<[u8]>::to_vec)
+        };
+        // After the data endpoint first.
+        assert_eq!(
+            found(vec![general, set, data, clear, other], 2),
+            Some(clear.to_vec())
+        );
+        // After the second endpoint ("Creamware Noah").
+        assert_eq!(
+            found(vec![general, data, other, set], 1),
+            Some(set.to_vec())
+        );
+        // Before the endpoints, in the interface's descriptors.
+        assert_eq!(
+            found(vec![general, set, data, other], 2),
+            Some(set.to_vec())
+        );
+        assert_eq!(found(vec![general, data, other], 1), None);
     }
 
     #[test]

@@ -469,6 +469,33 @@ Android arm64 target check passed, and the release AAR and sample
 contain matching native libraries for all four ABIs. The AAR SHA-256
 is `a9e8020be14abdc46dd7a7172c3a5a1ef8cfbac76c13a3f5511328c0b6589f4a`.
 
+### UAC1 EP_GENERAL placement
+
+A UAC1 endpoint's Sampling Frequency Control bit (EP_GENERAL bmAttributes
+D0, UAC1 §4.6.1.2) is looked for where Linux looks
+(`parse_uac_endpoint_attributes`, `references/linux/sound/usb/stream.c`
+595-610): after the data endpoint, then after the alternate's other
+endpoint, then among the interface's descriptors before its endpoints.
+The first CS_ENDPOINT descriptor found decides.
+
+- **Playback (CLK2-3).** An EP_GENERAL of 7 bytes or more is read. One
+  that is shorter, of another subtype, or missing everywhere means no rate
+  control, as in Linux (`stream.c` 638-642). Then no rate SET is sent
+  (`clock.c` 479-480), and the descriptor-based fixed-rate and host-paced
+  admission applies. Before, such an endpoint was sent the SET and refused
+  when both requests stalled. A multi-rate asynchronous alternate with no
+  EP_GENERAL now gets no SET, so it has no rate evidence: it opens only
+  rate-unverified (with `requireVerifiedRate` off) and is refused by
+  default. Linux plays it at whatever rate the device runs.
+- **Capture (CAP-6).** A record found after the other endpoint or before the
+  endpoints is used as the data endpoint's own, so the activation proof
+  reads it. Capture keeps its stricter rules: a multi-rate alternate with
+  no record at all, or with a record that is not exactly 7 bytes, is
+  still not offered.
+- **UAC1 duplex.** The playback endpoint's record is still proved from the
+  bytes after that endpoint, so a duplex stream on a device whose playback
+  record is misplaced or oversized is refused.
+
 ### Host-paced UAC1 capture without a rate control
 
 A multi-rate adaptive UAC1 IN alternate can use the host's rate word

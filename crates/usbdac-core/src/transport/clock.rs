@@ -741,8 +741,23 @@ pub(super) fn uac1_playback_rate_profile(
                 } else {
                     &[]
                 };
-                let mut profile =
-                    uac1_rate_profile(ep.extra().unwrap_or(&[]), ep.sync_type(), ranges, rate);
+                // Where Linux looks for the EP_GENERAL descriptor
+                // (references/linux/sound/usb/stream.c:595-607): after the
+                // alternate's first endpoint, after its second, then among the
+                // interface's own descriptors. The selected data endpoint is
+                // taken as the first; the other endpoint, if any, as the second.
+                let other = alt
+                    .endpoint_descriptors()
+                    .find(|other| other.address() != candidate.endpoint_address);
+                let places = [
+                    ep.extra().unwrap_or(&[]),
+                    other
+                        .as_ref()
+                        .and_then(|other| other.extra())
+                        .unwrap_or(&[]),
+                    alt.extra(),
+                ];
+                let mut profile = uac1_rate_profile(&places, ep.sync_type(), ranges, rate);
                 if settings().config.quirk_policy == crate::quirk::QuirkPolicy::SourceBacked {
                     let descriptor = claimed
                         .handle
@@ -816,33 +831,47 @@ fn uac1_complete_rate_descriptor(extra: &[u8]) -> bool {
     formats == 1 && generals == 1
 }
 
+/// The first CS_ENDPOINT (0x25) descriptor of a well-formed descriptor run,
+/// as `snd_usb_find_desc` finds it (references/linux/sound/usb/helper.c:31-49):
+/// a bLength under 2 or past the end stops the search.
+pub(super) fn first_cs_endpoint_descriptor(extra: &[u8]) -> Option<&[u8]> {
+    let mut at = 0;
+    while at < extra.len() {
+        let length = usize::from(extra[at]);
+        if length < 2 || length > extra.len() - at {
+            return None;
+        }
+        let d = &extra[at..at + length];
+        if d[1] == 0x25 {
+            return Some(d);
+        }
+        at += length;
+    }
+    None
+}
+
+/// Sampling Frequency Control (EP_GENERAL bmAttributes D0, Audio 1.0
+/// 4.6.1.2, uac1_audio10.txt:3151-3190; D1 is Pitch Control) of a UAC1
+/// endpoint, as `parse_uac_endpoint_attributes` reads it
+/// (references/linux/sound/usb/stream.c:595-610, 638-642). `places` are,
+/// in order, the first endpoint's extra bytes, the second endpoint's, and
+/// the interface's. The first CS_ENDPOINT descriptor found decides; one
+/// shorter than 7 bytes, of another subtype, or none at all means no rate
+/// control, so Linux sends no rate SET (clock.c:479-480) and plays (CLK2-3).
+fn uac1_sampling_control(places: &[&[u8]]) -> bool {
+    places
+        .iter()
+        .find_map(|place| first_cs_endpoint_descriptor(place))
+        .is_some_and(|d| d.len() >= 7 && d[2] == 1 && d[3] & 1 != 0)
+}
+
 fn uac1_rate_profile(
-    extra: &[u8],
+    places: &[&[u8]],
     sync: SyncType,
     ranges: &[SamplingFrequencySubrange],
     rate: u32,
 ) -> Uac1PlaybackRateProfile {
-    let mut sampling_control = None;
-    let mut at = 0;
-    let mut seen = false;
-    while at < extra.len() {
-        if extra.len() - at < 2 || extra[at] < 2 || usize::from(extra[at]) > extra.len() - at {
-            sampling_control = None;
-            break;
-        }
-        let d = &extra[at..at + usize::from(extra[at])];
-        if d[1] == 0x25 && d.get(2) == Some(&1) {
-            // Audio 1.0 4.6.1.2 EP_GENERAL is exactly seven bytes; D0
-            // advertises Sampling Frequency Control. D1 is Pitch Control.
-            if seen || d.len() != 7 {
-                sampling_control = None;
-                break;
-            }
-            seen = true;
-            sampling_control = Some(d[3] & 1 != 0);
-        }
-        at += d.len();
-    }
+    let sampling_control = Some(uac1_sampling_control(places));
     // UAC1 continuous descriptors describe inclusive integer-Hz intervals.
     // Accept historical res=0 and the parser's canonical res=1 locally;
     // do not change UAC2 RANGE singleton semantics.
@@ -4193,33 +4222,39 @@ mod uac1_playback_rate_tests {
     }
 
     #[test]
-    fn uac1_control_bit_is_endpoint_local_and_exact() {
+    fn uac1_control_bit_is_read_as_linux_reads_it() {
         assert_eq!(
-            uac1_rate_profile(&endpoint(0), SyncType::Asynchronous, &fixed(), 48_000)
+            uac1_rate_profile(&[&endpoint(0)], SyncType::Asynchronous, &fixed(), 48_000)
                 .sampling_control,
             Some(false)
         );
         assert_eq!(
-            uac1_rate_profile(&endpoint(1), SyncType::Asynchronous, &fixed(), 48_000)
+            uac1_rate_profile(&[&endpoint(1)], SyncType::Asynchronous, &fixed(), 48_000)
                 .sampling_control,
             Some(true)
         );
         // Pitch Control D1 does not imply Sampling Frequency Control D0.
         assert_eq!(
-            uac1_rate_profile(&endpoint(2), SyncType::Asynchronous, &fixed(), 48_000)
+            uac1_rate_profile(&[&endpoint(2)], SyncType::Asynchronous, &fixed(), 48_000)
                 .sampling_control,
             Some(false)
         );
-        for extra in [
-            vec![],
-            vec![6, 0x25, 1, 0, 0, 0],
-            vec![7, 0x25, 1, 0],
-            [endpoint(0), endpoint(1)].concat(),
-            vec![7, 0x25, 1, 0, 0, 0, 0, 1],
+        // A missing, short, truncated, duplicated or oversized record is read
+        // as Linux reads it (stream.c:595-610, 638-642): the first one, if
+        // at least seven bytes, decides; otherwise there is no rate control.
+        for (extra, control) in [
+            (vec![], false),
+            (vec![6, 0x25, 1, 1, 0, 0], false),
+            (vec![7, 0x25, 1, 1], false),
+            ([endpoint(0), endpoint(1)].concat(), false),
+            ([endpoint(1), endpoint(0)].concat(), true),
+            (vec![7, 0x25, 1, 0, 0, 0, 0, 1], false),
         ] {
             assert_eq!(
-                uac1_rate_profile(&extra, SyncType::Synchronous, &fixed(), 48_000).sampling_control,
-                None
+                uac1_rate_profile(&[&extra], SyncType::Synchronous, &fixed(), 48_000)
+                    .sampling_control,
+                Some(control),
+                "{extra:?}"
             );
         }
     }
@@ -4242,6 +4277,39 @@ mod uac1_playback_rate_tests {
         );
     }
 
+    // CLK2-3: Linux looks for the EP_GENERAL descriptor after the first
+    // endpoint, after the second ("Creamware Noah"), then in the interface's
+    // descriptors ("directly *before* the standard endpoint"), takes the first
+    // CS_ENDPOINT descriptor it finds, accepts bLength >= 7, and otherwise
+    // reads the endpoint as having no rate control
+    // (references/linux/sound/usb/stream.c:595-610, 638-642), so it sends no
+    // rate SET (clock.c:479-480).
+    #[test]
+    fn uac1_ep_general_is_found_where_linux_looks_and_missing_means_no_control() {
+        let control = |places: &[&[u8]]| {
+            uac1_rate_profile(places, SyncType::Asynchronous, &fixed(), 48_000).sampling_control
+        };
+        let set = endpoint(1);
+        let oversized = [8, 0x25, 1, 1, 0, 0, 0, 0];
+        // After the second endpoint, or before the first in the interface.
+        assert_eq!(control(&[&[], &set, &[]]), Some(true));
+        assert_eq!(control(&[&[], &[], &set]), Some(true));
+        // The first place that has one wins.
+        assert_eq!(control(&[&endpoint(0), &set, &set]), Some(false));
+        // Oversized is read as EP_GENERAL.
+        assert_eq!(control(&[&oversized, &[], &[]]), Some(true));
+        // Missing, too short or not EP_GENERAL: no rate control.
+        for first in [&[][..], &[6, 0x25, 1, 1, 0, 0], &[7, 0x25, 2, 1, 0, 0, 0]] {
+            assert_eq!(control(&[first, &[], &[]]), Some(false), "{first:?}");
+        }
+        // The other places are searched only when the first has none at all.
+        assert_eq!(control(&[&[6, 0x25, 1, 1, 0, 0], &set, &[]]), Some(false));
+        // A malformed chain hides what follows it, as snd_usb_find_desc stops.
+        assert_eq!(control(&[&[7, 0x25, 1, 1], &[], &set]), Some(true));
+        let host_paced = uac1_rate_profile(&[&[], &[], &[]], SyncType::Adaptive, &fixed(), 48_000);
+        assert!(uac1_playback_rate_verified(48_000, None, host_paced, true));
+    }
+
     #[test]
     fn uac1_wire_control_requires_exact_positive_signed_24_bit_hz() {
         assert_eq!(decode_uac1_rate([0x80, 0xbb, 0], 3).unwrap(), 48_000);
@@ -4258,7 +4326,7 @@ mod uac1_playback_rate_tests {
 
     #[test]
     fn uac1_readback_overrides_descriptor_evidence_and_ack_is_not_evidence() {
-        let fixed = uac1_rate_profile(&endpoint(0), SyncType::Asynchronous, &fixed(), 48_000);
+        let fixed = uac1_rate_profile(&[&endpoint(0)], SyncType::Asynchronous, &fixed(), 48_000);
         assert!(uac1_playback_rate_verified(48_000, None, fixed, true));
         assert!(!uac1_playback_rate_verified(48_000, None, fixed, false));
         assert!(!uac1_playback_rate_verified(
@@ -4293,22 +4361,22 @@ mod uac1_playback_rate_tests {
                 res,
             }];
             for sync in [SyncType::Synchronous, SyncType::Adaptive] {
-                let profile = uac1_rate_profile(&endpoint(0), sync, &ranges, 48_000);
+                let profile = uac1_rate_profile(&[&endpoint(0)], sync, &ranges, 48_000);
                 assert!(!profile.fixed_at_request);
                 assert!(profile.host_paced_at_request);
                 assert!(uac1_playback_rate_verified(48_000, None, profile, true));
             }
             assert!(
-                !uac1_rate_profile(&endpoint(0), SyncType::Asynchronous, &ranges, 48_000)
+                !uac1_rate_profile(&[&endpoint(0)], SyncType::Asynchronous, &ranges, 48_000)
                     .host_paced_at_request
             );
             assert!(
-                !uac1_rate_profile(&endpoint(0), SyncType::Synchronous, &ranges, 192_000)
+                !uac1_rate_profile(&[&endpoint(0)], SyncType::Synchronous, &ranges, 192_000)
                     .host_paced_at_request
             );
         }
         assert!(
-            !uac1_rate_profile(&endpoint(0), SyncType::Synchronous, &[], 48_000)
+            !uac1_rate_profile(&[&endpoint(0)], SyncType::Synchronous, &[], 48_000)
                 .host_paced_at_request
         );
     }
