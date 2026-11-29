@@ -6052,6 +6052,31 @@ mod volume_correction_tests {
     }
 
     #[test]
+    fn m_audio_fast_track_c400_c600_playback_range_is_replaced_under_source_backed_only() {
+        // mixer.c:1165-1190: every "Playback Volume" of the C400 (0763:2030)
+        // and C600 (0763:2031) gets "cval->min = 0xb5fb; cval->max = 0xfcfe;
+        // cval->res = 0x0073;", -74.0 dB to -3.0 dB in steps of 115/256 dB.
+        let reported = range(-127 * DB, 0, DB);
+        let corrected = range(0xb5fb_u16 as i16, 0xfcfe_u16 as i16, 0x0073);
+        for id in [(0x0763, 0x2030), (0x0763, 0x2031)] {
+            let dac = open(id, 3, reported, 0, SourceBacked, None);
+            assert_eq!(primary().ranges, vec![corrected], "{id:04x?}");
+            // -40 dB rounded down on the corrected lattice:
+            // -18949 + 115 * floor((-10240 + 18949) / 115) = -10324.
+            assert_eq!(writes(&dac, 3), vec![(0, -10324)], "{id:04x?}");
+            assert!(startup_report().unwrap().attenuated);
+            drop(dac);
+            let dac = open(id, 3, reported, 0, VerifiedOnly, None);
+            assert_eq!(primary().ranges, vec![reported], "{id:04x?}");
+            assert_eq!(writes(&dac, 3), vec![(0, -40 * DB)]);
+            drop(dac);
+        }
+        // Exact IDs: the Fast Track Ultra (0763:2080) is another row.
+        let _dac = open((0x0763, 0x2032), 3, reported, 0, SourceBacked, None);
+        assert_eq!(primary().ranges, vec![reported]);
+    }
+
+    #[test]
     fn mute_under_it_minimums_are_raised_under_source_backed_only() {
         let reported = range(-127 * DB, 0, DB);
         for (id, min) in [
