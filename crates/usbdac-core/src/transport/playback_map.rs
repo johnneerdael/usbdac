@@ -57,7 +57,6 @@ struct Interface<'a> {
 /// refuse negotiation rather than letting the map drift at stream open.
 fn from_raw(raw: &[u8], number: u8, alternate: u8, channels: u16) -> Result<ChannelMap, String> {
     let mut interfaces: Vec<Interface<'_>> = Vec::new();
-    let mut iads = Vec::new();
     let mut at = 0;
     while at < raw.len() {
         let length = usize::from(raw[at]);
@@ -85,7 +84,8 @@ fn from_raw(raw: &[u8], number: u8, alternate: u8, channels: u16) -> Result<Chan
                     descriptors: Vec::new(),
                 });
             }
-            0x0b => iads.push(d),
+            // Associations are read by `scan::audio_functions` (DESC-8).
+            0x0b => {}
             _ => {
                 if let Some(interface) = interfaces.last_mut() {
                     interface.descriptors.push(d);
@@ -125,14 +125,17 @@ fn from_raw(raw: &[u8], number: u8, alternate: u8, channels: u16) -> Result<Chan
     }
     // UAC2 needs one unambiguous owning IAD. UAC1 uses the AC header's
     // baInterfaceNr list; never search another audio function for a terminal ID.
+    let functions = super::scan::audio_functions(raw);
     let owners: Vec<_> = interfaces.iter().filter(|ac| {
         if ac.class != 1 || ac.subclass != 1 || ac.alt != 0 || ac.protocol != stream.protocol { return false; }
         if stream.protocol == 0 {
             let headers: Vec<_> = ac.descriptors.iter().filter(|d| d.len() >= 8 && d[1..3] == [0x24, 1]).collect();
             matches!(headers.as_slice(), [h] if h.len() == 8 + usize::from(h[7]) && h[8..].contains(&number))
         } else {
-            let associations: Vec<_> = iads.iter().filter(|d| d.len() >= 8 && number >= d[2] && u16::from(number) < u16::from(d[2]) + u16::from(d[3])).collect();
-            matches!(associations.as_slice(), [iad] if iad[4..7] == [1, 0, 0x20] && iad[2] == ac.number)
+            // DESC-8: the function as Linux associates it (card.c:397-441;
+            // `scan::audio_functions`), sloppy and NuForce IADs included.
+            let associations: Vec<_> = functions.iter().filter(|(_, ids)| ids.contains(&number)).collect();
+            matches!(associations.as_slice(), [(control, _)] if *control == ac.number)
         }
     }).collect();
     let [owner] = owners.as_slice() else {
@@ -199,6 +202,18 @@ mod tests {
         assert_eq!(
             from_raw(&uac2(0, 1, 3), 1, 1, 2).unwrap().positions(),
             &[Unspecified { index: 0 }, Unspecified { index: 1 }]
+        );
+    }
+    // DESC-8: an IAD whose subclass or protocol is wrong still associates the
+    // UAC2 control interface it holds (card.c:399-400).
+    #[test]
+    fn a_sloppy_iad_still_owns_its_terminal() {
+        let mut raw = uac2(0, 2, 3);
+        raw[5] = 1;
+        raw[6] = 0;
+        assert_eq!(
+            from_raw(&raw, 1, 1, 2).unwrap().positions(),
+            &[FrontLeft, FrontRight]
         );
     }
     #[test]
