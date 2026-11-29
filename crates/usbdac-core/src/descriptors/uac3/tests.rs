@@ -29,6 +29,22 @@ fn as_header_keeps_all_format_bits_and_control_words() {
     d[0] = 16;
     assert!(parse_as_header(&d).is_err()); // A UAC2 header cannot pass as ADC3.
 }
+// DESC2-6: bmFormats 0 and a bBitResolution wider than the subslot are decoded
+// as they are, for the transport to read as Linux does (format.c:72-75,
+// 91-97, 105-130); only a zero subslot or resolution is no geometry at all.
+#[test]
+fn as_header_keeps_format_zero_and_wide_resolution() {
+    let mut d = vec![23, 0x24, 1, 5, 0, 0, 0, 0, 0x34, 0x12];
+    d.extend_from_slice(&0u64.to_le_bytes());
+    d.extend_from_slice(&[2, 24, 0, 0, 0]);
+    let h = parse_as_header(&d).unwrap();
+    assert_eq!((h.formats, h.subslot_size, h.bit_resolution), (0, 2, 24));
+    for (slot, bits) in [(0, 16), (2, 0)] {
+        d[18] = slot;
+        d[19] = bits;
+        assert!(parse_as_header(&d).is_err());
+    }
+}
 #[test]
 fn clusters_preserve_information_and_ambisonic_wire_order() {
     let d = cluster(

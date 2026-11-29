@@ -440,7 +440,9 @@ next standard depth that fits its subslot, as Linux sizes the format from
 bit-perfect (`BitPerfectBlocker::FormatChanged`), because the DAC does not
 receive the low bits written. An alternate with every requested bit always
 ranks ahead of such an alternate. A `bBitResolution` larger than the subslot is
-read as the full subslot. DoP still needs an alternate of exactly the carrier
+read as the full subslot. This applies to UAC 1.0, 2.0 and full UAC 3.0 (ADC3)
+alternates alike; an ADC3 alternate with `bmFormats` 0 is played as PCM, as a
+UAC 2.0 one is. DoP still needs an alternate of exactly the carrier
 depth. `pcm_bit_depths` lists the alternates' valid bits, not request depths.
 
 `StreamFormat` is what will go on the wire: `sample_rate` (PCM rate, DoP
