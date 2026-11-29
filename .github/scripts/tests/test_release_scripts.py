@@ -140,6 +140,17 @@ class VersionedDocsTests(unittest.TestCase):
         self.assertEqual(naming - set(prepare.VERSIONED_DOCS), set(),
                          'add these documents and their coordinates to VERSIONED_DOCS in prepare_release.py')
 
+    def test_since_version_notes_are_not_rewritten_at_release(self):
+        # "Available from X" records when a feature first shipped; rewriting it at
+        # every release turns it into the current version.
+        for name, templates in prepare.VERSIONED_DOCS.items():
+            for template in templates:
+                with self.subTest(name=name, template=template):
+                    self.assertNotRegex(template, r'(?i)from \*\*\{version\}|\{version\}\+')
+        self.assertIn('AAR (0.1.26+)', (REPO / 'README.md').read_text())
+        self.assertIn('available from **0.1.26**', (REPO / 'docs/API.md').read_text())
+        self.assertIn('AAR from **0.1.26**', (REPO / 'docs/sdk/passage-profiles.md').read_text())
+
     def test_set_version_rewrites_every_coordinate_and_literal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -162,6 +173,52 @@ class VersionedDocsTests(unittest.TestCase):
                 self.assertEqual({v for match in COORDINATE.findall(content) for v in match if v} - {'9.8.7'}, set(), name)
                 for template in templates:
                     self.assertIn(template.format(version='9.8.7'), content)
+
+
+class VersionFilesTests(unittest.TestCase):
+    def test_set_version_moves_every_workspace_crate_in_the_lockfiles(self):
+        # Every crate that inherits the workspace version has a Cargo.lock entry;
+        # one the setter misses leaves the lockfile stale and fails `--locked`.
+        members = sorted(re.search(r'(?m)^name = "([^"]+)"', cargo.read_text())[1]
+                         for cargo in (REPO / 'crates').glob('*/Cargo.toml')
+                         if re.search(r'(?m)^version\.workspace = true$', cargo.read_text()))
+        self.assertIn('usbdac-profiles', members)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in [*(f'crates/{m}/Cargo.toml' for m in members), 'Cargo.toml', 'Cargo.lock',
+                         'android/gradle.properties', 'macos/validator/worker/Cargo.toml',
+                         'macos/validator/worker/Cargo.lock']:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text((REPO / name).read_text())
+            previous = os.getcwd()
+            os.chdir(root)
+            try:
+                old = prepare.declared_version()
+                with patch.dict(prepare.VERSIONED_DOCS, clear=True):
+                    prepare.set_version(old, '9.8.7', old)
+                self.assertEqual(prepare.declared_version(), '9.8.7')
+            finally:
+                os.chdir(previous)
+            lock = (root / 'Cargo.lock').read_text()
+            for member in members:
+                with self.subTest(member=member):
+                    self.assertRegex(lock, rf'(?m)^name = "{re.escape(member)}"\nversion = "9\.8\.7"$')
+
+    def test_lockfile_count_follows_the_crates_present(self):
+        # Older release sources have no usbdac-profiles crate; their lockfiles
+        # hold one fewer entry and must still read.
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = os.getcwd()
+            os.chdir(tmp)
+            try:
+                self.assertEqual(prepare.version_files(False)[Path('Cargo.lock')][1], 2)
+                self.assertEqual(prepare.version_files(True)[Path('Cargo.lock')][1], 3)
+                Path('crates/usbdac-profiles').mkdir(parents=True)
+                Path('crates/usbdac-profiles/Cargo.toml').write_text('')
+                self.assertEqual(prepare.version_files(False)[Path('Cargo.lock')][1], 3)
+                self.assertEqual(prepare.version_files(True)[Path('Cargo.lock')][1], 4)
+            finally:
+                os.chdir(previous)
 
 
 class PinTests(unittest.TestCase):

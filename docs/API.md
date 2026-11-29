@@ -2097,7 +2097,7 @@ converter.clipped_samples() / delay_byte_frames() / min_output_bytes()
 
 ## 15. Passage Profiles
 
-> **Status:** available from **0.2.0** in the base `usbdac` AAR. The full
+> **Status:** available from **0.1.26** in the base `usbdac` AAR. The full
 > design is [Passage Profiles low-level design](design/passage-profiles-lld.md);
 > the app integration guide is [Passage Profiles](sdk/passage-profiles.md).
 
