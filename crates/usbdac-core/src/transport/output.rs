@@ -1201,6 +1201,30 @@ pub(super) fn run_usb_output_loop(
         geometry,
     );
     scheduler = scheduler.with_verified_clock(super::session::stream_verdicts().clock_verified);
+    // ISO-6 / DESC-10, SourceBacked only: a UAC1 endpoint whose EP_GENERAL
+    // sets MaxPacketsOnly gets wMaxPacketSize / frame bytes audio frames in
+    // every packet, as Linux's fill_max sends (endpoint.c 163-200, 1382, 1424).
+    let fill_max_frames = match max_packets_only::selected(claimed_handle, &candidate) {
+        Ok(set) => max_packets_only::fill_frames(
+            &settings(),
+            set,
+            candidate.implicit_feedback.is_some(),
+            candidate.max_packet_bytes,
+            data_packet_prefix_bytes(),
+            bytes_per_frame,
+        ),
+        Err(error) => {
+            log_warn!("[USB] MaxPacketsOnly not read; nominal packets: {error}");
+            None
+        }
+    };
+    if let Some(frames) = fill_max_frames {
+        log_info!(
+            "[USB] MaxPacketsOnly: every packet carries {frames} frames (wMaxPacketSize {}), faster than the nominal rate, as Linux sends",
+            candidate.max_packet_bytes
+        );
+        scheduler = scheduler.with_fill_max_frames(frames);
+    }
     if candidate.sync_type == SyncType::Asynchronous
         && candidate.feedback_endpoint.is_some()
         && candidate.implicit_feedback.is_none()
@@ -1385,6 +1409,10 @@ pub(super) fn run_usb_output_loop(
         bytes_per_frame,
     )
     .with_packet_prefix(data_packet_prefix_bytes());
+    let acceptance = match fill_max_frames {
+        Some(frames) => acceptance.with_fill_max(frames * bytes_per_frame),
+        None => acceptance,
+    };
     // Lost audio is counted in the unit `consumer_frames` uses, which for native
     // DSD is one byte per channel rather than a transport frame.
     let ring_frame_bytes = ring_bytes_per_frame(

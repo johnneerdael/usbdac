@@ -498,3 +498,49 @@ fn stalled_partial_packet_is_charged_without_crediting_unconfirmed_bytes() {
             .unwrap();
     assert_eq!(stats.lost_bytes, 24);
 }
+
+// ISO-6 / DESC-10: a MaxPacketsOnly endpoint gets wMaxPacketSize / frame
+// bytes frames in every packet, whatever the rate or feedback says
+// (references/linux/sound/usb/endpoint.c 163-200, 1424; pcm.c 1573-1585), and
+// every byte of it is audio: a short completion is charged as lost audio and
+// a nominal-sized one is no longer a legal repacketisation.
+#[test]
+fn max_packets_only_fills_every_packet_and_counts_its_audio() {
+    // 44.1 kHz, 6-byte frames, 1 ms: nominal 44/45 frames. wMaxPacketSize
+    // 300 carries 50 whole frames.
+    let mut scheduler = IsoPacketScheduler::new(44_100, 6, 1_000).with_fill_max_frames(50);
+    assert!(scheduler.update_feedback_frames_per_packet(44.0));
+    let packet_sizes = scheduler.next_transfer_packet_bytes();
+    assert!(
+        packet_sizes.iter().all(|&size| size == 300),
+        "{packet_sizes:?}"
+    );
+
+    let acceptance = PacketAcceptance::new(44_100, 1_000, 6).with_fill_max(300);
+    assert_eq!(acceptance.legal_sizes(), [300, 300]);
+    assert_eq!(
+        validate_iso_packet_descriptors(
+            &packet_sizes,
+            &completed_packets(&packet_sizes),
+            acceptance
+        ),
+        Ok(Default::default())
+    );
+    // A nominal 264-byte completion is not a legal size of this stream.
+    let mut nominal = completed_packets(&packet_sizes);
+    nominal[0].actual_length = 264;
+    assert!(validate_iso_packet_descriptors(&packet_sizes, &nominal, acceptance).is_err());
+    // A zero completion loses the whole packet's audio.
+    let mut lost = completed_packets(&packet_sizes);
+    lost[0].actual_length = 0;
+    let stats = validate_iso_packet_descriptors(&packet_sizes, &lost, acceptance).unwrap();
+    assert_eq!(
+        (stats.zero_packets, stats.lost_bytes, stats.shortfall_frames),
+        (1, 300, 50)
+    );
+    // A TX length prefix stays outside the audio.
+    let prefixed = PacketAcceptance::new(44_100, 1_000, 6)
+        .with_packet_prefix(4)
+        .with_fill_max(300);
+    assert_eq!(prefixed.legal_sizes(), [304, 304]);
+}

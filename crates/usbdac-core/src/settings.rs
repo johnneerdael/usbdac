@@ -97,6 +97,19 @@ impl Settings {
         }
     }
 
+    /// Linux clears MaxPacketsOnly (bmAttributes D7) on every endpoint of
+    /// these devices, which set it wrongly and break when it is honoured
+    /// (ISO-6 / DESC-10, `snd_usb_audioformat_attributes_quirk`,
+    /// `references/linux/sound/usb/quirks.c:2393-2407`): the MOTU MicroBook
+    /// IIc ("noise with all sample rates other than 96 kHz") and the Shanling
+    /// UP4 ("silence" at 44.1 kHz). Read from the fd's descriptor identity.
+    pub(crate) fn clears_max_packets_only(&self) -> bool {
+        matches!(
+            self.descriptor_identity,
+            Some((0x07fd, 0x0004, _)) | Some((0x0a12, 0x1244, _))
+        )
+    }
+
     /// `QUIRK_FLAG_FORCE_IFACE_RESET` for this device: only from the exact
     /// source-backed row (`references/linux/sound/usb/usbaudio.h:215-217`),
     /// wherever that row applies, never from a host override.

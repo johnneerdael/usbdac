@@ -157,6 +157,7 @@ mod endpoint_lock;
 mod endpoint_pitch;
 mod iface_reset;
 mod iso;
+mod max_packets_only;
 mod native_dsd;
 pub(crate) mod negotiate;
 use native_dsd::*;
