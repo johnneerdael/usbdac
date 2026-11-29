@@ -630,7 +630,16 @@ dependencies = [
  "parking_lot",
  "serde_json",
  "usbdac-core",
+ "usbdac-profiles",
  "usbdac-validator",
+]
+
+[[package]]
+name = "usbdac-profiles"
+version = "0.1.25"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

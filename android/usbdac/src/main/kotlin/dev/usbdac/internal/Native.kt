@@ -32,6 +32,22 @@ internal object Native {
     @JvmStatic external fun version(): String
     @JvmStatic external fun setLogLevel(level: Int)
 
+    // Passage Profiles (`dev.passage.profiles`), section 15 of docs/API.md.
+    @JvmStatic external fun profilesCatalogVersion(): String
+    @JvmStatic external fun profilesCatalogCount(): Int
+    @JvmStatic external fun profilesSearch(query: String, limit: Int): String
+    @JvmStatic external fun profilesBrowse(offset: Int, limit: Int): String
+    @JvmStatic external fun profilesCorrection(id: String): String?
+    @JvmStatic external fun profilesProfileTemplate(): String
+    @JvmStatic external fun profilesProfileParse(profileJson: String): String
+    @JvmStatic external fun profilesCurve(profileJson: String, sampleRate: Int, points: Int): String
+    @JvmStatic external fun profilesProcessorCreate(formatJson: String, profileJson: String): Long
+    @JvmStatic external fun profilesProcessorProcess(handle: Long, buffer: ByteBuffer, offset: Int, count: Int): Int
+    @JvmStatic external fun profilesProcessorReset(handle: Long)
+    @JvmStatic external fun profilesProcessorStats(handle: Long): String
+    @JvmStatic external fun profilesProcessorCurve(handle: Long, points: Int): String
+    @JvmStatic external fun profilesProcessorClose(handle: Long)
+
     @JvmStatic external fun baddDescriptorWitness(fd: Int, activeId: Int, snapshot: ByteArray): Int
     @JvmStatic external fun dacVendorPcmPreflight(fd: Int, deviceInfoJson: String): String
     @JvmStatic external fun dacVendorPcmClaimsPreflight(fd: Int, deviceInfoJson: String): String

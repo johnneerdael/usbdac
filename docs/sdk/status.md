@@ -51,5 +51,5 @@ These are annotations in current sources, not counts of passing tests. CI and ar
 |---|---|
 | Rust core | 1031 |
 | Rust JNI | 105 |
-| Kotlin SDK | 376 |
+| Kotlin SDK | 392 |
 | Media3 library | 33 |
