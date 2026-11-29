@@ -77,12 +77,16 @@ the DAC.
 | Native DSD | Advertised native rates and layouts, with a low-level delta-sigma tone | The packed transport and payload; no analog result |
 | Admission probes | Standard exact requests outside the advertised set | A typed rejection or, if unexpectedly admitted, a recorded discrepancy and a direct test |
 | Converted fallback | Production-driver conversion to an admitted target after a typed refusal | The target transport separately from the source fidelity; a converted leg is not source bit-perfect |
-
 | Passage Profiles | The EQ, live profile changes and bypass on PCM formats that already passed; see below | What the host sent and USB delivered with the EQ in the loop; no analog or acoustic result |
 
 The validator keeps admission results, exact playback verdicts and converted
 fallbacks separate on purpose. A rejected exact request is not a failed DAC. A
-converted leg that plays is not a bit-perfect source result. The detailed
+converted leg that plays is not a bit-perfect source result. An exact leg that
+plays without an error but does not prove bit-perfect delivery is
+`unverified`; its message names the driver's reason (for example
+`driver: feedback_unlocked`), and says when the DAC's clock feedback was lost
+during the leg. The driver keeps such a stream playing at the last valid rate,
+so the leg's frame counts still show whether the audio got through. The detailed
 acceptance rules are in the [validator design](https://github.com/johnneerdael/usbdac/blob/main/docs/design/dac-validator.md).
 
 ## Passage Profiles checks {#profiles}

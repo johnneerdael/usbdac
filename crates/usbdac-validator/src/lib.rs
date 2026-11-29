@@ -1146,7 +1146,9 @@ impl Capture {
         let feedback = stream.explicit_feedback_diagnostics();
         result.payload_sha256 = Some(format!("{:x}", hash.finalize()));
         let prefix_hex: String = prefix.iter().map(|b| format!("{b:02x}")).collect();
-        result.evidence = json!({"format": format_json(&format), "producer_timing":producer_timing, "payload_prefix_hex": prefix_hex, "stats": {"bit_perfect": stats.bit_perfect, "payload_verified": stats.payload_verified, "clock_verified": stats.clock_verified, "underruns": stats.underruns, "lost_frames": stats.lost_frames, "short_packets": stats.short_packets, "zero_packets": stats.zero_packets, "urb_timeouts": stats.urb_timeouts, "frames_written": stats.frames_written, "played_frames": stats.played_frames, "completed_transfers": stats.completed_transfers, "feedback_reports": stats.feedback_reports, "feedback_rate_hz": stats.feedback_rate_hz, "feedback_locked": stats.feedback_locked, "debug": format!("{stats:#?}")}, "feedback": format!("{feedback:#?}"), "dac_feedback_trace": format!("{:?}", dac.feedback_trace()), "events": events.lock().map(|v| v.clone()).unwrap_or_default(), "drained": stream.is_drained(), "counter_units": "PCM and DoP: wire frames; native DSD: one byte per channel", "host_enqueue_is_delivery": false, "usb_transport_only": true, "dop_decoder_lock": "not_observed"});
+        // The driver's own reason, read before close: closing reports NoStream.
+        let blocker = stream.bit_perfect_blocker();
+        result.evidence = json!({"format": format_json(&format), "producer_timing":producer_timing, "payload_prefix_hex": prefix_hex, "stats": {"bit_perfect": stats.bit_perfect, "payload_verified": stats.payload_verified, "clock_verified": stats.clock_verified, "underruns": stats.underruns, "lost_frames": stats.lost_frames, "short_packets": stats.short_packets, "zero_packets": stats.zero_packets, "urb_timeouts": stats.urb_timeouts, "frames_written": stats.frames_written, "played_frames": stats.played_frames, "completed_transfers": stats.completed_transfers, "feedback_reports": stats.feedback_reports, "feedback_rate_hz": stats.feedback_rate_hz, "feedback_locked": stats.feedback_locked, "feedback_stale": stats.feedback_stale, "debug": format!("{stats:#?}")}, "bit_perfect_blocker": blocker.map(|b| b.code()), "feedback": format!("{feedback:#?}"), "dac_feedback_trace": format!("{:?}", dac.feedback_trace()), "events": events.lock().map(|v| v.clone()).unwrap_or_default(), "drained": stream.is_drained(), "counter_units": "PCM and DoP: wire frames; native DSD: one byte per channel", "host_enqueue_is_delivery": false, "usb_transport_only": true, "dop_decoder_lock": "not_observed"});
         if result.error.is_none()
             && stats.bit_perfect
             && stats.payload_verified
@@ -1163,10 +1165,7 @@ impl Capture {
             result.status = "unverified".into();
             result.error_stage = Some("evidence".into());
             result.error_code = Some("unverified".into());
-            result.error = Some(
-                "Strict lossless, payload, clock or bit-perfect evidence was not established"
-                    .into(),
-            );
+            result.error = Some(unverified_reason(stats.feedback_stale, blocker));
         }
         let close = stream.close();
         mark_stream_closed();
@@ -1360,6 +1359,26 @@ fn mark_stop(result: &mut LegResult, reason: &str, stage: &str) {
         .into(),
     );
 }
+/// Why an exact leg that played without an error is not verified, naming the
+/// driver's bit-perfect blocker and calling out lost feedback, which plays on
+/// at the last valid rate since explicit feedback loss stopped ending streams.
+fn unverified_reason(
+    feedback_stale: bool,
+    blocker: Option<usbdac_core::BitPerfectBlocker>,
+) -> String {
+    let base = "Strict lossless, payload, clock or bit-perfect evidence was not established";
+    let mut reason = match blocker {
+        Some(b) => format!("{base} (driver: {})", b.code()),
+        None => base.to_string(),
+    };
+    if feedback_stale {
+        reason.push_str(
+            "; clock feedback was lost during the leg and the stream kept playing at the last valid rate",
+        );
+    }
+    reason
+}
+
 fn format_json(f: &StreamFormat) -> Value {
     json!({"encoding": format!("{:?}", f.encoding), "sample_rate": f.sample_rate, "counter_rate_hz": f.counter_rate_hz(), "channels": f.channels, "valid_bits": f.valid_bits, "subslot_bytes": f.subslot_bytes, "interface_number": f.interface_number, "alt_setting": f.alt_setting, "endpoint_address": f.endpoint_address, "service_interval_us": f.service_interval_us, "explicit_feedback": f.explicit_feedback, "pacing": format!("{:?}", f.pacing), "clock": f.clock.as_ref().map(|clock| json!({"control_interface":clock.control_interface, "source_id":clock.source_id, "resolution":clock.resolution.code(), "path":clock.path.iter().map(|hop| json!({"id":hop.id, "kind":hop.kind.code(), "detail":format!("{:?}",hop.kind)})).collect::<Vec<_>>() }))})
 }
@@ -1741,6 +1760,18 @@ fn modulate(integrator: &mut f64, input: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unverified_leg_names_the_blocker_and_lost_feedback() {
+        use usbdac_core::BitPerfectBlocker;
+        let lost = super::unverified_reason(true, Some(BitPerfectBlocker::FeedbackUnlocked));
+        assert!(lost.contains("(driver: feedback_unlocked)"), "{lost}");
+        assert!(lost.contains("clock feedback was lost"), "{lost}");
+        let other = super::unverified_reason(false, Some(BitPerfectBlocker::LostFrames));
+        assert!(other.contains("(driver: lost_frames)"), "{other}");
+        assert!(!other.contains("feedback"), "{other}");
+        assert!(!super::unverified_reason(false, None).contains("driver:"));
+    }
+
     use super::*;
     #[test]
     fn delta_sigma_known_zero_vector_is_msb_first() {
