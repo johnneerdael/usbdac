@@ -3,6 +3,7 @@ package dev.usbdac
 import dev.usbdac.internal.VolumeBackend
 import dev.usbdac.internal.VolumeOp
 import dev.usbdac.internal.VolumeWriteQueue
+import dev.usbdac.internal.logWarning
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.concurrent.Executor
@@ -45,6 +46,19 @@ public data class StartupVolumeReport(
 )
 
 /**
+ * The volume control a [DacVolume] drives now.
+ *
+ * @property range The range of the control, in dB.
+ * @property hasMute Every Feature Unit of the route has a writable mute.
+ * @property startup What the start-up step did on this route, before anything could play through it.
+ */
+public data class VolumeControlInfo(
+    val range: VolumeRange,
+    val hasMute: Boolean,
+    val startup: StartupVolumeReport,
+)
+
+/**
  * The DAC's hardware volume (the volume and mute of the Feature Units on the stream's playback
  * paths, driven together; see docs/sdk/controls.md).
  *
@@ -53,6 +67,14 @@ public data class StartupVolumeReport(
  * reach a direct USB stream.
  *
  * It works with or without a stream, for as long as the [DacSession] is open.
+ *
+ * ### The route follows the stream
+ * The Feature Units the volume drives are the ones on the paths of the stream in use, so a stream
+ * that plays to another terminal can change them. The handle follows: after each stream opens,
+ * [control] (and [range], [hasMute], [startup] and [state]) describe the route that stream
+ * installed. [control] is `null` while the stream's terminal has no usable volume; writes then fail
+ * with [DacEvent.VolumeWriteFailed], and [range], [hasMute] and [startup] keep the last route's
+ * values.
  *
  * ### Threading
  * [setDb], [setFraction], [step] and [setMute] return at once from any thread, including the main
@@ -64,18 +86,37 @@ public data class StartupVolumeReport(
  */
 public class DacVolume internal constructor(
     private val backend: VolumeBackend,
-    /** The range of the control, in dB. */
-    public val range: VolumeRange,
-    /** The DAC has a writable mute. */
-    public val hasMute: Boolean,
+    range: VolumeRange,
+    hasMute: Boolean,
     initial: VolumeState,
-    /** What the library did with the DAC's level when it opened, before any stream could start. */
-    public val startup: StartupVolumeReport,
+    startup: StartupVolumeReport,
     executor: Executor,
     private val onWriteFailed: (DacException) -> Unit,
 ) {
     private val deviceLock = Any()
     private val mutableState = MutableStateFlow(initial)
+    private val mutableControl = MutableStateFlow<VolumeControlInfo?>(VolumeControlInfo(range, hasMute, startup))
+
+    @Volatile
+    private var lastControl = VolumeControlInfo(range, hasMute, startup)
+
+    /** The control the volume drives now, or `null` while the stream's terminal has none. */
+    public val control: StateFlow<VolumeControlInfo?> get() = mutableControl
+
+    /** Whether there is a usable control now ([control] is not `null`). */
+    public val available: Boolean get() = mutableControl.value != null
+
+    /** The range of the control, in dB (the last route's while [control] is `null`). */
+    public val range: VolumeRange get() = lastControl.range
+
+    /** The DAC has a writable mute on every unit of the route (the last route's while [control] is `null`). */
+    public val hasMute: Boolean get() = lastControl.hasMute
+
+    /**
+     * What the library did with the DAC's level before anything could play through the route
+     * (the last route's while [control] is `null`).
+     */
+    public val startup: StartupVolumeReport get() = lastControl.startup
 
     @Volatile
     private var closed = false
@@ -151,6 +192,28 @@ public class DacVolume internal constructor(
         queue.clear()
     }
 
+    /**
+     * VOL2-4 (second grounding pass): reads the control the native side has installed now (a
+     * stream picks its own route, `stream_open.rs` then `refresh_stream_volume_control`) and, when
+     * there is one, its level, so [range], [hasMute], [startup] and [state] describe the route in
+     * use. Blocking; the session calls it after a stream opens.
+     */
+    internal fun followRoute() {
+        synchronized(deviceLock) {
+            if (closed) return
+            val now = backend.control()
+            if (now != null) {
+                lastControl = now
+                try {
+                    mutableState.value = backend.get()
+                } catch (error: DacException) {
+                    logWarning("reading the volume of the new route failed", error)
+                }
+            }
+            mutableControl.value = now
+        }
+    }
+
     private fun checkOpen() {
         if (closed) throw DacException(DacErrorCode.INVALID_STATE, "the session is closed")
     }
@@ -172,4 +235,31 @@ public class DacVolume internal constructor(
 
         private const val MAX_STEPS = 255
     }
+}
+
+/**
+ * The session's volume handle after a stream opened (VOL2-4): [current] follows the route
+ * installed now, or, when the session had none, a handle is made if a stream's own discovery found
+ * one. Once made, the same handle is kept, so a collector of its flows keeps working.
+ */
+internal fun followVolumeRoute(
+    current: DacVolume?,
+    backend: VolumeBackend,
+    executor: Executor,
+    onWriteFailed: (DacException) -> Unit,
+): DacVolume? {
+    if (current != null) {
+        current.followRoute()
+        return current
+    }
+    val control = backend.control() ?: return null
+    return DacVolume(
+        backend = backend,
+        range = control.range,
+        hasMute = control.hasMute,
+        initial = backend.get(),
+        startup = control.startup,
+        executor = executor,
+        onWriteFailed = onWriteFailed,
+    )
 }
