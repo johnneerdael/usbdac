@@ -230,6 +230,8 @@ pub(crate) struct Played {
     close: Value,
     /// Microseconds spent in `ProfileProcessor::process`, per chunk.
     process_us: Vec<u64>,
+    /// Milliseconds since the previous stream closed, when this one started.
+    since_previous_close_ms: Option<u64>,
 }
 
 /// How one case drives the processor.
@@ -295,6 +297,7 @@ fn play<S>(
         termination: None,
         close: json!({"status": "not_opened"}),
         process_us: Vec::new(),
+        since_previous_close_ms: crate::since_previous_close_ms(),
     };
     let format = match dac.negotiate(request) {
         Ok(format) if exact_format(request, &format) => format,
@@ -439,7 +442,9 @@ fn play<S>(
         "frames_written": stats.frames_written, "played_frames": stats.played_frames,
         "events": events.lock().map(|v| v.clone()).unwrap_or_default(),
     });
-    played.close = match stream.close() {
+    let close = stream.close();
+    crate::mark_stream_closed();
+    played.close = match close {
         Ok(()) => json!({"status": "closed"}),
         Err(error) => {
             if is_device_lost(&error) {
@@ -478,6 +483,7 @@ fn case(name: &str, request: &StreamRequest, played: &Played) -> Value {
         "close": played.close,
         "error": played.error,
         "termination_reason": played.termination,
+        "since_previous_close_ms": played.since_previous_close_ms,
     })
 }
 
@@ -849,6 +855,7 @@ mod tests {
                 termination: None,
                 close: json!({"status": "closed"}),
                 process_us: Vec::new(),
+                since_previous_close_ms: None,
             };
             let mut state = match (run.setup)(self.pcm) {
                 Ok(state) => state,

@@ -30,6 +30,29 @@ const NATIVE_USB_LOG_RESERVE: u64 = 256 * 1024;
 const NATIVE_USB_QUEUE_CAPACITY: usize = 128;
 const TONE_HZ: f64 = 997.0;
 const AMPLITUDE: f64 = 0.01;
+/// Device probes after failures, per run: enough to see a state persist or
+/// change without flooding the report.
+const MAX_FAILURE_PROBES: usize = 8;
+/// Host files the platform worker adds (`attachments/`): per file, and in all.
+const ATTACHMENT_LIMIT: u64 = 8 * 1024 * 1024;
+const ATTACHMENTS_LIMIT: u64 = 24 * 1024 * 1024;
+
+/// When the last stream closed, for the settle time before the next open.
+static LAST_STREAM_CLOSE: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub(crate) fn mark_stream_closed() {
+    if let Ok(mut last) = LAST_STREAM_CLOSE.lock() {
+        *last = Some(Instant::now());
+    }
+}
+
+/// Milliseconds since the previous stream closed, if one has.
+pub(crate) fn since_previous_close_ms() -> Option<u64> {
+    LAST_STREAM_CLOSE
+        .lock()
+        .ok()
+        .and_then(|last| last.map(|at| at.elapsed().as_millis() as u64))
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RunOptions {
@@ -94,6 +117,9 @@ pub struct Report {
     /// Passage Profiles on this device: EQ at each verified rate, profile
     /// changes during playback, and bit-exact bypass.
     pub profile_results: Vec<Value>,
+    /// What the device answered when asked directly after a failure: USB
+    /// status, device descriptor, clock rate and validity (`Dac::probe`).
+    pub failure_probes: Vec<Value>,
     pub cancelled: bool,
     pub error: Option<String>,
 }
@@ -285,7 +311,7 @@ impl Capture {
         device_lost: &AtomicBool,
         progress: impl Fn(&Progress),
     ) -> Report {
-        let mut report = Report { schema_version: 1, started_unix_ms: unix_ms(), coverage: "Each advertised alternate: all discrete rates and standard points within ranges. Separate standard admission probes challenge unrepresented exact requests; unexpected admission is not evidence of decoding. DoP transport is not proof of DAC decoding.".into(), signal: json!({"frequency_hz": TONE_HZ, "amplitude_peak": AMPLITUDE, "channel_polarity": "even positive, odd inverted", "dsd": "first-order delta-sigma, initial integrator zero, chronological MSB-first", "digest": "SHA-256 of bytes accepted by stream.write; DoP marker supplied by driver"}), capabilities: Value::Null, mode_coverage: Value::Null, status: "running".into(), plan: vec![], unattempted_plan: vec![], admission_plan: vec![], unattempted_admission_plan: vec![], admission_results: vec![], fallback_results: vec![], termination_reason: None, legs: vec![], host_timing_incidents: vec![], profile_results: vec![], cancelled: false, error: None };
+        let mut report = Report { schema_version: 1, started_unix_ms: unix_ms(), coverage: "Each advertised alternate: all discrete rates and standard points within ranges. Separate standard admission probes challenge unrepresented exact requests; unexpected admission is not evidence of decoding. DoP transport is not proof of DAC decoding.".into(), signal: json!({"frequency_hz": TONE_HZ, "amplitude_peak": AMPLITUDE, "channel_polarity": "even positive, odd inverted", "dsd": "first-order delta-sigma, initial integrator zero, chronological MSB-first", "digest": "SHA-256 of bytes accepted by stream.write; DoP marker supplied by driver"}), capabilities: Value::Null, mode_coverage: Value::Null, status: "running".into(), plan: vec![], unattempted_plan: vec![], admission_plan: vec![], unattempted_admission_plan: vec![], admission_results: vec![], fallback_results: vec![], termination_reason: None, legs: vec![], host_timing_incidents: vec![], profile_results: vec![], failure_probes: vec![], cancelled: false, error: None };
         self.record("run_started", json!({"options": options, "info": format!("{:?}", dac.info()), "volume": format!("{:?}", dac.volume().map(|v| v.get()))}));
         let caps = match dac.capabilities() {
             Ok(c) => c,
@@ -337,6 +363,12 @@ impl Capture {
             self.record("mode_transition", json!({"index": index, "request": format!("{:?}", plan.request), "advertised_alt": plan.alt}));
             let result = self.run_leg(dac, plan, &options, cancel, device_lost);
             self.record("leg_finished", leg_summary(&result, plan.identity));
+            if matches!(result.status.as_str(), "failed" | "unverified")
+                && result.termination_reason.is_none()
+            {
+                let error = result.error.clone().unwrap_or_default();
+                self.probe_after_failure(dac, &mut report, "exact", &result.request, &error);
+            }
             let mut terminal = result.termination_reason.clone();
             let is_dop = matches!(plan.request.encoding, Encoding::DoP);
             let dop_unconfirmed = is_dop
@@ -364,6 +396,8 @@ impl Capture {
                 };
                 progress(&p);
                 self.record("progress", json!(p));
+                self.record("stream_settle", json!({"phase": "fallback",
+                    "request": format!("{:?}", plan.request), "since_previous_close_ms": since_previous_close_ms()}));
                 let mut fallback =
                     run_fallback(dac, &caps, &plan.request, &options, cancel, device_lost);
                 fallback["trigger"] = json!(if exact_rejected {
@@ -372,6 +406,14 @@ impl Capture {
                     "dop_decoder_unconfirmed"
                 });
                 self.record("fallback_finished", fallback_summary(&fallback));
+                if matches!(fallback["status"].as_str(), Some("failed" | "inconclusive")) {
+                    let request = fallback["target_request"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    let error = fallback["error"].to_string();
+                    self.probe_after_failure(dac, &mut report, "fallback", &request, &error);
+                }
                 if let Some(reason) = fallback.get("termination_reason").and_then(Value::as_str) {
                     terminal = Some(reason.into());
                 }
@@ -445,6 +487,8 @@ impl Capture {
                     };
                     progress(&p);
                     self.record("progress", json!(p));
+                    self.record("stream_settle", json!({"phase": "fallback",
+                        "request": format!("{:?}", plan.request), "since_previous_close_ms": since_previous_close_ms()}));
                     let mut fallback =
                         run_fallback(dac, &caps, &plan.request, &options, cancel, device_lost);
                     fallback["trigger"] = json!(if expected_rejected {
@@ -453,6 +497,14 @@ impl Capture {
                         "dop_decoder_unconfirmed"
                     });
                     self.record("fallback_finished", fallback_summary(&fallback));
+                    if matches!(fallback["status"].as_str(), Some("failed" | "inconclusive")) {
+                        let request = fallback["target_request"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        let error = fallback["error"].to_string();
+                        self.probe_after_failure(dac, &mut report, "fallback", &request, &error);
+                    }
                     if let Some(reason) = fallback.get("termination_reason").and_then(Value::as_str)
                     {
                         terminal = Some(reason.into());
@@ -590,12 +642,91 @@ impl Capture {
                        "request": format!("{request:?}")}),
             );
             let terminal = result["termination_reason"].as_str().map(str::to_owned);
+            if result["status"] == "failed" {
+                let error = result["error"].to_string();
+                self.probe_after_failure(dac, report, name, &format!("{request:?}"), &error);
+            }
             report.profile_results.push(result);
             self.save(report);
             if terminal.is_some() {
                 report.termination_reason = terminal;
                 break;
             }
+        }
+    }
+
+    /// Asks the device directly after a failure (`Dac::probe`), for the
+    /// report: whether it still answers USB and how its clock stands.
+    fn probe_after_failure(
+        &self,
+        dac: &Dac,
+        report: &mut Report,
+        phase: &str,
+        request: &str,
+        error: &str,
+    ) {
+        if report.failure_probes.len() >= MAX_FAILURE_PROBES {
+            return;
+        }
+        let traced = dac.feedback_trace().map(|trace| format_json(&trace.format));
+        let value = match dac.probe(None) {
+            Ok(probe) => {
+                let outcome = |elapsed: u64, result: Result<Value, String>| match result {
+                    Ok(value) => json!({"elapsed_us": elapsed, "ok": value}),
+                    Err(error) => json!({"elapsed_us": elapsed, "error": error}),
+                };
+                json!({
+                    "device_status": outcome(probe.device_status.elapsed_us,
+                        probe.device_status.result.clone().map(|s| json!(s))),
+                    "device_descriptor_hex": outcome(probe.device_descriptor.elapsed_us,
+                        probe.device_descriptor.result.clone().map(|bytes| json!(
+                            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()))),
+                    "clock_sample_rate_hz": probe.sample_rate_hz.as_ref().map(|o|
+                        outcome(o.elapsed_us, o.result.clone().map(|r| json!(r)))),
+                    "clock_valid": probe.clock_valid.as_ref().map(|o|
+                        outcome(o.elapsed_us, o.result.clone().map(|v| json!(v)))),
+                })
+            }
+            Err(error) => json!({"probe_error": format!("[{}] {error}", error.code())}),
+        };
+        let entry = json!({
+            "phase": phase, "request": request, "error": error,
+            "elapsed_ms": self.started.elapsed().as_millis() as u64,
+            "last_stream_format": traced, "probe": value,
+        });
+        self.record("failure_probe", entry.clone());
+        report.failure_probes.push(entry);
+        self.save(report);
+    }
+
+    /// Adds a host diagnostic file to the capture (for example macOS's USB
+    /// log or IORegistry): `attachments/<name>`, truncated to 8 MB.
+    pub fn add_attachment(&self, name: &str, bytes: &[u8]) {
+        let safe: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let result = (|| -> io::Result<()> {
+            let dir = self.dir.join("attachments");
+            fs::create_dir_all(&dir)?;
+            let limit = (ATTACHMENT_LIMIT as usize).min(bytes.len());
+            fs::write(dir.join(&safe), &bytes[..limit])
+        })();
+        match result {
+            Ok(()) => self.record(
+                "attachment_added",
+                json!({"name": safe, "bytes": bytes.len(), "truncated": bytes.len() as u64 > ATTACHMENT_LIMIT}),
+            ),
+            Err(error) => self.record(
+                "capture_warning",
+                json!({"message": format!("attachment {safe}: {error}")}),
+            ),
         }
     }
 
@@ -680,6 +811,30 @@ impl Capture {
                     }
                 }
             }
+            let mut attached = 0u64;
+            if let Ok(entries) = fs::read_dir(self.dir.join("attachments")) {
+                let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+                paths.sort();
+                for path in paths {
+                    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    let bytes = match fs::read(&path) {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            warnings.push(format!("attachment {name} unavailable: {error}"));
+                            continue;
+                        }
+                    };
+                    if attached + bytes.len() as u64 > ATTACHMENTS_LIMIT {
+                        warnings.push(format!("attachment {name} omitted: attachments over 24 MB"));
+                        continue;
+                    }
+                    attached += bytes.len() as u64;
+                    zip.start_file(format!("attachments/{name}"), options)?;
+                    zip.write_all(&bytes)?;
+                }
+            }
             zip.start_file("capture-status.json", options)?;
             serde_json::to_writer_pretty(
                 &mut zip,
@@ -722,6 +877,11 @@ impl Capture {
             payload_bytes: 0,
             evidence: json!({}),
         };
+        let since_close = since_previous_close_ms();
+        self.record(
+            "stream_settle",
+            json!({"request": format!("{:?}", plan.request), "since_previous_close_ms": since_close}),
+        );
         let negotiation_started = Instant::now();
         let negotiation = dac.negotiate(&plan.request);
         timing.record(
@@ -1008,7 +1168,10 @@ impl Capture {
                     .into(),
             );
         }
-        match stream.close() {
+        let close = stream.close();
+        mark_stream_closed();
+        result.evidence["since_previous_close_ms"] = json!(since_close);
+        match close {
             Ok(()) => result.close_outcome = json!({"status": "closed"}),
             Err(e) => {
                 result.close_outcome =
@@ -1758,6 +1921,7 @@ mod tests {
             legs: vec![],
             host_timing_incidents: vec![],
             profile_results: vec![],
+            failure_probes: vec![],
             cancelled: false,
             error: None,
         };
@@ -2034,6 +2198,30 @@ mod tests {
         let status: Value = serde_json::from_str(&status).unwrap();
         assert_eq!(status["partial"], false);
         assert_eq!(status["warnings"].as_array().unwrap().len(), 0);
+        drop(archive);
+        drop(capture);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn host_attachments_are_exported_under_a_safe_name() {
+        let dir = std::env::temp_dir().join(format!(
+            "usbdac-validator-attach-{}-{}",
+            std::process::id(),
+            unix_ms()
+        ));
+        let capture = Capture::new(&dir).unwrap();
+        capture.add_attachment("macos usb/log.txt", b"kernel: USB reset\n");
+        let path = dir.join("diagnostics.zip");
+        capture.export_zip(&path).unwrap();
+        let mut archive = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let mut text = String::new();
+        archive
+            .by_name("attachments/macos_usb_log.txt")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "kernel: USB reset\n");
         drop(archive);
         drop(capture);
         fs::remove_dir_all(dir).unwrap();

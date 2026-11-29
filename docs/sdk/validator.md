@@ -116,6 +116,9 @@ The archive is written locally. A typical report contains:
 | Device | VID:PID, product and manufacturer, firmware revision where available, link speed, active configuration, descriptors, permission and claim outcomes |
 | Plan | Ordered exact, admission and fallback cases, including cases not reached |
 | Passage Profiles | Each profile case: format, stages, measured and designed gain, hand-overs, click windows, DSP load, checks and transport counters |
+| Failure probes | After a failed case (up to eight per run): whether the DAC still answers USB (GET_STATUS, device descriptor) and its clock's current rate and validity, each timed, with the format that was playing |
+| Settle times | For every stream, the milliseconds since the previous one closed |
+| macOS host files | `attachments/macos-ioreg-start.txt` and `-end.txt` (the USB IORegistry when the DAC attached and after the run, which shows a re-enumeration) and `attachments/macos-usb-log.txt` (the kernel's USB host log, and coreaudiod's USB messages, for the run window: resets, timeouts, transaction errors, disconnects). Android does not let an app read the kernel log, so Android reports have the probes and settle times but not these files |
 | Legs | Request, negotiated format, interface and alternate, subslot, valid bits, endpoint, pacing, service interval, frames, counters, payload SHA-256, close outcome |
 | Diagnostics | Driver log, feedback trace, host timing samples, conversion evidence and any bounded truncation |
 | Status | `passed_usb`, expected rejection, unsupported, no fallback, inconclusive, cancelled or device loss |

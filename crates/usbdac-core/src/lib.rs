@@ -50,6 +50,7 @@ mod config;
 mod dac;
 #[cfg(target_os = "macos")]
 pub mod darwin_discovery;
+mod device_probe;
 mod endpoint;
 mod error;
 mod events;
@@ -104,6 +105,7 @@ pub use config::{
     QuirkOverride, StartupVolume, UsbQueueProfile,
 };
 pub use dac::{CaptureFunctionPreflight, Dac, StreamReconfiguration, UsbRetirement};
+pub use device_probe::{DeviceProbe, ProbeOutcome};
 pub use error::{Error, HostUsbFailureKind, Result};
 pub use events::{CompatibilityFallbackTier, DacEvent, DacListener, StreamState};
 pub use fake::{PlaybackDevice, PlaybackStream};

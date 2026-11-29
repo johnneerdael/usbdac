@@ -433,6 +433,13 @@
           </div>
           <div id="clock-rows" class="card rows"></div>
         </section>
+        <section id="probes">
+          <div class="section-head">
+            <h2>Device probes after failures</h2>
+            <span>What the DAC answered when asked directly</span>
+          </div>
+          <div id="probe-rows" class="card rows"></div>
+        </section>
         <section id="cleanup">
           <div class="section-head">
             <h2>Cleanup</h2>
@@ -1251,6 +1258,33 @@
         $("cleanup-rows").append(
           el("div", "No teardown record was captured.", "empty"),
         );
+      function probePart(label, value, show) {
+        const v = obj(value);
+        if (!Object.keys(v).length) return null;
+        const time = typeof v.elapsed_us === "number" ? " in " + (v.elapsed_us / 1000).toFixed(1) + " ms" : "";
+        return "error" in v ? label + " failed" + time + " (" + v.error + ")" : label + " " + show(v.ok) + time;
+      }
+      const probes = arr(report.failure_probes).map(obj);
+      for (const p of probes) {
+        const pr = obj(p.probe);
+        const parts = pr.probe_error
+          ? ["probe refused: " + pr.probe_error]
+          : [
+              probePart("USB status", pr.device_status, (s) => "0x" + Number(s).toString(16)),
+              probePart("descriptor", pr.device_descriptor_hex, () => "read"),
+              probePart("clock", pr.clock_sample_rate_hz, (r) => r + " Hz"),
+              probePart("clock valid", pr.clock_valid, (b) => (b ? "yes" : "no")),
+            ].filter(Boolean);
+        row(
+          $("probe-rows"),
+          "After " + (p.phase || "a failure") + " · " + requestLabel(p.request || ""),
+          parts.join(" · "),
+          p,
+          null,
+        );
+      }
+      if (!probes.length)
+        $("probe-rows").append(el("div", "No failure needed a device probe.", "empty"));
       let limit = 100;
       function renderLogs() {
         const q = $("log-search").value.toLowerCase(),
