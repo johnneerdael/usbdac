@@ -49,9 +49,9 @@ baseline.
    unprivileged.
 2. Attach the DAC when the app asks. On Android, approve the system USB
    permission dialog if it appears.
-3. Let the exact-format matrix finish. The app then runs the admission probes,
-   the converted-fallback probes where an exact request is refused, and the
-   Passage Profiles checks on the formats that passed.
+3. Let the exact-format matrix finish. The app then runs the Passage Profiles
+   checks on the formats that passed, the admission probes, and the
+   converted-fallback probes where an exact request is refused.
 4. Choose **Save diagnostics** (macOS) or **Save** (Android) and keep the ZIP.
    The app can save a partial report after a cancellation, a device loss or a
    handled error.
@@ -87,8 +87,8 @@ acceptance rules are in the [validator design](https://github.com/johnneerdael/u
 
 ## Passage Profiles checks {#profiles}
 
-After the matrix, the validator runs [Passage Profiles](passage-profiles.md) on
-the device: on the PCM formats the matrix verified (mono or stereo, 8, 16, 24
+Right after the exact matrix, before the admission and fallback phases, the
+validator runs [Passage Profiles](passage-profiles.md) on the device: on the PCM formats the matrix verified (mono or stereo, 8, 16, 24
 or 32 bits), with the processor where `ProfileOutput` puts it, in front of the
 stream. The driver's transport checks then cover exactly the processed bytes.
 The signal stays at the validator's -40 dBFS, and nothing needs listening.

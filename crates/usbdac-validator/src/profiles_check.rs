@@ -1,4 +1,4 @@
-//! Passage Profiles on the real device.
+//! Passage Profiles on the real device, right after the exact matrix.
 //!
 //! Every case runs on a PCM format the exact matrix already played and
 //! verified. The processor sits where `ProfileOutput` puts it, in front of

@@ -383,6 +383,20 @@ impl Capture {
                 break;
             }
         }
+        // Passage Profiles needs only the verified exact formats, so it runs
+        // before the long admission and fallback phases: a later stop cannot
+        // cost its evidence.
+        if report.termination_reason.is_none() && options.passage_profiles {
+            self.run_profiles(
+                dac,
+                &plans,
+                &mut report,
+                &options,
+                cancel,
+                device_lost,
+                &progress,
+            );
+        }
         if report.termination_reason.is_none() {
             for (index, plan) in probes.iter().enumerate() {
                 if let Some(reason) = stop_reason(cancel, device_lost) {
@@ -452,17 +466,6 @@ impl Capture {
                 }
             }
         }
-        if report.termination_reason.is_none() && options.passage_profiles {
-            self.run_profiles(
-                dac,
-                &plans,
-                &mut report,
-                &options,
-                cancel,
-                device_lost,
-                &progress,
-            );
-        }
         if report.termination_reason.as_deref() != Some("device_lost") {
             report.termination_reason = stop_reason(cancel, device_lost)
                 .map(str::to_owned)
@@ -522,8 +525,8 @@ impl Capture {
         self.save(&report);
         report
     }
-    /// The Passage Profiles cases, on the PCM formats the exact matrix
-    /// verified: `eq_apply` at each rate, `live_change` at the highest and
+    /// The Passage Profiles cases, run right after the exact matrix on the
+    /// PCM formats it verified: `eq_apply` at each rate, `live_change` at the highest and
     /// `bypass` at the lowest.
     #[allow(clippy::too_many_arguments)]
     fn run_profiles(
