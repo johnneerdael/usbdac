@@ -62,6 +62,17 @@ pub fn snapshot(context: &Context) -> rusb::Result<Vec<Attachment>> {
             audio_playback_interfaces: Vec::new(),
             descriptor_error: None,
         };
+        // libusb's Darwin backend dereferences a device's cached IOKit state
+        // in get_active_config_descriptor without a null check (libusb
+        // 1.0.27, darwin_usb.c:969), and a device that is half torn down
+        // (a wedged DAC after a failed re-enumeration) has none: the call
+        // segfaults. get_config_descriptor checks (darwin_usb.c:986), so ask
+        // it first and skip a device whose state is gone.
+        if let Err(error) = device.config_descriptor(0) {
+            evidence.descriptor_error = Some(format!("device not ready: {error}"));
+            result.push(Attachment { evidence, device });
+            continue;
+        }
         match device.active_config_descriptor() {
             Ok(config) => {
                 evidence.active_configuration = Some(config.number());
