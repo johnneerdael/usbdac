@@ -267,6 +267,7 @@ class OutputSelectorTest {
             override fun setMute(muted: Boolean): VolumeState = state.copy(muted = muted).also { state = it }
             override fun originalDb(): Double? = 0.0
             override fun handBack() = true
+            override fun control(): VolumeControlInfo? = null
         }
         val volume = DacVolume(backend, VolumeRange(-80.0, 0.0, 1.0), true, state,
             StartupVolumeReport(listOf(0.0), listOf(-40.0), 0.0, true, false, -40.0),

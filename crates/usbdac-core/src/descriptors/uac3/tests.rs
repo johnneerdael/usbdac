@@ -387,7 +387,17 @@ fn adc3_feature_unit_keeps_master_channel_controls_and_wide_string_id() {
     for len in 0..d.len() {
         assert!(parse_feature_unit(&d[..len]).is_err());
     }
-    let mut invalid = d;
-    invalid[0] = 14;
-    assert!(parse_feature_unit(&invalid).is_err());
+    // VOL-11: a length that is no whole number of control words is read as
+    // ALSA reads it (mixer.c:2239-2243, "(ftr->bLength - 7) / 4"): the whole
+    // words, then the string ID in the last two bytes.
+    let mut padded = d;
+    padded[0] = 14;
+    let unit = parse_feature_unit(&padded).unwrap();
+    assert_eq!(unit.controls, [Controls(0x8000_0003)]);
+    assert_eq!(unit.string_id, 0x3440);
+    // Below the header, bmaControls(0) and wFeatureDescrStr it is invalid
+    // (validate.c:213-221).
+    let mut short = d;
+    short[0] = 10;
+    assert!(parse_feature_unit(&short).is_err());
 }

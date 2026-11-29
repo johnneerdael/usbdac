@@ -45,6 +45,15 @@ pub(super) struct AudioControlTopology {
     pub(super) feature_units: Vec<FeatureUnit>,
     pub(super) output_terminals: Vec<OutputTerminal>,
     pub(super) sources: Vec<(u8, Vec<u8>)>,
+    /// VOL-11: units whose descriptor is invalid, by ID. ALSA skips them
+    /// (mixer.c:3197-3200); their inputs are unknown, so one that feeds a
+    /// non-USB Output Terminal may carry the stream and refuses the route.
+    pub(super) invalid_units: Vec<u8>,
+    /// VOL-11: Input Terminals whose descriptor is invalid, by ID. A terminal
+    /// has no inputs, so it carries no stream but its own; one that a
+    /// stream's terminal link names still counts when matching the stream to
+    /// its AudioControl interface.
+    pub(super) invalid_input_terminals: Vec<u8>,
 }
 
 pub(super) fn parse_audio_control_topologies(
@@ -94,13 +103,20 @@ pub(super) fn parse_audio_control_topology(
         feature_units: Vec::new(),
         output_terminals: Vec::new(),
         sources: Vec::new(),
+        invalid_units: Vec::new(),
+        invalid_input_terminals: Vec::new(),
     };
     if protocol == AudioControlProtocol::Uac3 {
         for d in DescriptorIter::new(extra).filter(|d| d.get(1) == Some(&0x24)) {
             match d.get(2).copied() {
                 Some(2) => {
-                    let t = crate::descriptors::uac3::parse_input_terminal(d)
-                        .map_err(|e| e.to_string())?;
+                    let t = match crate::descriptors::uac3::parse_input_terminal(d) {
+                        Ok(t) => t,
+                        Err(error) => {
+                            skip_invalid_input_terminal(&mut topology, d, &error.to_string())?;
+                            continue;
+                        }
+                    };
                     topology.input_terminals.push(InputTerminal {
                         b_terminal_id: t.id,
                         w_terminal_type: t.terminal_type,
@@ -112,8 +128,13 @@ pub(super) fn parse_audio_control_topology(
                     });
                 }
                 Some(3) => {
-                    let t = crate::descriptors::uac3::parse_output_terminal(d)
-                        .map_err(|e| e.to_string())?;
+                    let t = match crate::descriptors::uac3::parse_output_terminal(d) {
+                        Ok(t) => t,
+                        Err(error) => {
+                            skip_invalid_output_terminal(d, &error.to_string())?;
+                            continue;
+                        }
+                    };
                     topology.sources.push((t.id, vec![t.source_id]));
                     topology.output_terminals.push(OutputTerminal {
                         b_terminal_id: t.id,
@@ -124,8 +145,13 @@ pub(super) fn parse_audio_control_topology(
                     });
                 }
                 Some(7) => {
-                    let f = crate::descriptors::uac3::parse_feature_unit(d)
-                        .map_err(|e| e.to_string())?;
+                    let f = match crate::descriptors::uac3::parse_feature_unit(d) {
+                        Ok(f) => f,
+                        Err(error) => {
+                            skip_invalid_unit(&mut topology, d, &error.to_string())?;
+                            continue;
+                        }
+                    };
                     topology.sources.push((f.id, vec![f.source_id]));
                     topology.feature_units.push(FeatureUnit {
                         b_unit_id: f.id,
@@ -155,33 +181,48 @@ pub(super) fn parse_audio_control_topology(
                 topology.streaming_interfaces = header.ba_interface_nr;
             }
             Some(UAC2_INPUT_TERMINAL) => {
-                let terminal = if is_v1 {
+                let terminal = match if is_v1 {
                     parser.parse_input_terminal_v1(extra)
                 } else {
                     parser.parse_input_terminal(extra)
-                }
-                .map_err(|e| e.to_string())?;
+                } {
+                    Ok(terminal) => terminal,
+                    Err(error) => {
+                        skip_invalid_input_terminal(&mut topology, extra, &error.to_string())?;
+                        continue;
+                    }
+                };
                 topology.input_terminals.push(terminal);
             }
             Some(UAC2_OUTPUT_TERMINAL) => {
-                let terminal = if is_v1 {
+                let terminal = match if is_v1 {
                     parser.parse_output_terminal_v1(extra)
                 } else {
                     parser.parse_output_terminal(extra)
-                }
-                .map_err(|e| e.to_string())?;
+                } {
+                    Ok(terminal) => terminal,
+                    Err(error) => {
+                        skip_invalid_output_terminal(extra, &error.to_string())?;
+                        continue;
+                    }
+                };
                 topology
                     .sources
                     .push((terminal.b_terminal_id, vec![terminal.b_source_id]));
                 topology.output_terminals.push(terminal);
             }
             Some(UAC2_FEATURE_UNIT) => {
-                let unit = if is_v1 {
+                let unit = match if is_v1 {
                     parser.parse_feature_unit_v1(extra)
                 } else {
                     parser.parse_feature_unit(extra)
-                }
-                .map_err(|e| e.to_string())?;
+                } {
+                    Ok(unit) => unit,
+                    Err(error) => {
+                        skip_invalid_unit(&mut topology, extra, &error.to_string())?;
+                        continue;
+                    }
+                };
                 topology
                     .sources
                     .push((unit.b_unit_id, vec![unit.b_source_id]));
@@ -190,7 +231,12 @@ pub(super) fn parse_audio_control_topology(
             Some(4 | 5) => {
                 let count = extra.get(4).copied().unwrap_or(0) as usize;
                 if count == 0 || extra.len() < 6 + count {
-                    return Err("malformed USB mixer/selector sources".to_string());
+                    skip_invalid_unit(
+                        &mut topology,
+                        extra,
+                        "malformed USB mixer/selector sources",
+                    )?;
+                    continue;
                 }
                 // VOL-8: every input of a selector, as of a mixer. The active
                 // pin is not read (it would take a request to a unit the volume
@@ -283,9 +329,68 @@ fn push_pass_through_unit(topology: &mut AudioControlTopology, subtype: u8, desc
     match inputs {
         Some(inputs) if !inputs.is_empty() => topology.sources.push((unit_id, inputs.to_vec())),
         Some(_) => {}
-        None => log_warn!(
-            "[USB] AudioControl unit {unit_id} (subtype 0x{subtype:02x}) is too short for its inputs; the volume walk does not pass through it"
-        ),
+        None => {
+            log_warn!(
+                "[USB] AudioControl unit {unit_id} (subtype 0x{subtype:02x}) is too short for its inputs; the volume walk does not pass through it"
+            );
+            // VOL-11: its inputs are unknown; it may carry the stream.
+            topology.invalid_units.push(unit_id);
+        }
+    }
+}
+
+/// VOL-11 of the 2026-11-28 grounding review: an invalid unit descriptor is
+/// skipped, as ALSA skips it (mixer.c:3197-3200, "return 0; /* skip invalid
+/// unit */"), instead of failing every route of the device. Its ID is kept:
+/// its inputs are unknown, so if it feeds a non-USB Output Terminal the
+/// route is refused (`walk_volume_paths`). A descriptor too short to name
+/// its unit still fails the topology.
+fn skip_invalid_unit(
+    topology: &mut AudioControlTopology,
+    descriptor: &[u8],
+    error: &str,
+) -> Result<(), String> {
+    let Some(&unit_id) = descriptor.get(3) else {
+        return Err(error.to_string());
+    };
+    log_warn!("[USB] AudioControl unit {unit_id} is invalid and skipped: {error}");
+    topology.invalid_units.push(unit_id);
+    Ok(())
+}
+
+/// VOL-11: an invalid Input Terminal descriptor is skipped (mixer.c:3197-3200).
+/// A terminal is a source with no inputs, so it carries no stream but its
+/// own. Its ID is kept so a stream that names it is not matched to another
+/// interface.
+fn skip_invalid_input_terminal(
+    topology: &mut AudioControlTopology,
+    descriptor: &[u8],
+    error: &str,
+) -> Result<(), String> {
+    let Some(&terminal_id) = descriptor.get(3) else {
+        return Err(error.to_string());
+    };
+    log_warn!("[USB] AudioControl input terminal {terminal_id} is invalid and skipped: {error}");
+    topology.invalid_input_terminals.push(terminal_id);
+    Ok(())
+}
+
+/// VOL-11: an invalid Output Terminal descriptor is skipped only when its
+/// wTerminalType (offset 4, every protocol) shows a USB streaming terminal
+/// (0x0101), the end of a capture path. Any other output may be fed by the
+/// stream and heard (a listener output), and a route that does not see it
+/// would claim a level that output does not have, so it still fails the
+/// topology.
+fn skip_invalid_output_terminal(descriptor: &[u8], error: &str) -> Result<(), String> {
+    match descriptor.get(4..6) {
+        Some(&[low, high]) if u16::from_le_bytes([low, high]) == 0x0101 => {
+            log_warn!(
+                "[USB] AudioControl USB streaming output terminal {} is invalid and skipped: {error}",
+                descriptor[3]
+            );
+            Ok(())
+        }
+        _ => Err(error.to_string()),
     }
 }
 
@@ -505,6 +610,19 @@ pub(super) fn walk_volume_paths<'a, E>(
         return Ok(walk);
     }
     let graph = PathGraph::new(topology);
+    // VOL-11 (hearing safety): an invalid unit that feeds a non-USB Output
+    // Terminal may carry the stream there, through inputs nothing could read.
+    // No route that leaves it out is known to lower that output.
+    if let Some(unit) = topology
+        .invalid_units
+        .iter()
+        .find(|unit| graph.ancestors.contains(unit))
+    {
+        walk.conflict = Some(format!(
+            "AudioControl unit {unit} feeds an output but its descriptor is invalid; the stream may reach that output through it"
+        ));
+        return Ok(walk);
+    }
     let mut pending = vec![terminal_link];
     let mut visited = HashSet::new();
 

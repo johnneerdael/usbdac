@@ -156,7 +156,7 @@ internal class AndroidOutputPlatform(context: Context) : OutputPlatform {
 internal class SessionLink(override val session: DacSession) : DirectLink {
     override val dac: DacDeviceInfo get() = session.info
     override val capabilities: DacCapabilities get() = session.capabilities
-    override val hasUsableVolume: Boolean get() = session.volume != null
+    override val hasUsableVolume: Boolean get() = session.volume?.available == true
     override val volume: DacVolume? get() = session.volume
 
     override var stream: DacStream? = null

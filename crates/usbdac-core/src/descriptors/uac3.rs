@@ -410,7 +410,11 @@ pub fn parse_feature_unit(data: &[u8]) -> Result<FeatureUnit, DescriptorError> {
         return Err(invalid("truncated ADC3 feature unit"));
     }
     let length = usize::from(data[0]);
-    if length < 11 || (length - 7) % 4 != 0 {
+    // VOL-11 of the 2026-11-28 grounding review: ALSA requires the header,
+    // bmaControls(0) and wFeatureDescrStr (validate.c:213-221,
+    // validate_uac3_feature_unit) and counts the control words by integer
+    // division (mixer.c:2239-2243, "channels = (ftr->bLength - 7) / 4 - 1").
+    if length < 11 {
         return Err(invalid("invalid ADC3 feature control words"));
     }
     let d = descriptor(data, 7, length)?;
@@ -419,9 +423,8 @@ pub fn parse_feature_unit(data: &[u8]) -> Result<FeatureUnit, DescriptorError> {
     Ok(FeatureUnit {
         id: d[3],
         source_id: d[4],
-        controls: (5..length - 2)
-            .step_by(4)
-            .map(|at| Controls(le32(d, at)))
+        controls: (0..(length - 7) / 4)
+            .map(|word| Controls(le32(d, 5 + word * 4)))
             .collect(),
         string_id: le16(d, length - 2),
     })

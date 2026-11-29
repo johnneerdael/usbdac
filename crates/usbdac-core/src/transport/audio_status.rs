@@ -347,6 +347,29 @@ struct EndpointStatus {
 pub(super) struct AudioStatus {
     endpoints: Vec<EndpointStatus>,
     fault_capture_control: Option<u8>,
+    /// VOL-10: (AudioControl interface, unit) of each Feature Unit change
+    /// notice since the last `take_control_notifications`.
+    control_notifications: Vec<(u8, u8)>,
+}
+
+/// VOL-10 of the 2026-11-28 grounding review: the (interface, entity) of each
+/// UAC2/UAC3 interrupt message that says a Feature Unit's mute (CS 0x01) or
+/// volume (CS 0x02) changed (bAttribute CUR). ALSA drops vendor and endpoint
+/// messages (bInfo D0, D1; mixer.c:3787-3794), then invalidates the cached
+/// value of the unit's controls and notifies them (mixer.c:3737-3785,
+/// snd_usb_mixer_interrupt_v2). Every channel counts. A trailing partial
+/// record is ignored, as ALSA's loop does.
+fn feature_unit_notifications(packet: &[u8]) -> Vec<(u8, u8)> {
+    packet
+        .chunks_exact(6)
+        .filter(|record| {
+            record[0] & 0x03 == 0
+                && record[1] == CURRENT_ATTRIBUTE
+                && matches!(record[3], 0x01 | 0x02)
+                && record[5] != 0
+        })
+        .map(|record| (record[4], record[5]))
+        .collect()
 }
 
 fn capture_only_scope<'a>(
@@ -381,6 +404,7 @@ impl AudioStatus {
             return Ok(Self {
                 endpoints: Vec::new(),
                 fault_capture_control: None,
+                control_notifications: Vec::new(),
             });
         }
         let config = claimed
@@ -738,7 +762,13 @@ impl AudioStatus {
         Ok(Self {
             endpoints,
             fault_capture_control: None,
+            control_notifications: Vec::new(),
         })
+    }
+
+    /// VOL-10: the Feature Unit change notices seen since the last call.
+    pub(super) fn take_control_notifications(&mut self) -> Vec<(u8, u8)> {
+        std::mem::take(&mut self.control_notifications)
     }
 
     /// Clear pre-stream sticky state immediately before this endpoint's first data submission.
@@ -817,6 +847,26 @@ impl AudioStatus {
             if let Some((status, bytes)) = endpoint.slot.take_completion() {
                 if status == LIBUSB_TRANSFER_NO_DEVICE {
                     return Err(Error::DeviceLost);
+                }
+                if status == LIBUSB_TRANSFER_COMPLETED {
+                    // VOL-10: a knob or button on the DAC; the stream's
+                    // proofs below are not affected by it. Kept once per
+                    // unit until taken, so a stream that never takes them
+                    // (capture) holds a bounded list.
+                    let notified: Vec<(u8, u8)> = if endpoint.uac1.is_some() {
+                        let control = endpoint.control;
+                        super::uac1_status::uac1_entity_notifications(bytes)
+                            .into_iter()
+                            .map(|unit| (control, unit))
+                            .collect()
+                    } else {
+                        feature_unit_notifications(bytes)
+                    };
+                    for unit in notified {
+                        if !self.control_notifications.contains(&unit) {
+                            self.control_notifications.push(unit);
+                        }
+                    }
                 }
                 if status != LIBUSB_TRANSFER_COMPLETED {
                     let recovery =
@@ -1614,5 +1664,37 @@ mod tests {
         target.add_data_endpoint(4, 1, 0x81);
         assert_eq!(target.streaming, vec![(3, 2), (4, 1)]);
         assert_eq!(target.data_endpoints, vec![(4, 1, 0x81)]);
+    }
+}
+
+#[cfg(test)]
+mod feature_unit_notification_tests {
+    use super::*;
+
+    #[test]
+    fn uac2_cur_notices_for_volume_and_mute_name_their_unit() {
+        // bInfo, bAttribute, wValue (CN, CS), wIndex (interface, entity).
+        let packet = [
+            0, 1, 0, 2, 0, 5, // volume, master channel, FU 5
+            0, 1, 2, 1, 0, 6, // mute, channel 2, FU 6
+            1, 1, 0, 2, 0, 7, // vendor-specific: dropped (mixer.c:3792)
+            2, 1, 0, 2, 0x81, 0, // endpoint: dropped
+            0, 2, 0, 2, 0, 8, // RANGE: not a level change
+            0, 1, 0, 3, 0, 9, // another control selector
+            0, 1, 0, 2, 0, 0, // the interface itself
+        ];
+        assert_eq!(feature_unit_notifications(&packet), vec![(0, 5), (0, 6)]);
+        // A trailing partial record is ignored, as ALSA does.
+        assert_eq!(feature_unit_notifications(&packet[..8]), vec![(0, 5)]);
+    }
+
+    #[test]
+    fn uac1_status_words_from_the_control_interface_name_their_unit() {
+        // bStatusType (D3..0 originator 0 = AudioControl), bOriginator.
+        let packet = [0x80, 5, 0x81, 1, 0xc0, 6, 0x00, 7, 0x80, 0];
+        assert_eq!(
+            super::super::uac1_status::uac1_entity_notifications(&packet),
+            vec![5, 7]
+        );
     }
 }

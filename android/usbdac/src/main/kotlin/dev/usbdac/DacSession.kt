@@ -8,10 +8,7 @@ import dev.usbdac.internal.NativeListener
 import dev.usbdac.internal.NativeVolumeBackend
 import dev.usbdac.internal.logWarning
 import dev.usbdac.internal.parseCapabilities
-import dev.usbdac.internal.parseStartupReport
 import dev.usbdac.internal.parseStreamFormat
-import dev.usbdac.internal.parseVolumeRange
-import dev.usbdac.internal.parseVolumeState
 import dev.usbdac.internal.toJson
 import dev.usbdac.internal.toCaptureJson
 import dev.usbdac.internal.parseCaptureFormat
@@ -99,36 +96,45 @@ public class DacSession private constructor(
     public val events: SharedFlow<DacEvent> get() = mutableEvents
 
     /**
-     * The hardware volume, or `null` when the DAC has no usable volume control: it has none, or the
-     * start-up attenuation ([DacConfig.startupVolume]) could not be verified. With a volume,
-     * [DacVolume.startup] says what the library did to the level when the session opened. Without
-     * one, [openStream] fails with [DacErrorCode.VOLUME_UNAVAILABLE] unless
-     * [DacConfig.requireHardwareVolume] is off.
+     * The hardware volume, or `null` while no usable volume control has been found: the DAC has
+     * none, or the start-up attenuation ([DacConfig.startupVolume]) could not be verified. With a
+     * volume, [DacVolume.startup] says what the library did to the level before anything could play
+     * through it.
+     *
+     * The route is chosen per stream (VOL2-4), so this follows the streams: after each stream
+     * opens, [DacVolume.control] describes the route it installed. A session opened without a
+     * volume gets one when a stream's own discovery finds it (the idle discovery at open cannot
+     * always tell the stream's AudioControl interface), and keeps that same handle afterwards.
+     * [openStream] fails with [DacErrorCode.VOLUME_UNAVAILABLE] when the stream's own route has no
+     * usable volume and [DacConfig.requireHardwareVolume] is on.
      */
-    public val volume: DacVolume?
+    public val volume: DacVolume? get() = volumeHandle
+
+    @Volatile
+    private var volumeHandle: DacVolume? = null
+    private val volumeBackend = NativeVolumeBackend(dac)
+    private val onVolumeWriteFailed: (DacException) -> Unit = { error -> mutableEvents.tryEmit(DacEvent.VolumeWriteFailed(error)) }
 
     private val deviceListener = object : NativeListener {
         override fun onEvent(type: Int, a: Long, b: Double, message: String?) {
             val event = decodeEvent(type, a, b, message)
             if (event is DacEvent.DeviceLost) mutableState.update { if (it == DacState.CLOSED) it else DacState.LOST }
+            if (event is DacEvent.VolumeChanged) volumeHandle?.observe(event.state)
             mutableEvents.tryEmit(event)
         }
     }
 
     init {
         nativeCall { Native.dacSetListener(dac, deviceListener) }
-        val range = nativeCall { Native.volumeRange(dac)?.let(::parseVolumeRange) }
-        volume = range?.let {
-            val backend = NativeVolumeBackend(dac)
-            DacVolume(
-                backend = backend,
-                range = it,
-                hasMute = capabilities.hasMute,
-                initial = nativeCall { parseVolumeState(Native.volumeGet(dac)) },
-                startup = nativeCall { parseStartupReport(requireNotNull(Native.volumeStartup(dac))) },
-                executor = volumeExecutor,
-                onWriteFailed = { error -> mutableEvents.tryEmit(DacEvent.VolumeWriteFailed(error)) },
-            )
+        volumeHandle = followVolumeRoute(null, volumeBackend, volumeExecutor, onVolumeWriteFailed)
+    }
+
+    /** VOL2-4: after a stream opened, the volume handle follows the route it installed. */
+    private fun followStreamVolume() {
+        try {
+            volumeHandle = followVolumeRoute(volumeHandle, volumeBackend, volumeExecutor, onVolumeWriteFailed)
+        } catch (error: DacException) {
+            logWarning("following the stream's volume route failed", error)
         }
     }
 
@@ -188,6 +194,7 @@ public class DacSession private constructor(
         try {
             signals.seedBitPerfect(nativeCall { Native.streamIsBitPerfect(handle) })
             mutableState.update { if (it == DacState.READY) DacState.STREAMING else it }
+            followStreamVolume()
             return opened
         } catch (error: Throwable) {
             runCatching { opened.close() }.onFailure(error::addSuppressed)
@@ -236,6 +243,7 @@ public class DacSession private constructor(
             signals.seedBitPerfect(nativeCall { Native.streamIsBitPerfect(handle) })
             stream = opened
             mutableState.update { if (it == DacState.READY) DacState.STREAMING else it }
+            followStreamVolume()
             return StreamReconfiguration(opened, cause)
         } catch (error: Throwable) {
             runCatching { Native.streamClose(handle) }.onFailure(error::addSuppressed)
@@ -268,6 +276,7 @@ public class DacSession private constructor(
             stream = output
             duplex = pair
             mutableState.update { if (it == DacState.READY) DacState.STREAMING else it }
+            followStreamVolume()
             return pair
         } catch (error: Throwable) {
             runCatching { Native.streamClose(playbackHandle) }.onFailure(error::addSuppressed)

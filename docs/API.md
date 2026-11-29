@@ -1043,7 +1043,9 @@ above the primary. After the start-up step every unit is brought down to the
 quietest unit's level (with `StartupVolume::Keep` too), on each unit's own
 steps; alignment only ever lowers. A silent primary (CUR 0x8000) stays silent
 and the other units go to their minimum or stay silent. A primary below another unit's minimum
-could only be made honest by raising it, so such a route is not offered. A step
+stays where it is too: the other units go to their own minimum and `get()` reports the loudest
+of them, so nothing is raised (VOL2-3). Only a primary whose maximum is below another unit's
+minimum, which no level can bring in step, is not offered. A step
 down never raises the level (from the silence code, a one-unit route writes
 nothing); a step up is a raise the host asked for, so from silence it goes to
 the floor. When a write fails part-way on one unit, a raise (volume up, unmute)
@@ -1114,9 +1116,14 @@ volume.hand_back() -> Result<bool>
   the record. With `HandBack::RestoreOriginal` this happens at close; with
   `Keep` the record survives in the process so a later `open` of the same device
   still knows the true original.
-- `VolumeChanged` events are sent for changes made through this library, not
-  for a physical knob; call `get()` to poll (it sends the event if the level
-  differs from the last one it saw).
+- `VolumeChanged` events are sent for changes made through this library and,
+  while a stream is open, for a change the DAC reports on its AudioControl
+  status interrupt endpoint for a unit of the route (a knob or button; VOL-10,
+  `mixer.c` 3737-3828): the library reads the route again and sends the event
+  when the level differs, or clears the cached level when that read fails. A
+  knob on a DAC that reports nothing, or turned while no stream is open, is
+  not seen; call `get()` to poll (it sends the event if the level differs from
+  the last one it saw).
 
 ### Start-up volume protection
 

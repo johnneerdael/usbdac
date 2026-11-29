@@ -1,5 +1,6 @@
 package dev.usbdac.internal
 
+import dev.usbdac.VolumeControlInfo
 import dev.usbdac.VolumeState
 import dev.usbdac.nativeCall
 
@@ -12,6 +13,8 @@ internal interface VolumeBackend {
     fun setMute(muted: Boolean): VolumeState
     fun originalDb(): Double?
     fun handBack(): Boolean
+    /** The volume control the DAC has now (the route the last stream installed), or `null`. */
+    fun control(): VolumeControlInfo?
 }
 
 /** [VolumeBackend] over the JNI functions of one DAC handle. */
@@ -23,4 +26,9 @@ internal class NativeVolumeBackend(private val dac: Long) : VolumeBackend {
     override fun setMute(muted: Boolean) = nativeCall { parseVolumeState(Native.volumeSetMute(dac, muted)) }
     override fun originalDb(): Double? = nativeCall { Native.volumeOriginalDb(dac) }.takeUnless { it.isNaN() }
     override fun handBack(): Boolean = nativeCall { Native.volumeHandBack(dac) }
+    override fun control(): VolumeControlInfo? = nativeCall {
+        val range = Native.volumeRange(dac)?.let(::parseVolumeRange) ?: return@nativeCall null
+        val startup = Native.volumeStartup(dac)?.let(::parseStartupReport) ?: return@nativeCall null
+        VolumeControlInfo(range, parseCapabilities(Native.dacCapabilities(dac)).hasMute, startup)
+    }
 }

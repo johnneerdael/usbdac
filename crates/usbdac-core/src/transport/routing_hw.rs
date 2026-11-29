@@ -2126,8 +2126,14 @@ fn resolve_cluster_cached(
                             == 7 + (usize::from(cluster.channels) + 1) * usize::from(bytes[5])
                 }
                 0x20 => bytes.len() == 6 + (usize::from(cluster.channels) + 1) * 4,
-                0x30 => crate::descriptors::uac3::parse_feature_unit(bytes)
-                    .is_ok_and(|f| f.controls.len() == usize::from(cluster.channels) + 1),
+                // The exact length, as for UAC1 and UAC2 above: the parser
+                // reads a padded unit by whole words (VOL-11), which the
+                // routing check does not accept.
+                0x30 => {
+                    bytes.len() == 7 + (usize::from(cluster.channels) + 1) * 4
+                        && crate::descriptors::uac3::parse_feature_unit(bytes)
+                            .is_ok_and(|f| f.controls.len() == usize::from(cluster.channels) + 1)
+                }
                 _ => false,
             };
             if !valid {

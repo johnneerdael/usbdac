@@ -4,6 +4,7 @@ import dev.usbdac.internal.VolumeBackend
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -16,6 +17,7 @@ private class FakeBackend : VolumeBackend {
     var muted: Boolean? = false
     var failNext: DacException? = null
     var original: Double? = -20.0
+    var control: VolumeControlInfo? = null
 
     private fun state() = VolumeState(db = -80 + 80 * fraction, fraction = fraction, muted = muted)
     private fun check() {
@@ -37,6 +39,7 @@ private class FakeBackend : VolumeBackend {
     }
     override fun originalDb() = original
     override fun handBack(): Boolean { calls += "handBack"; check(); return true }
+    override fun control(): VolumeControlInfo? { calls += "control"; return control }
 }
 
 class DacVolumeTest {
@@ -202,5 +205,72 @@ class DacVolumeTest {
         assertEquals(listOf("setMute(true)"), backend.calls)
         assertEquals(true, volume.state.value.muted)
         assertFalse(volume(hasMute = false).hasMute)
+    }
+
+    /**
+     * VOL2-4 (second grounding pass): the native route is chosen per stream, so the handle follows
+     * the control installed now: its range, its mute and its start-up report, and the level read
+     * from it, rather than the route the idle discovery found when the session opened.
+     */
+    @Test
+    fun theHandleFollowsTheRouteTheStreamInstalled() {
+        val volume = volume()
+        assertTrue(volume.available)
+        val speaker = VolumeControlInfo(
+            range = VolumeRange(-60.0, 0.0, 0.5),
+            hasMute = false,
+            startup = startup.copy(appliedDb = listOf(-60.0)),
+        )
+        backend.control = speaker
+        backend.fraction = 0.25
+        backend.calls.clear()
+        volume.followRoute()
+        assertEquals(listOf("control", "get"), backend.calls)
+        assertEquals(speaker, volume.control.value)
+        assertEquals(VolumeRange(-60.0, 0.0, 0.5), volume.range)
+        assertFalse("a route with a unit that cannot mute has no mute", volume.hasMute)
+        assertEquals(listOf(-60.0), volume.startup.appliedDb)
+        assertEquals("the level of the route now in use", 0.25, volume.state.value.fraction, 0.0)
+        // A stream whose terminal has no usable volume: the handle stays and says so.
+        backend.control = null
+        volume.followRoute()
+        assertFalse(volume.available)
+        assertNull(volume.control.value)
+        assertEquals("the last route's range is kept for display", VolumeRange(-60.0, 0.0, 0.5), volume.range)
+    }
+
+    @Test
+    fun aSessionWithoutAVolumeAtOpenGetsOneWhenAStreamFindsIt() {
+        val created = followVolumeRoute(null, backend, inline) { errors += it }
+        assertNull("no route, no handle", created)
+        backend.control = VolumeControlInfo(VolumeRange(-80.0, 0.0, 1.0), true, startup)
+        val volume = followVolumeRoute(null, backend, inline) { errors += it }!!
+        assertTrue(volume.available)
+        assertEquals(0.5, volume.state.value.fraction, 0.0)
+        assertEquals(startup, volume.startup)
+        // Once made, the same handle follows later routes.
+        backend.control = null
+        assertSame(volume, followVolumeRoute(volume, backend, inline) { errors += it })
+        assertFalse(volume.available)
+    }
+
+    @Test
+    fun aVolumeChangeTheDacReportedUpdatesTheState() {
+        val volume = volume()
+        volume.observe(VolumeState(-12.0, 0.85, true))
+        assertEquals(VolumeState(-12.0, 0.85, true), volume.state.value)
+        volume.close()
+        volume.observe(VolumeState(-1.0, 0.99, false))
+        assertEquals("a closed handle keeps its last state", -12.0, volume.state.value.db, 0.0)
+    }
+
+    @Test
+    fun aClosedHandleNoLongerFollows() {
+        val volume = volume()
+        volume.close()
+        backend.control = null
+        volume.followRoute()
+        assertEquals(emptyList<String>(), backend.calls)
+        assertTrue(volume.available)
     }
 }

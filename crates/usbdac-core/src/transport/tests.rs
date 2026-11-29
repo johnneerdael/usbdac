@@ -3728,6 +3728,8 @@ mod volume_topology_fixtures {
             feature_units,
             output_terminals,
             sources,
+            invalid_units: Vec::new(),
+            invalid_input_terminals: Vec::new(),
         }
     }
 
@@ -4258,11 +4260,13 @@ mod volume_unit_set_tests {
         assert_eq!(levels(&dac), (0, -20 * DB));
     }
 
-    /// Review round 2, fix 4: alignment only ever lowers. A primary below
-    /// another unit's minimum could only be made honest by raising it, so the
-    /// route is refused, under Attenuate and Keep alike.
+    /// VOL2-3 (second grounding pass): a primary below another unit's minimum
+    /// is a quiet, safe state. The route is kept: the primary is not touched
+    /// (alignment only ever lowers), the other unit comes down to its own
+    /// minimum, and the reported level is the loudest unit's, an upper bound on
+    /// every branch. Under Attenuate and Keep alike.
     #[test]
-    fn a_primary_below_another_units_minimum_refuses_the_route() {
+    fn a_primary_below_another_units_minimum_keeps_the_route_at_the_loudest_level() {
         let coarse = RawRange {
             min: -60 * DB,
             max: 0,
@@ -4273,13 +4277,33 @@ mod volume_unit_set_tests {
             dac.dac.lock().unwrap().range = Some(coarse);
             set_unit(&dac, SECOND, -70 * DB);
             open_with(&dac, startup);
-            assert!(!has_hardware_volume(), "{startup:?}");
-            let fake = dac.dac.lock().unwrap();
-            assert!(
-                fake.units[&SECOND].volume_writes.is_empty(),
-                "the primary is never raised: {:?}",
-                fake.units[&SECOND].volume_writes
-            );
+            assert!(has_hardware_volume(), "{startup:?}");
+            {
+                let fake = dac.dac.lock().unwrap();
+                assert!(
+                    fake.units[&SECOND].volume_writes.is_empty(),
+                    "the primary is never raised: {:?}",
+                    fake.units[&SECOND].volume_writes
+                );
+            }
+            // FU 5 at its minimum, the primary where it was.
+            assert_eq!(levels(&dac), (-60 * DB, -70 * DB), "{startup:?}");
+            // The reported level is the loudest branch's.
+            assert_eq!(cached_volume_state().unwrap().db, -60.0, "{startup:?}");
+            let report = startup_report().unwrap();
+            assert_eq!(report.applied_db, vec![-60.0], "{startup:?}");
+            assert!(report.attenuated, "{startup:?}");
+            assert_eq!(read_volume_state().unwrap().db, -60.0);
+            // A step down raises nothing; the bottom of the control neither.
+            assert_eq!(step_volume(-1, 16).unwrap().db, -60.0);
+            assert_eq!(write_volume_fraction(0.0).unwrap().db, -60.0);
+            assert_eq!(levels(&dac), (-60 * DB, -70 * DB), "{startup:?}");
+            assert!(dac.dac.lock().unwrap().units[&SECOND]
+                .volume_writes
+                .is_empty());
+            // A raise the host asks for moves both.
+            assert_eq!(write_volume_db(-50.0).unwrap().db, -50.0);
+            assert_eq!(levels(&dac), (-50 * DB, -50 * DB), "{startup:?}");
         }
     }
 
@@ -5449,6 +5473,9 @@ mod volume_pass_through_tests {
         assert!(dac.dac.lock().unwrap().requests_to(VIA).is_empty());
     }
 
+    /// A truncated unit adds no path, and (VOL-11) because it feeds an output
+    /// through inputs nothing could read, the route is refused outright: the
+    /// descriptors cause it, so it names no unit set.
     #[test]
     fn a_truncated_pass_through_unit_adds_no_path() {
         // bNrInPins says 3, but only one source byte follows.
@@ -5456,8 +5483,19 @@ mod volume_pass_through_tests {
         let topology = parse_audio_control_topology(0, 0x20, &uac2(truncated))
             .expect("a truncated unit does not fail the parse")
             .unwrap();
+        assert_eq!(topology.invalid_units, vec![VIA]);
         let dac = registered(&[FU], 0);
-        discover_and_adopt(&dac, &fake_dac::device(), &topology, 2);
+        dac.configure(crate::config::DacConfig::default());
+        {
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            let discovered = discover_hardware_volume_control_for_terminal(
+                &fake_dac::device(),
+                &topology,
+                USB_IT,
+                2,
+            );
+            assert_eq!(discovered.expect_err("refused").unit_set, None);
+        }
         assert!(!has_hardware_volume());
         assert!(dac.dac.lock().unwrap().requests_to(FU).is_empty());
     }
@@ -7436,5 +7474,449 @@ mod implicit_pcm_flush_queue_tests {
         // A transfer still on the bus but not cancelled is no flush either.
         let on_bus = [(true, false); 4];
         assert!(!flush_cancellations_outstanding(on_bus));
+    }
+}
+
+/// VOL-9 of the 2026-11-28 grounding review: ALSA's bounded retry of a mixer
+/// control transfer. A UAC1 GET is sent up to 10 times while it fails or
+/// comes back short (mixer.c:321-334, request_get_ctl_v1), a SET_CUR of any
+/// protocol up to 10 times while it fails (mixer.c:565-575,
+/// snd_usb_mixer_set_ctl_value); a timeout is never retried, and a UAC2 GET is
+/// sent once (mixer.c:351-381, request_get_ctl_v2).
+#[cfg(test)]
+mod volume_control_retry_tests {
+    use super::fake_dac::{device, Registered, INTERFACE, START_RAW, UNIT};
+    use super::*;
+
+    fn get(request: u8) -> Result<i16, String> {
+        read_feature_unit_i16_control(
+            &device(),
+            INTERFACE,
+            UNIT,
+            1,
+            request,
+            UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+        )
+    }
+
+    fn set(raw: i16) -> Result<(), String> {
+        write_feature_unit_i16_control(
+            &device(),
+            INTERFACE,
+            UNIT,
+            1,
+            UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+            raw,
+        )
+    }
+
+    fn sent(dac: &Registered) -> usize {
+        dac.dac.lock().unwrap().requests.len()
+    }
+
+    #[test]
+    fn a_uac1_get_is_retried_after_a_stall_or_a_short_reply() {
+        let dac = Registered::new(false, false);
+        dac.dac.lock().unwrap().stall_next = 3;
+        assert_eq!(get(UAC1_REQUEST_GET_CUR), Ok(START_RAW));
+        assert_eq!(sent(&dac), 4);
+        dac.dac.lock().unwrap().requests.clear();
+        dac.dac.lock().unwrap().short_reads_next = 2;
+        assert_eq!(get(UAC1_REQUEST_GET_CUR), Ok(START_RAW));
+        assert_eq!(sent(&dac), 3);
+        // The mute read too.
+        dac.dac.lock().unwrap().stall_next = 2;
+        assert_eq!(
+            read_feature_unit_bool_control(
+                &device(),
+                INTERFACE,
+                UNIT,
+                0,
+                AudioControlProtocol::Uac1,
+                UAC2_FEATURE_UNIT_MUTE_CONTROL,
+            ),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn a_uac1_get_is_sent_at_most_ten_times() {
+        let dac = Registered::new(false, false);
+        dac.dac.lock().unwrap().stall_next = 9;
+        assert_eq!(get(UAC1_REQUEST_GET_CUR), Ok(START_RAW));
+        dac.dac.lock().unwrap().requests.clear();
+        dac.dac.lock().unwrap().stall_next = 10;
+        assert!(get(UAC1_REQUEST_GET_CUR).is_err());
+        assert_eq!(sent(&dac), 10);
+    }
+
+    #[test]
+    fn a_timeout_and_a_uac2_get_are_sent_once() {
+        let dac = Registered::new(false, false);
+        dac.dac.lock().unwrap().time_out_next = 1;
+        assert!(get(UAC1_REQUEST_GET_CUR).is_err());
+        assert_eq!(sent(&dac), 1);
+        dac.dac.lock().unwrap().requests.clear();
+        dac.dac.lock().unwrap().stall_next = 1;
+        assert!(get(UAC2_REQUEST_GET_CUR).is_err());
+        assert_eq!(sent(&dac), 1);
+    }
+
+    #[test]
+    fn a_set_cur_is_retried_after_a_stall_but_not_after_a_timeout() {
+        let dac = Registered::new(false, false);
+        dac.dac.lock().unwrap().stall_next = 2;
+        assert_eq!(set(-30 * 256), Ok(()));
+        assert_eq!(sent(&dac), 3);
+        assert_eq!(dac.dac.lock().unwrap().volume[1], -30 * 256);
+        // A timeout may have reached the DAC: it is reported, not resent.
+        dac.dac.lock().unwrap().requests.clear();
+        dac.dac.lock().unwrap().time_out_next = 1;
+        assert!(set(-50 * 256).is_err());
+        assert_eq!(sent(&dac), 1);
+        // Ten STALLs fail the write.
+        dac.dac.lock().unwrap().requests.clear();
+        dac.dac.lock().unwrap().stall_next = 10;
+        assert!(set(-50 * 256).is_err());
+        assert_eq!(sent(&dac), 10);
+        assert_eq!(dac.dac.lock().unwrap().volume[1], -30 * 256);
+        // The mute write too.
+        dac.dac.lock().unwrap().stall_next = 1;
+        assert_eq!(
+            write_feature_unit_bool_control(
+                &device(),
+                INTERFACE,
+                UNIT,
+                0,
+                UAC2_FEATURE_UNIT_MUTE_CONTROL,
+                true,
+            ),
+            Ok(())
+        );
+        assert!(dac.dac.lock().unwrap().muted);
+    }
+}
+
+/// VOL-12 of the 2026-11-28 grounding review: a DAC whose CUR is below MIN at
+/// connect (not the silence code) keeps its volume. Nothing is raised: the
+/// start-up step writes nothing, the reported level is the raw value's own
+/// and the position is the bottom of the control (mixer.c:257-267).
+#[cfg(test)]
+mod volume_out_of_range_tests {
+    use super::fake_dac::{self, UNIT};
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    #[test]
+    fn a_level_below_the_minimum_at_connect_keeps_the_control() {
+        let below = -32767;
+        let dac = registered(&[], below);
+        let topology = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(10, UNIT, 0x0302)],
+        );
+        discover_and_adopt(&dac, &fake_dac::device(), &topology, 2);
+        assert!(has_hardware_volume());
+        assert!(dac.dac.lock().unwrap().volume_writes.is_empty());
+        let state = cached_volume_state().unwrap();
+        assert_eq!(state.db, f64::from(below) / 256.0);
+        assert_eq!(state.fraction, 0.0);
+        let report = startup_report().unwrap();
+        assert!(!report.attenuated);
+        assert_eq!(report.applied_db, vec![f64::from(below) / 256.0]);
+        // A step down and the bottom of the control raise nothing.
+        assert_eq!(step_volume(-1, 16).unwrap().db, f64::from(below) / 256.0);
+        assert_eq!(
+            write_volume_fraction(0.0).unwrap().db,
+            f64::from(below) / 256.0
+        );
+        assert!(dac.dac.lock().unwrap().volume_writes.is_empty());
+        // A level the host asks for is written and read back.
+        assert_eq!(write_volume_db(-60.0).unwrap().db, -60.0);
+    }
+}
+
+/// CAP-U2 of the 2026-11-28 grounding review: BADD FU 2 has a Volume control
+/// per channel of the cluster (uac3_badd30.txt:994-1018), and the Headphone
+/// profile has one stereo configuration with optional mono alternates
+/// (uac3_badd30.txt:1566-1567). ALSA sizes FU 2 from the stream interface's
+/// wMaxPacketSize, not from the stream that is playing (mixer.c:3424-3466,
+/// 3494-3498), so a mono stream on a stereo headphone attenuates both sides.
+#[cfg(test)]
+mod badd_volume_cluster_tests {
+    use super::adc3::badd_playback_volume_topology;
+    use super::fake_dac::{self, FakeUnit};
+    use super::*;
+
+    const DB: i16 = 256;
+
+    #[test]
+    fn a_mono_stream_on_a_stereo_badd_headphone_attenuates_both_channels() {
+        // Alt 1 stereo 16-bit (192), alt 2 mono 16-bit (96), synchronous.
+        let topology = badd_playback_volume_topology(0, 1, 1, 1, &[192, 96]).unwrap();
+        assert_eq!(topology.input_terminals[0].b_nr_channels, 2);
+        assert_eq!(topology.feature_units[0].bma_controls, vec![3, 12, 12]);
+        let dac = super::volume_topology_fixtures::registered(&[2], 0);
+        dac.configure(crate::config::DacConfig::default());
+        {
+            let _hold = HARDWARE_VOLUME_MUTEX.lock();
+            let discovered = discover_hardware_volume_control_for_terminal(
+                &fake_dac::device(),
+                &topology,
+                1,
+                topology.input_terminals[0].b_nr_channels,
+            )
+            .unwrap();
+            adopt_volume_control(&fake_dac::device(), discovered);
+        }
+        assert!(has_hardware_volume());
+        let unit: FakeUnit = dac.dac.lock().unwrap().units[&2].clone();
+        assert_eq!(unit.volume[1..], [-40 * DB, -40 * DB], "both sides");
+    }
+
+    #[test]
+    fn the_cluster_is_the_widest_alternate_and_never_narrower_than_the_stream() {
+        let width = |channels, sizes: &[u16]| {
+            badd_playback_volume_topology(0, 1, 1, channels, sizes)
+                .unwrap()
+                .input_terminals[0]
+                .b_nr_channels
+        };
+        // Every BADD 1 ms packet size (audio-v3.h:438-445).
+        assert_eq!(width(1, &[0x60, 0x62, 0x90, 0x93]), 1);
+        assert_eq!(width(1, &[0x60, 0xc0]), 2);
+        assert_eq!(width(1, &[0xc4]), 2);
+        assert_eq!(width(1, &[0x120, 0x60]), 2);
+        assert_eq!(width(1, &[0x126]), 2);
+        // An unknown size says nothing; the stream's own width stays.
+        assert_eq!(width(2, &[0x60, 0x1234]), 2);
+        assert_eq!(width(1, &[]), 1);
+    }
+}
+
+/// VOL-11 of the 2026-11-28 grounding review: one odd AudioControl
+/// descriptor no longer disables the volume of the whole device. ALSA accepts
+/// a Feature Unit at or above its minimum length and counts its channels by
+/// integer division (validate.c:191-211, mixer.c:2229-2243), and skips an
+/// invalid unit (mixer.c:3197-3200, "skip invalid unit"). Hearing safety: a
+/// unit that is skipped and could carry the stream to a non-USB output (its
+/// inputs are unknown) refuses the route, so a bad descriptor on a playback
+/// path never yields a "controlled" claim for the other paths.
+#[cfg(test)]
+mod volume_descriptor_tolerance_tests {
+    use super::fake_dac;
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    const DB: i16 = 256;
+    const FU: u8 = 9;
+    const OT: u8 = 2;
+    const MIC: u8 = 4;
+    const CAPTURE_FU: u8 = 6;
+    const CAPTURE_OT: u8 = 7;
+
+    fn cs(body: &[u8]) -> Vec<u8> {
+        let mut descriptor = vec![(body.len() + 2) as u8, 0x24];
+        descriptor.extend_from_slice(body);
+        descriptor
+    }
+
+    fn input(id: u8, terminal_type: u16) -> Vec<u8> {
+        let [low, high] = terminal_type.to_le_bytes();
+        cs(&[0x02, id, low, high, 0, 0x29, 2, 0, 0, 0, 0, 0, 0, 0, 0])
+    }
+
+    fn output(id: u8, terminal_type: u16, source: u8) -> Vec<u8> {
+        let [low, high] = terminal_type.to_le_bytes();
+        cs(&[0x03, id, low, high, 0, source, 0x29, 0, 0, 0])
+    }
+
+    /// A UAC2 Feature Unit with a master mute and volume, two channels, and
+    /// `pad` extra bytes before iFeature.
+    fn feature(id: u8, source: u8, pad: usize) -> Vec<u8> {
+        let mut body = vec![0x06, id, source, 0x0f, 0, 0, 0];
+        body.extend_from_slice(&[0; 8]);
+        body.extend(std::iter::repeat(0).take(pad));
+        body.push(0);
+        cs(&body)
+    }
+
+    /// A UAC2 Feature Unit below ALSA's minimum length (no bmaControls(0)).
+    fn short_feature(id: u8, source: u8) -> Vec<u8> {
+        cs(&[0x06, id, source, 0, 0, 0])
+    }
+
+    /// The USB input -> FU 9 -> headphones, plus `capture` (a microphone path).
+    fn device(capture: &[Vec<u8>]) -> Vec<u8> {
+        let mut extra = vec![
+            input(USB_IT, 0x0101),
+            feature(FU, USB_IT, 0),
+            output(OT, 0x0302, FU),
+        ];
+        extra.extend(capture.iter().cloned());
+        extra.concat()
+    }
+
+    fn opens_with_volume(extra: &[u8]) {
+        let topology = parse_audio_control_topology(fake_dac::INTERFACE, 0x20, extra)
+            .expect("parse")
+            .expect("a topology");
+        let dac = registered(&[FU], 0);
+        discover_and_adopt(&dac, &fake_dac::device(), &topology, 2);
+        assert!(has_hardware_volume());
+        assert_eq!(dac.dac.lock().unwrap().units[&FU].volume[0], -40 * DB);
+    }
+
+    #[test]
+    fn a_padded_feature_unit_is_read_by_whole_control_words() {
+        // Two bytes of padding: (bLength - 6) is no multiple of 4.
+        let unit = AudioControlParser
+            .parse_feature_unit(&feature(FU, USB_IT, 2))
+            .unwrap();
+        assert_eq!(unit.bma_controls, vec![0x0f, 0, 0]);
+        // A UAC1 unit with bControlSize 2 missing its iFeature byte: the last
+        // byte is taken as iFeature, as ALSA does, so master and channel 1.
+        let unit = AudioControlParser
+            .parse_feature_unit_v1(&[12, 0x24, 6, FU, USB_IT, 2, 3, 0, 2, 0, 2, 0])
+            .unwrap();
+        assert_eq!(unit.bma_controls, vec![3, 2]);
+        // A UAC3 unit two bytes longer than its control words.
+        let mut uac3 = vec![0x07, FU, USB_IT, 0x0f, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        uac3.extend_from_slice(&[0, 0]);
+        let unit = crate::descriptors::uac3::parse_feature_unit(&cs(&uac3)).unwrap();
+        assert_eq!(unit.controls.len(), 2);
+        // Below the minimum is still invalid.
+        assert!(AudioControlParser
+            .parse_feature_unit(&short_feature(FU, USB_IT))
+            .is_err());
+    }
+
+    #[test]
+    fn a_padded_unit_on_the_capture_side_leaves_the_playback_volume() {
+        opens_with_volume(&device(&[
+            input(MIC, 0x0201),
+            feature(CAPTURE_FU, MIC, 2),
+            output(CAPTURE_OT, 0x0101, CAPTURE_FU),
+        ]));
+    }
+
+    #[test]
+    fn an_invalid_unit_or_terminal_on_the_capture_side_is_skipped() {
+        opens_with_volume(&device(&[
+            input(MIC, 0x0201),
+            short_feature(CAPTURE_FU, MIC),
+            output(CAPTURE_OT, 0x0101, CAPTURE_FU),
+        ]));
+        // A truncated microphone terminal, and a truncated USB streaming OT.
+        let mut mic = input(MIC, 0x0201);
+        mic.truncate(9);
+        mic[0] = 9;
+        let mut usb_out = output(CAPTURE_OT, 0x0101, CAPTURE_FU);
+        usb_out.truncate(8);
+        usb_out[0] = 8;
+        opens_with_volume(&device(&[mic, feature(CAPTURE_FU, MIC, 0), usb_out]));
+    }
+
+    #[test]
+    fn an_invalid_unit_on_a_playback_branch_refuses_the_route() {
+        // USB IT -> FU 9 -> headphones, and USB IT -> invalid FU 6 -> speaker.
+        let extra = device(&[
+            short_feature(CAPTURE_FU, USB_IT),
+            output(11, 0x0301, CAPTURE_FU),
+        ]);
+        let topology = parse_audio_control_topology(fake_dac::INTERFACE, 0x20, &extra)
+            .expect("parse")
+            .expect("a topology");
+        let dac = registered(&[FU], 0);
+        dac.configure(crate::config::DacConfig::default());
+        let _hold = HARDWARE_VOLUME_MUTEX.lock();
+        let discovered = discover_hardware_volume_control_for_terminal(
+            &fake_dac::device(),
+            &topology,
+            USB_IT,
+            2,
+        );
+        let error = discovered.expect_err("the speaker branch is not known to be lowered");
+        assert_eq!(error.unit_set, None, "a refusal the descriptors cause");
+        assert!(dac.dac.lock().unwrap().requests_to(FU).is_empty());
+    }
+
+    #[test]
+    fn an_invalid_output_that_may_be_a_listener_still_fails_the_parse() {
+        let mut speaker = output(11, 0x0301, FU);
+        speaker.truncate(8);
+        speaker[0] = 8;
+        assert!(parse_audio_control_topology(0, 0x20, &device(&[speaker])).is_err());
+    }
+}
+
+/// VOL-10 of the 2026-11-28 grounding review: a Feature Unit change notice on
+/// the AudioControl interrupt endpoint (a knob or button on the DAC) makes the
+/// library read the unit again and publish what it reads, as ALSA invalidates
+/// its cache and notifies (mixer.c:3737-3802 for UAC2/3, 3813-3828 for UAC1;
+/// UAC2 §6.1, uac2_audio20.txt:7092-7097: "It is then the responsibility of
+/// the Host to query the audio function").
+#[cfg(test)]
+mod volume_notification_tests {
+    use super::fake_dac::{Registered, INTERFACE, UNIT};
+    use super::*;
+
+    const DB: i16 = 256;
+
+    #[test]
+    fn a_notice_for_the_installed_unit_reads_and_publishes_its_level() {
+        let dac = Registered::new(false, true);
+        // The knob: the DAC is louder than the cached level.
+        dac.set_levels(-30 * DB, -30 * DB);
+        let state = refresh_notified_volume().expect("the level changed");
+        assert_eq!(state.db, -30.0);
+        assert_eq!(cached_volume_state(), Some(state));
+        // Nothing changed since: no event.
+        assert_eq!(refresh_notified_volume(), None);
+    }
+
+    #[test]
+    fn a_notice_whose_read_fails_forgets_the_cached_level() {
+        let dac = Registered::new(false, true);
+        assert!(cached_volume_state().is_some());
+        dac.dac.lock().unwrap().unreachable = true;
+        assert_eq!(refresh_notified_volume(), None);
+        assert_eq!(
+            cached_volume_state(),
+            None,
+            "a level the DAC may have left is not kept"
+        );
+    }
+
+    #[test]
+    fn only_a_notice_for_a_unit_of_the_route_is_acted_on() {
+        let _dac = Registered::new(false, true);
+        assert!(route_drives_any(&[(INTERFACE, UNIT)]));
+        assert!(!route_drives_any(&[(INTERFACE, UNIT + 1)]));
+        assert!(!route_drives_any(&[(INTERFACE + 1, UNIT)]));
+    }
+
+    #[test]
+    fn a_notice_is_published_as_a_volume_change_event() {
+        let dac = Registered::new(false, true);
+        let hub = crate::events::EventHub::start();
+        let (sender, receiver) = crossbeam_channel::unbounded();
+        let listener: Arc<dyn crate::events::DacListener> =
+            Arc::new(move |event: crate::events::DacEvent| {
+                let _ = sender.send(event);
+            });
+        hub.set_dac_listener(Some(listener));
+        dac.set_levels(-25 * DB, -25 * DB);
+        let notifications = VolumeNotifications::default();
+        // Another unit: nothing is read.
+        notifications.notify(&[(INTERFACE, UNIT + 1)], &hub);
+        assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
+        notifications.notify(&[(INTERFACE, UNIT)], &hub);
+        match receiver.recv_timeout(Duration::from_secs(5)) {
+            Ok(crate::events::DacEvent::VolumeChanged(state)) => assert_eq!(state.db, -25.0),
+            other => panic!("expected a volume change, got {other:?}"),
+        }
+        hub.shutdown();
     }
 }

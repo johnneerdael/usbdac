@@ -17,6 +17,64 @@ pub(super) fn playback_volume_curve() -> VolumeCurve {
     }
 }
 
+/// VOL-9 of the 2026-11-28 grounding review: how many times ALSA sends a
+/// mixer control transfer that fails (`timeout = 10` in request_get_ctl_v1,
+/// mixer.c:313-334, and in snd_usb_mixer_set_ctl_value, mixer.c:528-575).
+const CONTROL_ATTEMPTS: usize = 10;
+
+/// Whether `request` is a UAC1 GET (GET_CUR, GET_MIN, GET_MAX, GET_RES).
+fn is_uac1_get(request: u8) -> bool {
+    matches!(
+        request,
+        UAC1_REQUEST_GET_CUR | UAC1_REQUEST_GET_MIN | UAC1_REQUEST_GET_MAX | UAC1_REQUEST_GET_RES
+    )
+}
+
+/// One Feature Unit control transfer, sent again as ALSA does (VOL-9): a UAC1
+/// GET while it fails or returns fewer than `data.len()` bytes
+/// (request_get_ctl_v1, mixer.c:321-334: "if (err >= val_len) ... else if
+/// (err == -ETIMEDOUT) return err;"), a SET_CUR of any protocol while it fails
+/// (snd_usb_mixer_set_ctl_value, mixer.c:565-575: "if (err >= 0) return 0;
+/// else if (err == -ETIMEDOUT) return err;"), up to [`CONTROL_ATTEMPTS`]
+/// times. A UAC2 GET is sent once (request_get_ctl_v2, mixer.c:351-381). A
+/// timeout is never resent: the request may have reached the DAC and its
+/// outcome is unknown, so the caller's failure handling (which counts a failed
+/// SET at the louder of before and after) gets it at once. A vanished device
+/// is not asked again either. Resending a SET sends the same value, so it never
+/// writes anything the caller did not ask for, and every caller still verifies
+/// a write by reading it back.
+fn feature_unit_control_retrying(
+    device: &UsbDevice,
+    request_type: u8,
+    request: u8,
+    value: u16,
+    index: u16,
+    data: &mut [u8],
+) -> std::io::Result<usize> {
+    let setting = request_type & USB_DIR_IN == 0;
+    let attempts = if setting || is_uac1_get(request) {
+        CONTROL_ATTEMPTS
+    } else {
+        1
+    };
+    let mut last = None;
+    for _ in 0..attempts {
+        match device.feature_unit_control(request_type, request, value, index, data) {
+            Ok(transferred) if setting || transferred >= data.len() => return Ok(transferred),
+            Ok(transferred) => last = Some(Ok(transferred)),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::TimedOut
+                    || crate::error::is_device_gone(&error.to_string()) =>
+            {
+                return Err(error)
+            }
+            Err(error) => last = Some(Err(error)),
+        }
+    }
+    // `attempts` is at least one, so `last` is set.
+    last.unwrap_or(Ok(0))
+}
+
 pub(super) fn read_feature_unit_i16_control(
     device: &UsbDevice,
     interface_number: u8,
@@ -29,8 +87,7 @@ pub(super) fn read_feature_unit_i16_control(
     let value = control_selector | (channel & 0xff);
     let index = (interface_number as u16) | ((feature_unit_id as u16) << 8);
     let mut data = [0u8; 2];
-    let transferred = device
-        .feature_unit_control(request_type, request, value, index, &mut data)
+    let transferred = feature_unit_control_retrying(device, request_type, request, value, index, &mut data)
         .map_err(|error| format!(
             "USB volume read request=0x{request:02x} interface={interface_number} unit={feature_unit_id} channel={channel} selector=0x{control_selector:04x}: {error}"
         ))?;
@@ -56,8 +113,7 @@ pub(super) fn write_feature_unit_i16_control(
     let value = control_selector | (channel & 0xff);
     let index = (interface_number as u16) | ((feature_unit_id as u16) << 8);
     let mut data = value_raw.to_le_bytes();
-    let transferred = device
-        .feature_unit_control(request_type, UAC2_REQUEST_SET_CUR, value, index, &mut data)
+    let transferred = feature_unit_control_retrying(device, request_type, UAC2_REQUEST_SET_CUR, value, index, &mut data)
         .map_err(|error| format!(
             "USB volume SET_CUR interface={interface_number} unit={feature_unit_id} channel={channel} selector=0x{control_selector:04x}: {error}"
         ))?;
@@ -81,15 +137,15 @@ pub(super) fn read_feature_unit_bool_control(
     let value = control_selector | (channel & 0xff);
     let index = (interface_number as u16) | ((feature_unit_id as u16) << 8);
     let mut data = [0u8; 1];
-    let transferred = device
-        .feature_unit_control(
-            request_type,
-            protocol.current_request(),
-            value,
-            index,
-            &mut data,
-        )
-        .map_err(|error| format!(
+    let transferred = feature_unit_control_retrying(
+        device,
+        request_type,
+        protocol.current_request(),
+        value,
+        index,
+        &mut data,
+    )
+    .map_err(|error| format!(
             "USB mute {protocol:?} GET_CUR interface={interface_number} unit={feature_unit_id} channel={channel}: {error}"
         ))?;
     if transferred < data.len() {
@@ -114,8 +170,7 @@ pub(super) fn write_feature_unit_bool_control(
     let value = control_selector | (channel & 0xff);
     let index = (interface_number as u16) | ((feature_unit_id as u16) << 8);
     let mut data = [u8::from(enabled)];
-    let transferred = device
-        .feature_unit_control(request_type, UAC2_REQUEST_SET_CUR, value, index, &mut data)
+    let transferred = feature_unit_control_retrying(device, request_type, UAC2_REQUEST_SET_CUR, value, index, &mut data)
         .map_err(|error| format!(
             "USB mute SET_CUR interface={interface_number} unit={feature_unit_id} channel={channel}: {error}"
         ))?;
@@ -467,8 +522,13 @@ pub(super) fn discover_android_usb_hardware_volume_control(
             terminal,
             channels,
         )? {
+            // CAP-U2: every channel of the cluster, whatever the stream's width.
+            let cluster = topology
+                .input_terminals
+                .first()
+                .map_or(channels, |input| input.b_nr_channels);
             return discover_hardware_volume_control_for_terminal(
-                device, &topology, terminal, channels,
+                device, &topology, terminal, cluster,
             );
         }
     }
@@ -479,10 +539,13 @@ pub(super) fn discover_android_usb_hardware_volume_control(
             clock_interface.map_or(true, |interface| topology.interface_number == interface)
                 && (topology.protocol != AudioControlProtocol::Uac1
                     || topology.streaming_interfaces.contains(&interface_number))
-                && topology
+                && (topology
                     .input_terminals
                     .iter()
                     .any(|input| input.b_terminal_id == terminal)
+                    // VOL-11: a stream whose terminal this interface skipped
+                    // as invalid still belongs here; it never matches another.
+                    || topology.invalid_input_terminals.contains(&terminal))
         })
         .collect();
     if matches.len() != 1 {
@@ -1742,10 +1805,13 @@ pub(super) fn run_startup_volume(
 /// lattice, so that the primary is not quieter than any branch. Runs under
 /// `StartupVolume::Keep` too. Review round 2, fix 4: it only ever lowers. A
 /// silent primary stays silent and the others go to their minimum; an
-/// off-lattice primary is not rounded up; a primary below another unit's
-/// minimum, which only a raise could make honest, refuses the route. Every write
-/// is read back. Updates the report's `applied_db` and `attenuated` for the
-/// primary; returns whether it wrote. Caller holds HARDWARE_VOLUME_MUTEX.
+/// off-lattice primary is not rounded up. VOL2-3 (second grounding pass): a
+/// primary below another unit's minimum stays where it is and the others come
+/// down to their own minimum, as under a silent primary; the level reported is
+/// the loudest unit's (`refresh_route_snapshot`, `honest_route_state`), an
+/// upper bound on every branch, so nothing has to be raised to be honest. Every
+/// write is read back. Updates the report's `applied_db` and `attenuated` for
+/// the primary; returns whether it wrote. Caller holds HARDWARE_VOLUME_MUTEX.
 fn align_route_units(
     device: &UsbDevice,
     route: &HardwareVolumeRoute,
@@ -1764,6 +1830,28 @@ fn align_route_units(
         .flat_map(|(unit, raws)| raws.iter().map(|&raw| unit.curve().db(raw, &unit.ranges)))
         .fold(f64::INFINITY, f64::min);
     let floor = route.floor_db();
+    // A primary that cannot even reach the floor (its maximum is below another
+    // unit's minimum) has no level every unit can follow: the control would
+    // have no span and its range would sit below the level reported. That is
+    // the descriptors, not the state at connect, so it still refuses.
+    if primary
+        .curve()
+        .range_db(primary.max_volume_raw, &primary.ranges)
+        < floor
+    {
+        return Err(format!(
+            "feature unit {} cannot come down to the level of feature unit {}: its minimum is above the primary's maximum",
+            route
+                .units()
+                .iter()
+                .skip(1)
+                .find(|unit| {
+                    unit.curve().range_db(volume_bounds(&unit.ranges).0, &unit.ranges) >= floor
+                })
+                .map_or(primary.feature_unit_id, |unit| unit.feature_unit_id),
+            primary.feature_unit_id
+        ));
+    }
     // Review round 2, fix 4: alignment only ever lowers. The primary's target
     // is never above its own quietest channel: a silent primary stays silent
     // (every other unit then goes to its minimum), an off-lattice level is not
@@ -1773,15 +1861,14 @@ fn align_route_units(
         .copied()
         .min()
         .unwrap_or(primary.min_volume_raw);
-    let primary_target = if primary_now == crate::volume::RAW_SILENCE {
+    // VOL2-3: a primary below the route's floor (another unit's minimum) is
+    // kept, as a silent one is: the units that cannot follow it go to their
+    // own minimum and the loudest of them is the level reported.
+    let below_floor = primary_now == crate::volume::RAW_SILENCE
+        || primary.curve().db(primary_now, &primary.ranges) < floor;
+    let primary_target = if below_floor {
         primary_now
     } else {
-        if primary.curve().db(primary_now, &primary.ranges) < floor {
-            return Err(format!(
-                "feature unit {} is below the minimum of another unit of the route; one level would need raising it",
-                primary.feature_unit_id
-            ));
-        }
         route.primary_at_least(quietest.max(floor)).min(primary_now)
     };
     let primary_db = primary.curve().db(primary_target, &primary.ranges);
@@ -1804,13 +1891,14 @@ fn align_route_units(
     let mut targets = Vec::new();
     for (index, (unit, raws)) in route.units().iter().zip(&current).enumerate() {
         let unit_targets: Vec<i16> = raws.iter().map(|&raw| raw.min(follow[index])).collect();
-        // The invariant: no branch above the reported (primary) level, except
-        // a unit at its minimum under a silent primary.
-        if primary_target != crate::volume::RAW_SILENCE
-            && unit_targets
-                .iter()
-                .any(|&target| unit.curve().db(target, &unit.ranges) > primary_db)
-        {
+        // The invariant: no branch above the primary's level, except a unit
+        // at (or below) its own minimum under a primary below the floor
+        // (silent or not, VOL2-3); the level reported is then that unit's.
+        let unit_min = volume_bounds(&unit.ranges).0;
+        if unit_targets.iter().any(|&target| {
+            unit.curve().db(target, &unit.ranges) > primary_db
+                && !(below_floor && target <= unit_min)
+        }) {
             return Err(format!(
                 "feature unit {} cannot come down to the level of feature unit {}",
                 unit.feature_unit_id, primary.feature_unit_id
@@ -2041,4 +2129,134 @@ pub(crate) fn ensure_volume_if_required(required: bool) -> Result<(), crate::Err
         .unwrap_or_else(|| "no volume control was found".to_string());
     log_warn!("[USB] No usable hardware volume and one is required: {reason}");
     Err(crate::Error::VolumeUnavailable)
+}
+
+/// Whether the installed volume route drives one of `units`, each an
+/// (AudioControl interface, Feature Unit) pair.
+pub(super) fn route_drives_any(units: &[(u8, u8)]) -> bool {
+    SESSION_STATE
+        .lock()
+        .as_ref()
+        .and_then(|state| state.hardware_volume_control.as_ref())
+        .is_some_and(|route| {
+            route
+                .units()
+                .iter()
+                .any(|unit| units.contains(&(unit.interface_number, unit.feature_unit_id)))
+        })
+}
+
+/// VOL-10 of the 2026-11-28 grounding review: after a change notice for a
+/// unit of the route, reads the route again, as ALSA reads the control again
+/// after invalidating its cache (mixer.c:3770-3779), and publishes what it
+/// reads: the loudest unit's level, as every read does. Returns the new state
+/// when it differs from the cached one. A read that fails forgets the cached
+/// state, which the knob may have made wrong (quieter, or muted), rather than
+/// keep reporting it.
+pub(super) fn refresh_notified_volume() -> Option<VolumeState> {
+    let _hold = HARDWARE_VOLUME_MUTEX.lock();
+    let (state, route) = volume_route().ok()?;
+    match refresh_route_snapshot(&state.device, &route) {
+        Ok((snapshot, _)) => {
+            let volume = volume_state_of(&snapshot);
+            publish_hardware_volume_snapshot(state.hardware_volume_generation, volume).ok()?;
+            (state.hardware_volume_state != Some(volume)).then_some(volume)
+        }
+        Err(error) => {
+            log_warn!("[USB] Reading the volume after a change notice failed: {error}");
+            if !crate::error::is_device_gone(&error) {
+                publish_or_forget(state.hardware_volume_generation, None);
+            }
+            None
+        }
+    }
+}
+
+const NOTICE_IDLE: u8 = 0;
+const NOTICE_RUNNING: u8 = 1;
+const NOTICE_AGAIN: u8 = 2;
+
+/// VOL-10: the re-reads a stream's Feature Unit change notices ask for. The
+/// notices arrive on the USB event thread, which must not wait on volume I/O
+/// (a host write can hold the volume lock for a while), so the read runs on a
+/// short-lived thread. Notices that arrive while it reads are folded into one
+/// more read.
+#[derive(Default)]
+pub(crate) struct VolumeNotifications {
+    state: Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl VolumeNotifications {
+    /// A notice for `units`: read the route again if it drives one of them,
+    /// and send `VolumeChanged` when the level differs.
+    pub(super) fn notify(&self, units: &[(u8, u8)], events: &EventSink) {
+        if !route_drives_any(units) {
+            return;
+        }
+        loop {
+            match self.state.load(Ordering::Acquire) {
+                NOTICE_IDLE => {
+                    if self
+                        .state
+                        .compare_exchange(
+                            NOTICE_IDLE,
+                            NOTICE_RUNNING,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        self.spawn(events.clone());
+                        return;
+                    }
+                }
+                NOTICE_RUNNING => {
+                    if self
+                        .state
+                        .compare_exchange(
+                            NOTICE_RUNNING,
+                            NOTICE_AGAIN,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+        }
+    }
+
+    fn spawn(&self, events: EventSink) {
+        let state = Arc::clone(&self.state);
+        let context = context::current();
+        let spawned = thread::Builder::new()
+            .name("usbdac-volume-notice".to_string())
+            .spawn(move || {
+                let _scope = context.enter();
+                loop {
+                    if let Some(volume) = refresh_notified_volume() {
+                        events.emit_dac(crate::events::DacEvent::VolumeChanged(volume));
+                    }
+                    if state
+                        .compare_exchange(
+                            NOTICE_RUNNING,
+                            NOTICE_IDLE,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        break;
+                    }
+                    state.store(NOTICE_RUNNING, Ordering::Release);
+                }
+            });
+        if let Err(error) = spawned {
+            log_warn!("[USB] Could not start the volume notice reader: {error}");
+            self.state.store(NOTICE_IDLE, Ordering::Release);
+        }
+    }
 }

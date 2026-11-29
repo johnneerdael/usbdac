@@ -4628,13 +4628,76 @@ pub(super) fn adc3_badd_volume_topology(
     if !matches!(profile, wire::FunctionProfile::Badd(_)) {
         return Ok(None);
     }
+    // The wMaxPacketSize of every alternate's isochronous data endpoint on
+    // the stream's interface.
+    let packet_sizes: Vec<u16> = config
+        .interfaces()
+        .filter(|candidate| candidate.number() == interface)
+        .flat_map(|candidate| candidate.descriptors())
+        .filter(|alt| alt.setting_number() != 0)
+        .flat_map(|alt| {
+            alt.endpoint_descriptors()
+                .filter(|ep| {
+                    ep.usage_type() == UsageType::Data
+                        && ep.transfer_type() == TransferType::Isochronous
+                        && ep.direction() == Direction::Out
+                })
+                .map(|ep| ep.max_packet_size())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    badd_playback_volume_topology(
+        iad.b_first_interface,
+        interface,
+        terminal,
+        channels,
+        &packet_sizes,
+    )
+    .map(Some)
+}
+
+/// The channels a BADD 1 ms data packet of `max_packet_size` bytes carries
+/// (audio-v3.h:438-445, UAC3_BADD_EP_MAXPSIZE_*; ALSA mixer.c:3441-3458).
+fn badd_packet_channels(max_packet_size: u16) -> Option<u16> {
+    match max_packet_size {
+        0x60 | 0x62 | 0x90 | 0x93 => Some(1),
+        0xc0 | 0xc4 | 0x120 | 0x126 => Some(2),
+        _ => None,
+    }
+}
+
+/// The fixed BADD playback topology (IT 1 -> FU 2 -> OT 3): FU 2 has a
+/// master mute and a volume per channel of the cluster
+/// (uac3_badd30.txt:994-1018).
+///
+/// CAP-U2 of the 2026-11-28 grounding review: the cluster is the widest OUT
+/// alternate of the stream's interface (`packet_sizes`, one per alternate),
+/// never the stream that is playing: a Headphone or Headset Adapter has one
+/// stereo configuration and may add mono alternates (uac3_badd30.txt:
+/// 1566-1567), and the topology follows the widest configuration
+/// (uac3_badd30.txt:1474-1475). ALSA sizes FU 2 from alternate 1's
+/// wMaxPacketSize (mixer.c:3424-3466, 3494-3498); the widest alternate is
+/// that one or wider. A mono stream on a stereo device thus attenuates and
+/// controls both sides, where sizing from the stream left channel 2 at the
+/// device's own level.
+pub(super) fn badd_playback_volume_topology(
+    ac_interface: u8,
+    interface: u8,
+    terminal: u8,
+    channels: u16,
+    packet_sizes: &[u16],
+) -> Result<AudioControlTopology, String> {
     if terminal != 1 || !(1..=2).contains(&channels) {
         return Err("invalid BADD playback volume path".into());
     }
+    let channels = packet_sizes
+        .iter()
+        .filter_map(|&size| badd_packet_channels(size))
+        .fold(channels, u16::max);
     let mut controls = vec![3];
     controls.extend(std::iter::repeat(12).take(usize::from(channels)));
-    Ok(Some(AudioControlTopology {
-        interface_number: iad.b_first_interface,
+    Ok(AudioControlTopology {
+        interface_number: ac_interface,
         protocol: AudioControlProtocol::Uac3,
         streaming_interfaces: vec![interface],
         input_terminals: vec![InputTerminal {
@@ -4660,7 +4723,9 @@ pub(super) fn adc3_badd_volume_topology(
             i_terminal: 0,
         }],
         sources: vec![(2, vec![1]), (3, vec![2])],
-    }))
+        invalid_units: Vec::new(),
+        invalid_input_terminals: Vec::new(),
+    })
 }
 
 #[cfg(test)]

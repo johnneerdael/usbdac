@@ -535,15 +535,19 @@ pub(crate) fn read_hardware_volume_snapshot(
         .copied()
         .map(read_volume)
         .collect::<Result<Vec<_>, _>>()?;
-    // CUR 0x8000 is silence even though MIN never is (UAC2 5.2.5.7.2); ALSA
-    // reads a CUR below MIN as the bottom step (mixer.c get_relative_value).
-    if levels.iter().any(|&raw| {
-        raw != crate::volume::RAW_SILENCE
-            && !ranges
-                .iter()
-                .any(|range| raw >= range.min && raw <= range.max)
-    }) {
-        return Err("USB volume readback is out of range".to_string());
+    // CUR 0x8000 is silence even though MIN never is (UAC2 5.2.5.7.2). VOL-12
+    // of the 2026-11-28 grounding review: ALSA clamps a CUR outside the range
+    // for the control's position (mixer.c:257-267, get_relative_value: "if
+    // (val < cval->min) return 0;"), so a CUR below MIN or in a gap between
+    // subranges is the DAC's state, not an unusable control. It is reported
+    // at its own raw level (never a quieter one) and the position clamps
+    // (`normalize_volume`). A CUR above MAX would be louder than any level the
+    // control can describe on every curve, so it is still refused.
+    let (_, max) = volume_bounds(ranges);
+    if let Some(&raw) = levels.iter().find(|&&raw| raw > max) {
+        return Err(format!(
+            "USB volume readback {raw} is above the DAC's maximum {max}"
+        ));
     }
     // Every volume curve rises with the raw value, and the silence code is the
     // lowest i16, so the highest raw value is the loudest channel.
@@ -1192,7 +1196,12 @@ mod tests {
     }
 
     #[test]
-    fn readback_in_a_gap_between_volume_ranges_is_rejected() {
+    /// VOL-12 of the 2026-11-28 grounding review: a CUR in a gap between
+    /// subranges, or below MIN, is the DAC's state, not an unusable control.
+    /// ALSA clamps it for the control's position (mixer.c:257-267,
+    /// get_relative_value: "if (val < cval->min) return 0;"); the level
+    /// reported is the raw value's own, never a quieter one.
+    fn readback_in_a_gap_or_below_the_minimum_is_reported_at_its_own_level() {
         let ranges = [
             RawRange {
                 min: -25600,
@@ -1205,13 +1214,18 @@ mod tests {
                 resolution: 256,
             },
         ];
-        assert!(read_hardware_volume_snapshot(
-            &[0],
-            &ranges,
-            |_| Ok(-9600),
-            || panic!("invalid volume"),
-        )
-        .is_err());
+        let gap = read_hardware_volume_snapshot(&[0], &ranges, |_| Ok(-9600), || Ok(None)).unwrap();
+        assert_eq!((gap.raw, gap.db), (-9600, -37.5));
+        assert_eq!(gap.volume, normalize_volume(-9600, &ranges));
+        // A firmware default of -32767 under a MIN of -100 dB.
+        let below =
+            read_hardware_volume_snapshot(&[1, 2], &ranges, |_| Ok(-32767), || Ok(None)).unwrap();
+        assert_eq!(below.raw, -32767);
+        assert_eq!(below.db, -32767.0 / 256.0);
+        assert_eq!(below.volume, 0.0, "the bottom of the control");
+        // Above MAX it would be louder than any level the control describes:
+        // still refused.
+        assert!(read_hardware_volume_snapshot(&[0], &ranges, |_| Ok(256), || Ok(None)).is_err());
     }
 
     #[test]
