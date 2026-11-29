@@ -82,6 +82,21 @@ impl Settings {
             && self.source_quirks.contains(&quirk)
     }
 
+    /// The playback endpoint Linux synchronises this device's capture to, and
+    /// so starts (with silence when nothing plays) whenever capture runs
+    /// (CAP2-3): `capture_implicit_fb_quirks`, an exact identity
+    /// (`references/linux/sound/usb/implicit.c:77-81`), made the capture's
+    /// sync endpoint by `audioformat_capture_quirk` (`implicit.c:362-371`) and
+    /// started by `start_endpoints` (`pcm.c:298-305`). Read from the fd's
+    /// descriptor identity only.
+    pub(crate) fn capture_sync_output(&self) -> Option<u8> {
+        match self.descriptor_identity {
+            // Behringer FCA1616: OUT 0x01 on interface 1.
+            Some((0x1397, 0x0004, _)) => Some(0x01),
+            _ => None,
+        }
+    }
+
     /// `QUIRK_FLAG_FORCE_IFACE_RESET` for this device: only from the exact
     /// source-backed row (`references/linux/sound/usb/usbaudio.h:215-217`),
     /// wherever that row applies, never from a host override.

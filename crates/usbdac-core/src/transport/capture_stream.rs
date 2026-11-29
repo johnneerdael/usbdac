@@ -2210,6 +2210,38 @@ pub(super) fn configure_capture_endpoint_guarded(
 /// rate by raw read-back, which is not honest on such a device. UAC1
 /// endpoints (no clock entity, no swap in clock.c set_sample_rate_v1) and
 /// vendor PCM are unaffected.
+/// A standalone capture on a device whose capture Linux synchronises to a
+/// playback endpoint ([`Settings::capture_sync_output`], CAP2-3). Linux runs
+/// that OUT with silence whenever capture runs (`pcm.c:298-305`); this
+/// library starts a silent companion OUT only for a proven vendor PCM
+/// profile, so it cannot. Under `QuirkPolicy::SourceBacked` the source fact
+/// applies and the capture is refused before any write, pointing at duplex,
+/// whose real OUT stream runs. Under the default policy, where the fact is
+/// not hardware-verified, the capture opens as before and the gap is logged.
+pub(super) fn capture_sync_output_preflight(
+    settings: &crate::settings::Settings,
+    endpoint: &CaptureEndpoint,
+) -> Result<(), Error> {
+    let Some(output) = settings.capture_sync_output() else {
+        return Ok(());
+    };
+    if endpoint.vendor_pcm.is_some() {
+        return Ok(());
+    }
+    if settings.config.quirk_policy != crate::quirk::QuirkPolicy::SourceBacked {
+        log_warn!(
+            "[USB] this device's capture is synchronised to its playback endpoint {output:#04x} on Linux (implicit.c:77-81); standalone capture runs without that stream and may deliver no frames or drift"
+        );
+        return Ok(());
+    }
+    Err(Error::Unsupported {
+        reason: format!(
+            "this device synchronises capture to its playback endpoint {output:#04x}, which standalone capture cannot run; open duplex instead"
+        ),
+        offered: vec![],
+    })
+}
+
 pub(super) fn swap_rates_capture_preflight(endpoint: &CaptureEndpoint) -> Result<(), Error> {
     if endpoint.protocol == 0 || endpoint.vendor_pcm.is_some() || !clock::swap_base_rates() {
         return Ok(());
@@ -2882,6 +2914,7 @@ pub(crate) fn open_capture(
     // terminal, interface or protocol because its first alternate is invalid.
     // Before any clock or alternate write.
     swap_rates_capture_preflight(&endpoint)?;
+    capture_sync_output_preflight(&settings(), &endpoint)?;
     let standard_uac2 =
         endpoint.protocol == 0x20 && endpoint.vendor_pcm.is_none() && endpoint.adc3_route.is_none();
     let input = (
@@ -6480,6 +6513,35 @@ mod uac1_capture_rate_tests {
         });
         with_device(swap_policy(), 0x1209, 0x0001, || {
             assert!(!clock::swap_base_rates());
+        });
+    }
+
+    // CAP2-3: Linux synchronises the Behringer FCA1616's capture to OUT 0x01
+    // and runs it whenever capture runs (implicit.c:77-81, 362-371;
+    // pcm.c:298-305). Standalone capture cannot, so the source-backed tier
+    // refuses it before any write; the default tier opens it as before.
+    #[test]
+    fn fca1616_standalone_capture_needs_its_output_stream() {
+        with_device(swap_policy(), 0x1397, 0x0004, || {
+            assert_eq!(settings().capture_sync_output(), Some(0x01));
+            assert!(matches!(
+                capture_sync_output_preflight(&settings(), &uac2_endpoint()),
+                Err(Error::Unsupported { reason, .. }) if reason.contains("duplex")
+            ));
+        });
+        with_device(DacConfig::default(), 0x1397, 0x0004, || {
+            assert_eq!(
+                capture_sync_output_preflight(&settings(), &uac2_endpoint()),
+                Ok(())
+            );
+        });
+        // Exact identity: the other Behringer rows are unaffected.
+        with_device(swap_policy(), 0x1397, 0x0507, || {
+            assert_eq!(settings().capture_sync_output(), None);
+            assert_eq!(
+                capture_sync_output_preflight(&settings(), &uac2_endpoint()),
+                Ok(())
+            );
         });
     }
 
