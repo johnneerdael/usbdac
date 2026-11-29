@@ -1169,8 +1169,8 @@ registration entry point that proves capture claim IDs against the existing
 capture preflight for the same configuration. It must retain all base
 playback claims and authorize only capture IN interfaces and their owning
 AudioControl functions. (A standalone capture registration also admits the
-other streaming and MIDI interfaces of a UAC2 input's audio function, so it
-can own a clock that function shares; CAP2-1. Kotlin gates those claims on
+other streaming and MIDI interfaces of a UAC2 or UAC3 input's audio function,
+so it can own a clock that function shares; CAP2-1. Kotlin gates those claims on
 `USBDEVFS_GETDRIVER` as the LIFE-2 hand-back does: force only for
 `snd-usb-audio`, a plain claim when no driver is bound, and a logged skip
 for `usbfs`, another driver or an unreadable answer.) Keep the existing playback registration policy for
