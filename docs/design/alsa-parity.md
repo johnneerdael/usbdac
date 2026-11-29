@@ -790,10 +790,12 @@ once its alternate is active and before a UAC1 rate, and a
 §5.2.3.2.3.2, UAC2 §5.2.6.4.1). Linux's UAC2 request carries 0 in
 wIndex; this one carries the endpoint, as UAC2 §5.2.2 requires
 (`references/usb-if/text/uac2_audio20.txt` 4926-4927). Linux also
-sends it for a read-only UAC2 pair (`0b01`), which cannot be set, and
-reads EP_GENERAL from the second endpoint or the interface extra when
-the data endpoint has none (`stream.c` 595-608); here only the data
-endpoint's own descriptor counts. UAC3 sends nothing, as in Linux
+sends it for a read-only UAC2 pair (`0b01`), which cannot be set. The
+EP_GENERAL is the one Linux finds, as for the UAC1 rate control (CLK2-3):
+the first CS_ENDPOINT descriptor after the data endpoint, else after the
+alternate's other endpoint, else among the interface's descriptors
+(`stream.c` 595-610), and an alternate with an unknown protocol byte is
+read as UAC1 (DESC-12, `stream.c` 1178-1184). UAC3 sends nothing, as in Linux
 (`pcm.c` 251-253). A refused request is logged and the stream
 continues: Linux ignores the result at probe (`stream.c` 1264) but
 fails its prepare. Capture and duplex input do not enable pitch, so

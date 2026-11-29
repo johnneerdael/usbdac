@@ -38,47 +38,43 @@ pub(super) fn request_fields(endpoint: u8, request: PitchRequest) -> (u8, u8, u1
 /// Whether this endpoint's class-specific EP_GENERAL descriptor advertises a
 /// Pitch Control the host may set.
 ///
-/// UAC1 (protocol 0x00): bmAttributes D1 (`uac1_audio10.txt:3186`). UAC2
-/// (protocol 0x20): bmControls D1..0 must be 0b11, host programmable; 0b01 is
-/// read-only (`uac2_audio20.txt:4665-4668`, `4704`). Linux sends the request
-/// for any nonzero pair (`stream.c:623-625`). UAC3 has no request in Linux
-/// (`pcm.c:251-253`) and none here. As in `endpoint_lock`, only the data
-/// endpoint's own extra bytes are read; Linux's fallbacks to the second
-/// endpoint and the interface extra (`stream.c:595-608`) are not ported.
+/// UAC1 (protocol 0x00, and any protocol Linux reads as v1, DESC-12):
+/// bmAttributes D1 (`uac1_audio10.txt:3186`). UAC2 (protocol 0x20): bmControls
+/// D1..0 must be 0b11, host programmable; 0b01 is read-only
+/// (`uac2_audio20.txt:4665-4668`, `4704`). Linux sends the request for any
+/// nonzero pair (`stream.c:623-625`). UAC3 has no request in Linux
+/// (`pcm.c:251-253`) and none here.
+///
+/// `places` are where `parse_uac_endpoint_attributes` looks, in order
+/// (`references/linux/sound/usb/stream.c:595-610`): the data endpoint's extra
+/// bytes, the alternate's other endpoint's, and the interface's. The first
+/// CS_ENDPOINT descriptor found decides, as for the UAC1 rate control
+/// (CLK2-3): one shorter than 7 bytes (8 for UAC2) or of another subtype
+/// advertises nothing.
 pub(super) fn advertised(
     protocol: u8,
     transfer: TransferType,
-    extra: &[u8],
+    places: &[&[u8]],
 ) -> Option<PitchRequest> {
     if transfer != TransferType::Isochronous {
         return None;
     }
-    let (request, min_length) = match protocol {
+    let (request, min_length) = match super::scan::alsa_as_protocol(protocol) {
         0x00 => (PitchRequest::Uac1, 7),
         0x20 => (PitchRequest::Uac2, 8),
         _ => return None,
     };
-    let mut at = 0;
-    while at + 2 <= extra.len() {
-        let size = usize::from(extra[at]);
-        if size < 2 || size > extra.len() - at {
-            return None;
-        }
-        let d = &extra[at..at + size];
-        if d[1] == 0x25 && d.get(2) == Some(&1) {
-            // The first EP_GENERAL decides, as Linux's snd_usb_find_desc.
-            if size < min_length {
-                return None;
-            }
-            let enabled = match request {
-                PitchRequest::Uac1 => d[3] & 0x02 != 0,
-                PitchRequest::Uac2 => d[4] & 0x03 == 0x03,
-            };
-            return enabled.then_some(request);
-        }
-        at += size;
+    let d = places
+        .iter()
+        .find_map(|place| super::first_cs_endpoint_descriptor(place))?;
+    if d.len() < min_length || d[2] != 1 {
+        return None;
     }
-    None
+    let enabled = match request {
+        PitchRequest::Uac1 => d[3] & 0x02 != 0,
+        PitchRequest::Uac2 => d[4] & 0x03 == 0x03,
+    };
+    enabled.then_some(request)
 }
 
 /// The request seam: the stream open and the interface reset send it on the
@@ -137,16 +133,26 @@ pub(super) fn selected(
             if alt.class_code() != 1 || alt.sub_class_code() != 2 {
                 return Ok(None);
             }
-            return Ok(alt
+            let Some(ep) = alt
                 .endpoint_descriptors()
                 .find(|ep| ep.address() == address)
-                .and_then(|ep| {
-                    advertised(
-                        alt.protocol_code(),
-                        ep.transfer_type(),
-                        ep.extra().unwrap_or(&[]),
-                    )
-                }));
+            else {
+                return Ok(None);
+            };
+            // The selected data endpoint is the first place, the other
+            // endpoint the second, as `uac1_playback_rate_profile` reads them.
+            let other = alt
+                .endpoint_descriptors()
+                .find(|other| other.address() != address);
+            let places = [
+                ep.extra().unwrap_or(&[]),
+                other
+                    .as_ref()
+                    .and_then(|other| other.extra())
+                    .unwrap_or(&[]),
+                alt.extra(),
+            ];
+            return Ok(advertised(alt.protocol_code(), ep.transfer_type(), &places));
         }
     }
     Ok(None)
@@ -177,31 +183,69 @@ mod tests {
     fn pitch_is_read_from_ep_general_of_each_version() {
         let iso = TransferType::Isochronous;
         assert_eq!(
-            advertised(0x00, iso, &uac1_general(0x02)),
+            advertised(0x00, iso, &[&uac1_general(0x02)]),
             Some(PitchRequest::Uac1)
         );
         // D0 (sampling frequency) and D7 (MaxPacketsOnly) are not pitch.
-        assert_eq!(advertised(0x00, iso, &uac1_general(0x81)), None);
+        assert_eq!(advertised(0x00, iso, &[&uac1_general(0x81)]), None);
         assert_eq!(
-            advertised(0x20, iso, &uac2_general(0x03)),
+            advertised(0x20, iso, &[&uac2_general(0x03)]),
             Some(PitchRequest::Uac2)
         );
         // Read-only pitch (0b01) cannot be set.
-        assert_eq!(advertised(0x20, iso, &uac2_general(0x01)), None);
-        assert_eq!(advertised(0x20, iso, &uac2_general(0x0c)), None);
+        assert_eq!(advertised(0x20, iso, &[&uac2_general(0x01)]), None);
+        assert_eq!(advertised(0x20, iso, &[&uac2_general(0x0c)]), None);
         // An SS companion first is skipped by its own length.
         let mut extra = vec![6, 0x30, 0, 0, 0, 0];
         extra.extend(uac1_general(0x02));
-        assert_eq!(advertised(0x00, iso, &extra), Some(PitchRequest::Uac1));
+        assert_eq!(advertised(0x00, iso, &[&extra]), Some(PitchRequest::Uac1));
         // Short or malformed descriptors, UAC3 and non-isochronous: nothing.
-        assert_eq!(advertised(0x00, iso, &[6, 0x25, 1, 0x02, 0, 0]), None);
-        assert_eq!(advertised(0x20, iso, &uac1_general(0x03)), None);
-        assert_eq!(advertised(0x00, iso, &[9, 0x25, 1]), None);
-        assert_eq!(advertised(0x30, iso, &uac2_general(0x03)), None);
+        assert_eq!(advertised(0x00, iso, &[&[6, 0x25, 1, 0x02, 0, 0]]), None);
+        assert_eq!(advertised(0x20, iso, &[&uac1_general(0x03)]), None);
+        assert_eq!(advertised(0x00, iso, &[&[9, 0x25, 1]]), None);
+        assert_eq!(advertised(0x30, iso, &[&uac2_general(0x03)]), None);
         assert_eq!(
-            advertised(0x00, TransferType::Bulk, &uac1_general(0x02)),
+            advertised(0x00, TransferType::Bulk, &[&uac1_general(0x02)]),
             None
         );
+    }
+
+    // With CLK2-3 / CAP-6 the UAC1 rate control is read from the EP_GENERAL
+    // Linux finds (stream.c:595-610): after the data endpoint, after the
+    // other endpoint, then among the interface's descriptors. The same
+    // descriptor carries the Pitch Control bit, so pitch is read from the same
+    // place. DESC-12: an unknown AS protocol is UAC1 (stream.c:1178-1184).
+    #[test]
+    fn pitch_is_read_from_the_ep_general_linux_finds_on_any_v1_protocol() {
+        let iso = TransferType::Isochronous;
+        let general = uac1_general(0x02);
+        // After the second endpoint ("Creamware Noah").
+        assert_eq!(
+            advertised(0x00, iso, &[&[], &general, &[]]),
+            Some(PitchRequest::Uac1)
+        );
+        // Before the endpoints, in the interface's own descriptors.
+        assert_eq!(
+            advertised(0x00, iso, &[&[], &[], &general]),
+            Some(PitchRequest::Uac1)
+        );
+        // The first place with a CS_ENDPOINT descriptor decides.
+        assert_eq!(
+            advertised(0x00, iso, &[&uac1_general(0x01), &general, &[]]),
+            None
+        );
+        assert_eq!(
+            advertised(0x20, iso, &[&[], &[], &uac2_general(0x03)]),
+            Some(PitchRequest::Uac2)
+        );
+        // An unknown protocol byte is UAC1, as in Linux.
+        for protocol in [0x01, 0x10, 0xff] {
+            assert_eq!(
+                advertised(protocol, iso, &[&general]),
+                Some(PitchRequest::Uac1)
+            );
+        }
+        assert_eq!(advertised(0x30, iso, &[&uac2_general(0x03)]), None);
     }
 
     #[test]
