@@ -129,9 +129,11 @@ internal sealed interface FunctionClaimStep {
 
 /**
  * The native preflight's `function_interfaces` a standalone capture session also claims (CAP2-1):
- * the other AudioStreaming and MIDI interfaces of the UAC2 audio function that owns its input.
- * The native session changes a clock shared with the output side only when it owns the whole
- * function, as Linux programs a capture-only clock no other open endpoint holds
+ * the other AudioStreaming and MIDI interfaces of the UAC2 or UAC3 audio function (IAD) that owns
+ * its input, which Linux binds to its card the same way for both versions
+ * (`references/linux/sound/usb/card.c:397-441`). The native session changes a clock shared with
+ * the output side (for UAC3, through a clock selector) only when it owns the whole function, as
+ * Linux programs a capture-only clock no other open endpoint holds
  * (`references/linux/sound/usb/endpoint.c:1335-1355`, `:1438-1460`). Claiming AudioControl
  * already tore down the kernel card (`references/linux/sound/usb/card.c:1112-1119`), but left
  * these interfaces bound to the torn-down instance (`card.c:1137-1138`). Only card secondaries in

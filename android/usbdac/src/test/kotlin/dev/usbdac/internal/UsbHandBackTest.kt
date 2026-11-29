@@ -105,6 +105,35 @@ class UsbHandBackTest {
         assertTrue(thrown.single() is FunctionClaimStep.Skip)
     }
 
+    /**
+     * A full ADC3 (UAC3) function: AudioControl 0, playback 1 and capture 2 on one clock, MIDI 3,
+     * HID 4 outside the IAD. The native preflight now names [1, 3] for UAC3 as for UAC2; the plan
+     * keeps the same USBDEVFS_GETDRIVER gate and the same LIFE-2 hand-back.
+     */
+    private val uac3Function = listOf(
+        control(0), idle(1), playback(1), idle(2), capture(2), midi(3), hid(4),
+    )
+
+    @Test
+    fun aUac3CaptureSessionClaimsTheRestOfItsAudioFunctionUnderTheSameGate() {
+        val plan = planCaptureClaims(uac3Function, listOf(0), listOf(2))!!
+        assertEquals(listOf(0, 2), plan.allIds)
+        assertEquals(listOf(take(1, true), take(3, true)), planCaptureFunctionClaims(uac3Function, listOf(1, 3), plan.allIds, alsa))
+        assertEquals(
+            listOf(take(1, false), leave(3, "held by usbfs")),
+            planCaptureFunctionClaims(uac3Function, listOf(1, 3, 4), plan.allIds) {
+                if (it == 1) InterfaceDriver.Unbound else InterfaceDriver.Bound("usbfs")
+            },
+        )
+        assertEquals(
+            listOf(leave(1, "driver unknown: refused")),
+            planCaptureFunctionClaims(uac3Function, listOf(1), plan.allIds) { InterfaceDriver.Unknown("refused") },
+        )
+        // Claimed after the base claims, handed back (reset, release) before AudioControl.
+        val steps = planHandBack(claimed = listOf(control(0), idle(2), idle(1), midi(3)), active = uac3Function, driverOf = alsa)
+        assertEquals(listOf(release(3), reset(1), release(1), reset(2), release(2), release(0)), steps)
+    }
+
     @Test
     fun aCaptureSessionOwningItsFunctionGivesItBackBeforeAudioControl() {
         // claimFunctionInterfaces appends 1 and 3 after the base capture claims 0 and 2.

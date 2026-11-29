@@ -1558,6 +1558,10 @@ mod linux {
         "full-uac3-capture-unread",
     ];
     const UAC3_CAPTURE_MARKER: [u8; 4] = [0x34, 0x12, 0xcc, 0xed];
+    /// A standalone UAC3 capture session's claims in release order: the
+    /// function's playback interface 1 (CAP2-1), capture interface 2, then
+    /// AudioControl 0.
+    const UAC3_CAPTURE_CLAIMS: [u32; 3] = [1, 2, 0];
 
     fn uac3_capture_request() -> usbdac_core::CaptureRequest {
         usbdac_core::CaptureRequest {
@@ -1678,7 +1682,7 @@ mod linux {
             }
             Err(error) => return Err(format!("unexpected result for {mode}: {error:?}").into()),
         }
-        uac3_capture_finish(dac, fd, mode, &[2, 0])?;
+        uac3_capture_finish(dac, fd, mode, &UAC3_CAPTURE_CLAIMS)?;
         println!("USBIP_LIFECYCLE_PASS mode={mode} alt=0 retired=true");
         Ok(())
     }
@@ -1745,8 +1749,9 @@ mod linux {
         };
         out_of_band("reset")?;
         let dac = Dac::open_capture_device(fd, info.clone(), strict.clone())?;
-        // The current route is passed over; the selector alternatives then
-        // refuse before any write (this session does not claim interface 1).
+        // The current route is passed over before any write; this session
+        // owns the whole function (CAP2-1), and clock 9 has no selector
+        // alternative.
         match dac.open_capture(&uac3_capture_request(), 96_000) {
             Ok(capture) => {
                 capture.close()?;
@@ -1762,8 +1767,9 @@ mod linux {
         let retirement = dac.retirement();
         dac.close()?;
         assert!(retirement.wait(Duration::from_secs(3)));
-        // Playback negotiation claims the playback interface.
-        claim(fd, 1, true)?;
+        // Playback negotiation registers AudioControl and the playback
+        // interface; interfaces 0, 1 and 2 stay claimed by this file from the
+        // capture claims above.
         let playback = info.clone().with_claimed_interfaces(vec![0, 1]);
         let dac = Dac::open(fd, playback.clone(), strict)?;
         match dac.negotiate(&StreamRequest::pcm(96_000, 2, 16)) {
@@ -1784,7 +1790,6 @@ mod linux {
         let retirement = dac.retirement();
         dac.close()?;
         assert!(retirement.wait(Duration::from_secs(3)));
-        claim(fd, 1, false)?;
         assert_eq!(
             uac3_rate_sets()?,
             "[96000]",
@@ -1800,7 +1805,7 @@ mod linux {
         );
         let frames = uac3_capture_frames(&capture, 9600, || Ok(()))?;
         capture.close()?;
-        uac3_capture_finish(dac, fd, "full-uac3-capture-unread", &[2, 0])?;
+        uac3_capture_finish(dac, fd, "full-uac3-capture-unread", &UAC3_CAPTURE_CLAIMS)?;
         let rates = uac3_rate_sets()?;
         assert_eq!(
             rates, "[96000]",
@@ -1919,9 +1924,29 @@ mod linux {
             // The whole audio function: AudioControl, playback and capture.
             vec![0u8, 1, 2]
         } else if UAC3_CAPTURE_MODES.contains(&args[2].as_str()) {
-            // A capture session claims the IN interface and its AudioControl
-            // (the UAC2-only function claims of CAP2-1 do not cover UAC3).
-            vec![0u8, 2]
+            // As Android's openCapture (CAP2-1, UAC3 included): the capture
+            // preflight's AudioControl and IN interfaces, then the rest of the
+            // audio function it names, here playback interface 1 on the
+            // shared clock 9.
+            let (vendor, product) = identity(&args[2]);
+            let probe =
+                DeviceInfo::new(vendor, product, "USB/IP audio fixture").with_device_name(path);
+            let (preflight_configuration, controls, inputs, function) =
+                Dac::capture_function_preflight(fd, &probe)?;
+            println!(
+                "UAC3_CAPTURE_PREFLIGHT configuration={preflight_configuration} controls={controls:?} inputs={inputs:?} function={function:?}"
+            );
+            assert_eq!(
+                (
+                    preflight_configuration,
+                    &controls[..],
+                    &inputs[..],
+                    &function[..]
+                ),
+                (3, &[0u8][..], &[2u8][..], &[1u8][..]),
+                "the UAC3 capture preflight must name the whole audio function"
+            );
+            controls.into_iter().chain(inputs).chain(function).collect()
         } else {
             vec![0u8, 1]
         };

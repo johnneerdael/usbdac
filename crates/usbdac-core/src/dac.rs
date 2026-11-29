@@ -316,13 +316,13 @@ impl Dac {
     }
 
     /// [`Dac::capture_preflight`] plus `function_interfaces`: the other
-    /// AudioStreaming and MIDIStreaming interfaces of each UAC2 audio function
-    /// (IAD) that owns a capture input. Returns `(configuration,
+    /// AudioStreaming and MIDIStreaming interfaces of each UAC2 or UAC3 audio
+    /// function (IAD) that owns a capture input. Returns `(configuration,
     /// control_interfaces, input_interfaces, function_interfaces)`. A host
     /// that also claims them lets a standalone capture session change a clock
-    /// the function shares with its output side; the session changes such a
-    /// clock only when it owns every interface of the function, and refuses
-    /// with that reason otherwise. They are optional: capture at the clock's
+    /// the function shares with its output side (for UAC3, through a clock
+    /// selector); the session makes such a change only when it owns every
+    /// interface of the function, and refuses with that reason otherwise. They are optional: capture at the clock's
     /// current rate opens without them. Claiming the AudioControl interface
     /// already detaches the whole function from a kernel audio driver.
     pub fn capture_function_preflight(

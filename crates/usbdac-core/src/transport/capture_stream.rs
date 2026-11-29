@@ -1694,9 +1694,9 @@ pub(crate) fn capture_claim_preflight(
         .map(|(configuration, controls, inputs, _)| (configuration, controls, inputs))
 }
 
-/// [`capture_claim_preflight`] plus the other interfaces of each UAC2 audio
-/// function that owns a capture input: `(configuration, controls, inputs,
-/// function)`.
+/// [`capture_claim_preflight`] plus the other interfaces of each UAC2 or UAC3
+/// audio function that owns a capture input: `(configuration, controls,
+/// inputs, function)`.
 pub(crate) fn capture_function_preflight(
     device: &UsbDevice,
 ) -> Result<crate::CaptureFunctionPreflight, String> {
@@ -1774,15 +1774,19 @@ fn capture_claim_sets(raw: &[u8], speed: Speed) -> Result<CaptureClaimSets, Stri
     Ok((controls, inputs, function))
 }
 
-/// The other interfaces of each UAC2 audio function (its IAD, which UAC2
-/// §4.6 requires; `audio_functions`) that owns one of `inputs` (CAP2-1).
-/// Only those snd-usb-audio binds to its card as secondaries when it probes
-/// the AudioControl interface: AUDIO or vendor class, AudioStreaming or
-/// MIDIStreaming subclass (references/linux/sound/usb/card.c:287-322,
-/// `snd_usb_create_stream`). A capture clock change is made only when the
-/// session owns every interface of the function
-/// (`clock::stop_complete_capture_clock_function`), as Linux programs a
-/// capture-only clock that no other open endpoint holds
+/// The other interfaces of each UAC2 or UAC3 audio function (its IAD, which
+/// UAC2 §4.6 and ADC3 require; `audio_functions`, `uac3_audio_functions`)
+/// that owns one of `inputs` (CAP2-1). Linux probes both through the same
+/// IAD walk (references/linux/sound/usb/card.c:397-441, `case UAC_VERSION_2:
+/// case UAC_VERSION_3`). Only those snd-usb-audio binds to its card as
+/// secondaries when it probes the AudioControl interface: AUDIO or vendor
+/// class, AudioStreaming or MIDIStreaming subclass
+/// (references/linux/sound/usb/card.c:287-322, `snd_usb_create_stream`). A
+/// UAC2 capture clock change is made only when the session owns every
+/// interface of the function (`clock::stop_complete_capture_clock_function`),
+/// and an ADC3 selector transaction only when it owns every interface of the
+/// IAD (`adc3::adc3_function_streams`), as Linux programs a capture-only
+/// clock that no other open endpoint holds
 /// (references/linux/sound/usb/endpoint.c:1335-1355, 1438-1460). On Android
 /// the AudioControl claim already tore the whole card down, these interfaces
 /// included (card.c:1112-1119), so claiming them takes nothing more from
@@ -1792,7 +1796,8 @@ fn capture_function_interfaces(
     interfaces: &[RawInterface<'_>],
     inputs: &[u8],
 ) -> Vec<u8> {
-    let functions = audio_functions(raw);
+    let mut functions = audio_functions(raw);
+    functions.extend(uac3_audio_functions(raw, interfaces));
     let mut members: Vec<u8> = interfaces
         .iter()
         .filter(|interface| {
@@ -1808,6 +1813,40 @@ fn capture_function_interfaces(
     members.sort_unstable();
     members.dedup();
     members
+}
+
+/// UAC3 audio functions as `(AudioControl interface, member interfaces)`:
+/// each IAD that is an ADC3 function (class AUDIO, protocol 0x30, the full
+/// or a BADD profile, `uac3::function_profile`) whose first interface is a
+/// UAC3 AudioControl interface (alternate 0, protocol 0x30). That is the
+/// ownership `capture_control` and `adc3::owning_function` use. Linux takes
+/// the AudioControl interface's own IAD for UAC3 as for UAC2 (card.c:397-400);
+/// its next-interface fallback is UAC2-only (`bFunctionProtocol ==
+/// UAC_VERSION_2`, card.c:402-415), so a UAC3 control interface outside its
+/// IAD has no function here.
+fn uac3_audio_functions(raw: &[u8], interfaces: &[RawInterface<'_>]) -> Vec<(u8, Vec<u8>)> {
+    let Ok(iads) = adc3::functions(raw) else {
+        return Vec::new();
+    };
+    iads.iter()
+        .filter(|iad| crate::descriptors::uac3::function_profile(iad, 0x30).is_ok())
+        .filter(|iad| {
+            interfaces.iter().any(|interface| {
+                interface.number == iad.b_first_interface
+                    && interface.alternate == 0
+                    && interface.class == USB_CLASS_AUDIO
+                    && interface.subclass == USB_SUBCLASS_AUDIOCONTROL
+                    && interface.protocol == 0x30
+            })
+        })
+        .map(|iad| {
+            let first = iad.b_first_interface;
+            let ids = (u16::from(first)..u16::from(first) + u16::from(iad.b_interface_count))
+                .filter_map(|id| u8::try_from(id).ok())
+                .collect();
+            (first, ids)
+        })
+        .collect()
 }
 
 struct CaptureUsbOwner {
@@ -6510,6 +6549,86 @@ pub(super) mod tests {
             .2
             .is_empty());
         assert!(capture_claim_sets(&configuration(0), Speed::Full)
+            .unwrap()
+            .2
+            .is_empty());
+    }
+
+    /// A full ADC3 function like the USB/IP `full-uac3-capture` fixture's:
+    /// IAD 0..=3 (class AUDIO, FULL_ADC_3_0 subclass 1, protocol 0x30),
+    /// AudioControl 0 with clock 9, playback interface 1 (OUT 0x01) and
+    /// capture interface 2 (synchronous IN 0x82) on that clock, a
+    /// MIDIStreaming interface 3, and a HID interface 4 outside the function.
+    fn uac3_in_out_function_configuration() -> Vec<u8> {
+        let mut raw = vec![9, 2, 0, 0, 5, 1, 0, 0x80, 50, 8, 11, 0, 4, 1, 1, 0x30, 0];
+        raw.extend_from_slice(&[9, 4, 0, 0, 0, 1, 1, 0x30, 0]);
+        raw.extend_from_slice(&[10, 0x24, 1, 1, 100, 0, 0, 0, 0, 0]);
+        raw.extend_from_slice(&[12, 0x24, 0x0b, 9, 3, 7, 0, 0, 0, 0, 0, 0]);
+        raw.extend_from_slice(&[
+            20, 0x24, 2, 1, 1, 1, 0, 9, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+        raw.extend_from_slice(&[19, 0x24, 3, 3, 1, 3, 0, 1, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        raw.extend_from_slice(&[
+            20, 0x24, 2, 4, 1, 2, 0, 9, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+        raw.extend_from_slice(&[19, 0x24, 3, 5, 1, 1, 0, 4, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for (interface, terminal, endpoint) in [(1u8, 1u8, 0x01u8), (2, 5, 0x82)] {
+            raw.extend_from_slice(&[9, 4, interface, 0, 0, 1, 2, 0x30, 0]);
+            raw.extend_from_slice(&[9, 4, interface, 1, 1, 1, 2, 0x30, 0]);
+            raw.extend_from_slice(&[
+                23, 0x24, 1, terminal, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 16, 0, 0, 0,
+            ]);
+            raw.extend_from_slice(&[7, 5, endpoint, 0x0d, 48, 0, 1]);
+            raw.extend_from_slice(&[10, 0x25, 1, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        raw.extend_from_slice(&[9, 4, 3, 0, 0, 1, 3, 0, 0]);
+        raw.extend_from_slice(&[9, 4, 4, 0, 0, 3, 0, 0, 0]);
+        update_configuration_length(&mut raw);
+        raw
+    }
+
+    // CAP2-1 for UAC3: Linux binds a UAC3 function's interfaces to its card
+    // exactly as UAC2's, from the AudioControl interface's IAD
+    // (references/linux/sound/usb/card.c:397-441, `case UAC_VERSION_3`), and
+    // an ADC3 clock change needs every interface of that IAD claimed
+    // (`adc3::adc3_function_streams`). A standalone capture is offered the
+    // function's other interfaces, as for UAC2.
+    #[test]
+    fn standalone_capture_claims_the_whole_uac3_function() {
+        let raw = uac3_in_out_function_configuration();
+        let (controls, inputs, function) = capture_claim_sets(&raw, Speed::High).unwrap();
+        assert_eq!(controls, vec![0]);
+        assert_eq!(inputs, vec![2]);
+        // The playback and MIDI interfaces of the IAD; never the HID outside it.
+        assert_eq!(function, vec![1, 3]);
+        // Registration admits exactly that set, and only beside a claimed input.
+        let interfaces = raw_interfaces(&raw).unwrap();
+        let ids = |ids: &[u8]| ids.iter().copied().collect::<HashSet<u8>>();
+        let allowance = |claimed: &[u8]| {
+            capture_claim_allowance(&raw, &interfaces, Speed::High, &ids(claimed)).unwrap()
+        };
+        let (allowed, has_input) = allowance(&[0, 1, 2, 3]);
+        assert!(has_input && ids(&[0, 1, 2, 3]).is_subset(&allowed));
+        let (allowed, _) = allowance(&[0, 1, 2, 3, 4]);
+        assert!(!ids(&[0, 1, 2, 3, 4]).is_subset(&allowed));
+        let (allowed, has_input) = allowance(&[0, 1, 3]);
+        assert!(!has_input && !ids(&[1, 3]).is_subset(&allowed));
+        // An IAD that is no ADC3 function (a reserved profile subclass) owns
+        // no capture, so it offers nothing.
+        let mut reserved = raw.clone();
+        reserved[9 + 5] = 0x7f;
+        assert!(capture_claim_sets(&reserved, Speed::High).is_err());
+        // A function with nothing else to claim adds none.
+        let mut alone = raw.clone();
+        alone[9 + 3] = 3; // IAD: interfaces 0..=2.
+        let playback = alone.windows(3).position(|w| w == [9, 4, 1]).unwrap();
+        let capture = alone.windows(3).position(|w| w == [9, 4, 2]).unwrap();
+        alone.drain(playback..capture);
+        let midi = alone.windows(4).position(|w| w == [9, 4, 3, 0]).unwrap();
+        alone.drain(midi..midi + 9);
+        alone[4] = 3;
+        update_configuration_length(&mut alone);
+        assert!(capture_claim_sets(&alone, Speed::High)
             .unwrap()
             .2
             .is_empty());
