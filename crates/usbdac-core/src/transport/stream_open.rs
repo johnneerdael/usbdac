@@ -37,6 +37,9 @@ fn post_alt_rate_evidence(
 pub(super) const SWAP_RATES_UNVERIFIED_REASON: &str =
     "SWAP_RATES device: the partner rate was set and the read-back is not rate proof; clock remains unverified";
 
+pub(super) const PASS_THROUGH_UNVERIFIED_REASON: &str =
+    "clock path passes a multiplier without ratio controls; the read-back is not rate proof and the clock remains unverified";
+
 pub(super) const INVALID_AFTER_SWITCH_REASON: &str =
     "clock reports Clock Validity FALSE after the alternate switch; clock remains unverified";
 
@@ -2137,6 +2140,13 @@ fn start_stream_inner_with_capture(
     .with_unverified_clock_reason(unverified_clock_reason.or_else(|| {
         (swap_base_rates() && clock.is_some() && !clock_verification_passed)
             .then_some(SWAP_RATES_UNVERIFIED_REASON)
+            .or_else(|| {
+                // CLK-7: an exact read-back behind a pass-through multiplier
+                // (UAC2 or ADC3) is admitted unverified; say so.
+                ((clock.is_some() && pass_through_clock)
+                    || adc3_route.as_ref().is_some_and(adc3::adc3_has_pass_through))
+                .then_some(PASS_THROUGH_UNVERIFIED_REASON)
+            })
     }));
     let runtime_stats = Arc::new(
         RuntimeStats::new(
