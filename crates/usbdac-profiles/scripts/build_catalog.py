@@ -45,7 +45,11 @@ FILTER_RE = re.compile(
     r"^Filter (\d+): (ON|OFF) (\w+) Fc ([\d.]+) Hz Gain (-?[\d.]+) dB Q ([\d.]+)$"
 )
 PREAMP_RE = re.compile(r"^Preamp: (-?[\d.]+) dB$")
-KIND_BY_NAME = {"PK": 0, "LSC": 1, "LS": 1, "HSC": 2, "HS": 2}
+# AutoEq writes PK, LSC and HSC (autoeq/frequency_response.py
+# write_eqapo_parametric_eq). LS/HS mean a corner frequency in Equalizer APO
+# (BiQuadFilterFactory.cpp), which the catalogue format does not record, so a
+# file using them is skipped rather than played as LSC/HSC.
+KIND_BY_NAME = {"PK": 0, "LSC": 1, "HSC": 2}
 KIND_NAME = {0: "peaking", 1: "low_shelf", 2: "high_shelf"}
 
 

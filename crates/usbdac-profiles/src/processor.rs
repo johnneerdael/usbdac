@@ -10,9 +10,9 @@
 //! already far below the DAC's noise floor, and adding dither would be a second,
 //! separate decision. Clipped samples are counted and exposed, never wrapped.
 
-use crate::biquad::{cascade_max_gain_db, Coefficients, Filter, FilterKind, SectionState};
+use crate::biquad::{cascade_max_gain_db, Coefficients, Filter, SectionState};
 use crate::catalog::{Catalog, CorrectionProfile};
-use crate::config::{PassageProfile, BASS_BOOST_FC_HZ, BOOST_Q, TREBLE_BOOST_FC_HZ};
+use crate::config::{PassageProfile, Stage, BASS_BOOST_FC_HZ, BOOST_Q, TREBLE_BOOST_FC_HZ};
 use crate::{Error, Result};
 
 /// The largest attenuation the library will add for headroom, in dB.
@@ -150,6 +150,137 @@ struct Section {
     states: Vec<SectionState>,
 }
 
+/// The preamp and biquad chain for one profile at one rate.
+#[derive(Debug)]
+struct Cascade {
+    sections: Vec<Section>,
+    preamp_linear: f64,
+}
+
+impl Cascade {
+    fn identity() -> Self {
+        Self {
+            sections: Vec::new(),
+            preamp_linear: 1.0,
+        }
+    }
+
+    /// No preamp and no sections: the samples pass unchanged.
+    fn is_identity(&self) -> bool {
+        self.sections.is_empty() && self.preamp_linear == 1.0
+    }
+
+    /// The preamp first, then each section in order: Equalizer APO's
+    /// `Preamp:` stage followed by its filters, and AutoEq's `Preamp` line.
+    fn run(&mut self, channel: usize, sample: f64) -> f64 {
+        let mut value = sample * self.preamp_linear;
+        for section in &mut self.sections {
+            value = section
+                .coefficients
+                .process(&mut section.states[channel], value);
+        }
+        value
+    }
+
+    fn reset(&mut self) {
+        for section in &mut self.sections {
+            for state in &mut section.states {
+                *state = SectionState::default();
+            }
+        }
+    }
+}
+
+/// The previous cascade while it fades out after [`ProfileProcessor::crossfade_to`].
+#[derive(Debug)]
+struct Fade {
+    from: Cascade,
+    remaining: u32,
+    total: u32,
+}
+
+/// The default crossfade when a profile changes during playback: 20 ms.
+pub const DEFAULT_CROSSFADE_MS: u32 = 20;
+
+/// How much recent input a processor keeps to settle the next profile's
+/// filters before a crossfade, in milliseconds.
+const WARM_UP_MS: u32 = 20;
+
+/// The most recent decoded input, per channel, so a new cascade can start a
+/// crossfade in its steady state instead of from silence. Allocated when the
+/// processor is built; recording and replaying it allocate nothing.
+#[derive(Debug)]
+struct History {
+    samples: Vec<f64>,
+    channels: usize,
+    capacity: usize,
+    next: usize,
+    filled: usize,
+}
+
+impl History {
+    fn new(format: PcmFormat) -> Self {
+        let capacity = (format.sample_rate_hz / 1000 * WARM_UP_MS).max(1) as usize;
+        let channels = format.channels as usize;
+        Self {
+            samples: vec![0.0; capacity * channels],
+            channels,
+            capacity,
+            next: 0,
+            filled: 0,
+        }
+    }
+
+    fn record(&mut self, channel: usize, value: f64) {
+        self.samples[self.next * self.channels + channel] = value;
+    }
+
+    fn advance(&mut self) {
+        self.next = (self.next + 1) % self.capacity;
+        self.filled = (self.filled + 1).min(self.capacity);
+    }
+
+    /// Runs `cascade` over the recorded input, oldest first, discarding the
+    /// output: its filter state is then what it would be had it been playing.
+    fn warm_up(&self, cascade: &mut Cascade) {
+        let start = (self.next + self.capacity - self.filled) % self.capacity;
+        for offset in 0..self.filled {
+            let frame = (start + offset) % self.capacity;
+            for channel in 0..self.channels {
+                cascade.run(channel, self.samples[frame * self.channels + channel]);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.next = 0;
+        self.filled = 0;
+    }
+}
+
+/// What a processor reports about the profile it applies.
+#[derive(Debug)]
+struct Meta {
+    filters: Vec<Filter>,
+    effective_preamp_db: f64,
+    max_gain_db: f64,
+    stages: Vec<StageInfo>,
+    customized: bool,
+    clamped_bands: u8,
+    bass_boost_db: f32,
+    treble_boost_db: f32,
+    requested_max_gain_db: Option<f32>,
+}
+
+/// A profile handed over while a crossfade was still running. It starts
+/// when that crossfade ends; a newer hand-over replaces it.
+#[derive(Debug)]
+struct Queued {
+    cascade: Cascade,
+    meta: Meta,
+    fade_frames: u32,
+}
+
 /// Applies a [`PassageProfile`] to interleaved PCM bytes.
 ///
 /// Build it off the audio thread. `process` allocates nothing, and one processor
@@ -159,19 +290,16 @@ struct Section {
 #[derive(Debug)]
 pub struct ProfileProcessor {
     format: PcmFormat,
-    sections: Vec<Section>,
-    filters: Vec<Filter>,
-    preamp_linear: f64,
-    effective_preamp_db: f64,
-    max_gain_db: f64,
+    cascade: Cascade,
+    meta: Meta,
+    fade: Option<Fade>,
+    queued: Option<Queued>,
+    history: History,
+    /// False only for a processor built from a disabled profile that has
+    /// never been handed another one: it passes bytes through untouched.
+    live: bool,
     clipped_samples: u64,
     invalid_samples: u64,
-    stages: Vec<StageInfo>,
-    customized: bool,
-    clamped_bands: u8,
-    bass_boost_db: f32,
-    treble_boost_db: f32,
-    requested_max_gain_db: Option<f32>,
 }
 
 impl ProfileProcessor {
@@ -183,9 +311,10 @@ impl ProfileProcessor {
     /// * A catalogue id that this build does not contain is
     ///   [`Error::ProfileNotFound`]; the app should offer to choose again rather
     ///   than silently apply a different headphone.
+    /// * Stages run in profile order, after one preamp: the sum of the stages'
+    ///   preamps, lowered if needed to keep the whole cascade below full scale.
     pub fn new(catalog: &Catalog<'_>, profile: &PassageProfile, format: PcmFormat) -> Result<Self> {
         profile.validate()?;
-        let mut sections = Vec::new();
         let mut filters = Vec::new();
         let mut stages = Vec::new();
         let mut effective_preamp_db = 0.0;
@@ -195,103 +324,192 @@ impl ProfileProcessor {
         let mut bass_boost_db = 0.0;
         let mut treble_boost_db = 0.0;
         let mut requested_max_gain_db = None;
+        let mut cascade = Cascade::identity();
 
         if profile.enabled {
-            if format.sample_rate_hz < 32_000 {
-                return Err(Error::UnsupportedFormat(format!(
-                    "headphone correction needs at least 32 kHz, found {} Hz",
-                    format.sample_rate_hz
-                )));
-            }
-            let correction = profile.headphone_correction().ok_or_else(|| {
-                Error::InvalidConfig("an enabled profile needs at least one stage".to_string())
-            })?;
-            let entry: CorrectionProfile<'_> = catalog
-                .correction(&correction.profile)
-                .ok_or_else(|| Error::ProfileNotFound(correction.profile.clone()))?;
-
-            filters.extend_from_slice(entry.filters());
-            bass_boost_db = correction.bass_boost_db;
-            treble_boost_db = correction.treble_boost_db;
-            requested_max_gain_db = correction.max_gain_db;
-            if bass_boost_db != 0.0 {
-                filters.push(Filter {
-                    kind: FilterKind::LowShelf,
-                    freq_hz: BASS_BOOST_FC_HZ,
-                    gain_db: bass_boost_db,
-                    q: BOOST_Q,
-                });
-            }
-            if treble_boost_db != 0.0 {
-                filters.push(Filter {
-                    kind: FilterKind::HighShelf,
-                    freq_hz: TREBLE_BOOST_FC_HZ,
-                    gain_db: treble_boost_db,
-                    q: BOOST_Q,
-                });
-            }
-            if let Some(max_gain) = requested_max_gain_db {
-                for filter in &mut filters {
-                    if filter.gain_db > max_gain {
-                        filter.gain_db = max_gain;
-                        clamped_bands = clamped_bands.saturating_add(1);
+            let mut requested = 0.0f64;
+            for stage in &profile.stages {
+                match stage {
+                    Stage::HeadphoneCorrection(correction) => {
+                        if format.sample_rate_hz < 32_000 {
+                            return Err(Error::UnsupportedFormat(format!(
+                                "headphone correction needs at least 32 kHz, found {} Hz",
+                                format.sample_rate_hz
+                            )));
+                        }
+                        let entry: CorrectionProfile<'_> = catalog
+                            .correction(&correction.profile)
+                            .ok_or_else(|| Error::ProfileNotFound(correction.profile.clone()))?;
+                        let mut stage_filters = entry.filters().to_vec();
+                        bass_boost_db = correction.bass_boost_db;
+                        treble_boost_db = correction.treble_boost_db;
+                        requested_max_gain_db = correction.max_gain_db;
+                        if bass_boost_db != 0.0 {
+                            stage_filters.push(Filter::low_shelf(
+                                f64::from(BASS_BOOST_FC_HZ),
+                                f64::from(bass_boost_db),
+                                f64::from(BOOST_Q),
+                            ));
+                        }
+                        if treble_boost_db != 0.0 {
+                            stage_filters.push(Filter::high_shelf(
+                                f64::from(TREBLE_BOOST_FC_HZ),
+                                f64::from(treble_boost_db),
+                                f64::from(BOOST_Q),
+                            ));
+                        }
+                        if let Some(max_gain) = requested_max_gain_db {
+                            for filter in &mut stage_filters {
+                                if filter.gain_db > f64::from(max_gain) {
+                                    filter.gain_db = f64::from(max_gain);
+                                    clamped_bands = clamped_bands.saturating_add(1);
+                                }
+                            }
+                        }
+                        if stage_filters.is_empty() {
+                            return Err(Error::InvalidConfig(
+                                "the correction profile has no bands".to_string(),
+                            ));
+                        }
+                        customized = bass_boost_db != 0.0
+                            || treble_boost_db != 0.0
+                            || requested_max_gain_db.is_some();
+                        requested += f64::from(entry.summary.preamp_db)
+                            + f64::from(
+                                correction
+                                    .extra_headroom_db
+                                    .clamp(-MAX_EXTRA_HEADROOM_DB, 0.0),
+                            );
+                        filters.extend(stage_filters);
+                        let suffix = if customized { " · customized" } else { "" };
+                        stages.push(StageInfo {
+                            kind: "headphone_correction",
+                            profile_id: entry.summary.id.to_string(),
+                            name: entry.summary.name.to_string(),
+                            label: format!(
+                                "Headphone correction · {}{}",
+                                entry.summary.name, suffix
+                            ),
+                            customized,
+                        });
+                    }
+                    Stage::ParametricEq(eq) => {
+                        let bands = eq.eq_bands()?;
+                        filters.extend(
+                            bands
+                                .iter()
+                                .filter(|band| band.enabled)
+                                .map(|band| band.filter),
+                        );
+                        requested += eq.preamp_db;
+                        let name = eq.name.clone().unwrap_or_else(|| "Imported EQ".to_string());
+                        let active = bands.iter().filter(|band| band.enabled).count();
+                        stages.push(StageInfo {
+                            kind: "parametric_eq",
+                            profile_id: eq.source.clone().unwrap_or_default(),
+                            label: format!("Parametric EQ · {name} · {active} bands"),
+                            name,
+                            customized: false,
+                        });
                     }
                 }
             }
-            if filters.is_empty() {
-                return Err(Error::InvalidConfig(
-                    "the correction profile has no bands".to_string(),
-                ));
-            }
-            customized =
-                bass_boost_db != 0.0 || treble_boost_db != 0.0 || requested_max_gain_db.is_some();
 
             max_gain_db = cascade_max_gain_db(&filters, format.sample_rate_hz);
             if !max_gain_db.is_finite() {
                 max_gain_db = 0.0;
             }
-            let requested = f64::from(entry.summary.preamp_db)
-                + f64::from(
-                    correction
-                        .extra_headroom_db
-                        .clamp(-MAX_EXTRA_HEADROOM_DB, 0.0),
-                );
-            // Never allow the profile's own preamp to be raised, and always keep
-            // the steady-state guard. A lower (quieter) requested value is kept.
+            // Never raise the requested preamp, and always keep the
+            // steady-state guard. A lower (quieter) requested value is kept.
             effective_preamp_db = requested.min(-(max_gain_db + SAFETY_HEADROOM_DB));
 
-            for filter in &filters {
-                sections.push(Section {
-                    coefficients: Coefficients::new(filter, f64::from(format.sample_rate_hz)),
-                    states: vec![SectionState::default(); format.channels as usize],
-                });
-            }
-            let suffix = if customized { " · customized" } else { "" };
-            stages.push(StageInfo {
-                kind: "headphone_correction",
-                profile_id: entry.summary.id.to_string(),
-                name: entry.summary.name.to_string(),
-                label: format!("Headphone correction · {}{}", entry.summary.name, suffix),
-                customized,
-            });
+            cascade = Cascade {
+                sections: filters
+                    .iter()
+                    .map(|filter| Section {
+                        coefficients: Coefficients::new(filter, f64::from(format.sample_rate_hz)),
+                        states: vec![SectionState::default(); format.channels as usize],
+                    })
+                    .collect(),
+                preamp_linear: 10f64.powf(effective_preamp_db / 20.0),
+            };
         }
 
         Ok(Self {
             format,
-            sections,
-            filters,
-            preamp_linear: 10f64.powf(effective_preamp_db / 20.0),
-            effective_preamp_db,
-            max_gain_db,
+            cascade,
+            meta: Meta {
+                filters,
+                effective_preamp_db,
+                max_gain_db,
+                stages,
+                customized,
+                clamped_bands,
+                bass_boost_db,
+                treble_boost_db,
+                requested_max_gain_db,
+            },
+            fade: None,
+            queued: None,
+            history: History::new(format),
+            live: profile.enabled,
             clipped_samples: 0,
             invalid_samples: 0,
-            stages,
-            customized,
-            clamped_bands,
-            bass_boost_db,
-            treble_boost_db,
-            requested_max_gain_db,
         })
+    }
+
+    /// Switches to `next` without a click: for `fade_frames` frames the
+    /// output moves linearly from this processor's cascade to `next`'s, and
+    /// after that only `next` runs. Both see the same input, so the two
+    /// outputs are correlated and an amplitude crossfade keeps the level.
+    ///
+    /// `next` must have the same [`PcmFormat`]; build it off the writer
+    /// thread, then hand it over between two `process` calls. Its stages,
+    /// curve and statistics take effect when its crossfade starts; the
+    /// counters carry on. If a crossfade is already running, `next` waits for
+    /// it to finish, and a later hand-over replaces a waiting one, so every
+    /// transition is a clean fade between two profiles. `fade_frames == 0`
+    /// switches at the next frame once nothing is fading.
+    pub fn crossfade_to(&mut self, next: ProfileProcessor, fade_frames: u32) -> Result<()> {
+        if next.format != self.format {
+            return Err(Error::UnsupportedFormat(
+                "a crossfade needs both profiles at the same PCM format".to_string(),
+            ));
+        }
+        let queued = Queued {
+            cascade: next.cascade,
+            meta: next.meta,
+            fade_frames,
+        };
+        self.live = true;
+        if self.fade.is_some() {
+            self.queued = Some(queued);
+        } else {
+            self.start(queued);
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, mut next: Queued) {
+        // Settle the new filters on the input they would have seen.
+        self.history.warm_up(&mut next.cascade);
+        let from = std::mem::replace(&mut self.cascade, next.cascade);
+        self.meta = next.meta;
+        self.fade = (next.fade_frames > 0).then_some(Fade {
+            from,
+            remaining: next.fade_frames,
+            total: next.fade_frames,
+        });
+    }
+
+    /// Whether a crossfade is running or a hand-over is waiting for one.
+    pub fn is_crossfading(&self) -> bool {
+        self.fade.is_some() || self.queued.is_some()
+    }
+
+    /// The crossfade length for [`DEFAULT_CROSSFADE_MS`] at this rate.
+    pub fn default_crossfade_frames(&self) -> u32 {
+        self.format.sample_rate_hz / 1000 * DEFAULT_CROSSFADE_MS
     }
 
     /// The layout this processor expects and produces.
@@ -302,12 +520,12 @@ impl ProfileProcessor {
     /// The attenuation actually applied before the filters, in dB. This is the
     /// profile's preamp or lower, never higher, and includes the safety margin.
     pub fn effective_preamp_db(&self) -> f64 {
-        self.effective_preamp_db
+        self.meta.effective_preamp_db
     }
 
     /// The largest boost of the cascade at the active rate, in dB.
     pub fn max_gain_db(&self) -> f64 {
-        self.max_gain_db
+        self.meta.max_gain_db
     }
 
     /// Samples saturated since construction or [`Self::reset`].
@@ -322,37 +540,38 @@ impl ProfileProcessor {
 
     /// The stages applied, in order. Empty when the profile is disabled.
     pub fn stages(&self) -> &[StageInfo] {
-        &self.stages
+        &self.meta.stages
     }
 
-    /// The effective bands, after bass/treble shelves and the max-gain clamp.
-    /// Read-only: apps draw these or the curve; they do not edit them.
+    /// The effective bands, after bass/treble shelves and the max-gain clamp,
+    /// followed by the enabled bands of a parametric EQ. Read-only: apps draw
+    /// these or the curve; they do not edit them.
     pub fn bands(&self) -> &[Filter] {
-        &self.filters
+        &self.meta.filters
     }
 
     /// Whether the listener added bass/treble or a max-gain ceiling.
     pub fn customized(&self) -> bool {
-        self.customized
+        self.meta.customized
     }
 
     /// Number of positive bands reduced by `maxGainDb`.
     pub fn clamped_bands(&self) -> u8 {
-        self.clamped_bands
+        self.meta.clamped_bands
     }
 
     pub fn bass_boost_db(&self) -> f32 {
-        self.bass_boost_db
+        self.meta.bass_boost_db
     }
 
     pub fn treble_boost_db(&self) -> f32 {
-        self.treble_boost_db
+        self.meta.treble_boost_db
     }
 
     /// The user's requested ceiling, if any. The actual peak is
     /// [`Self::max_gain_db`].
     pub fn requested_max_gain_db(&self) -> Option<f32> {
-        self.requested_max_gain_db
+        self.meta.requested_max_gain_db
     }
 
     /// The correction curve for a UI, including the listener's boosts and the
@@ -365,29 +584,30 @@ impl ProfileProcessor {
         for index in 0..points {
             let fraction = index as f64 / (points - 1) as f64;
             let freq = 20.0 * 1000f64.powf(fraction);
-            let magnitude = self
-                .filters
-                .iter()
-                .map(|filter| filter.magnitude_db(self.format.sample_rate_hz, freq))
-                .sum::<f64>();
+            let magnitude = self.response_db(freq);
             frequencies_hz.push(freq as f32);
             magnitude_db.push(magnitude as f32);
-            output_db.push((magnitude + self.effective_preamp_db) as f32);
+            output_db.push((magnitude + self.meta.effective_preamp_db) as f32);
         }
         ProfileCurve {
             frequencies_hz,
             magnitude_db,
             output_db,
-            effective_preamp_db: self.effective_preamp_db as f32,
-            max_gain_db: self.max_gain_db as f32,
+            effective_preamp_db: self.meta.effective_preamp_db as f32,
+            max_gain_db: self.meta.max_gain_db as f32,
         }
     }
 
     /// The customized cascade magnitude at one frequency, preamp excluded.
     pub fn response_db(&self, freq_hz: f64) -> f64 {
-        self.filters
+        self.cascade
+            .sections
             .iter()
-            .map(|filter| filter.magnitude_db(self.format.sample_rate_hz, freq_hz))
+            .map(|section| {
+                section
+                    .coefficients
+                    .magnitude_db(f64::from(self.format.sample_rate_hz), freq_hz)
+            })
             .sum()
     }
 
@@ -397,14 +617,20 @@ impl ProfileProcessor {
         0
     }
 
-    /// Clears all filter state and counters. Call it on a seek or a flush: the
-    /// filter history belongs to the old position.
+    /// Clears all filter state and counters, and ends a running crossfade.
+    /// Call it on a seek or a flush: the filter history belongs to the old
+    /// position.
     pub fn reset(&mut self) {
-        for section in &mut self.sections {
-            for state in &mut section.states {
-                *state = SectionState::default();
-            }
+        self.fade = None;
+        if let Some(queued) = self.queued.take() {
+            // After a seek there is nothing to fade from.
+            self.start(Queued {
+                fade_frames: 0,
+                ..queued
+            });
         }
+        self.cascade.reset();
+        self.history.clear();
         self.clipped_samples = 0;
         self.invalid_samples = 0;
     }
@@ -417,12 +643,19 @@ impl ProfileProcessor {
             return 0;
         }
         let processed = bytes.len() / frame_bytes * frame_bytes;
-        if self.sections.is_empty() {
+        if !self.live {
+            // A disabled profile: the bytes leave exactly as they came.
             return processed;
         }
         let channels = self.format.channels as usize;
         let subslot = self.format.subslot_bytes as usize;
         for frame in bytes[..processed].chunks_exact_mut(frame_bytes) {
+            // Weight of the outgoing cascade for this frame, from just under
+            // 1 down to just over 0.
+            let fade_weight = self
+                .fade
+                .as_ref()
+                .map(|fade| (f64::from(fade.remaining) - 0.5) / f64::from(fade.total));
             for channel in 0..channels {
                 let start = channel * subslot;
                 let end = start + subslot;
@@ -430,11 +663,16 @@ impl ProfileProcessor {
                 if sample.invalid {
                     self.invalid_samples = self.invalid_samples.saturating_add(1);
                 }
-                let mut value = sample.value * self.preamp_linear;
-                for section in &mut self.sections {
-                    value = section
-                        .coefficients
-                        .process(&mut section.states[channel], value);
+                self.history.record(channel, sample.value);
+                if self.cascade.is_identity() && fade_weight.is_none() {
+                    // Identity cascade after a hand-over: keep the sample as
+                    // it was; only the history needed it.
+                    continue;
+                }
+                let mut value = self.cascade.run(channel, sample.value);
+                if let (Some(weight), Some(fade)) = (fade_weight, self.fade.as_mut()) {
+                    let old = fade.from.run(channel, sample.value);
+                    value = old * weight + value * (1.0 - weight);
                 }
                 encode(
                     &mut frame[start..end],
@@ -443,6 +681,16 @@ impl ProfileProcessor {
                     &mut self.clipped_samples,
                     &mut self.invalid_samples,
                 );
+            }
+            self.history.advance();
+            if let Some(fade) = self.fade.as_mut() {
+                fade.remaining -= 1;
+                if fade.remaining == 0 {
+                    self.fade = None;
+                    if let Some(queued) = self.queued.take() {
+                        self.start(queued);
+                    }
+                }
             }
         }
         processed

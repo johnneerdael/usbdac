@@ -48,15 +48,21 @@
 mod biquad;
 mod catalog;
 mod config;
+pub mod eqapo;
 mod processor;
+#[cfg(test)]
+mod reference_vectors;
 
-pub use biquad::{Filter, FilterKind};
+pub use biquad::{Filter, FilterKind, Width};
 pub use catalog::{Catalog, CorrectionProfile, CorrectionProfileSummary, ProfileKind};
 pub use config::{
-    HeadphoneCorrection, PassageProfile, Stage, AUTOEQ_DEFAULT_MAX_GAIN_DB, BASS_BOOST_FC_HZ,
-    BOOST_Q, MAX_BOOST_DB, MAX_GAIN_CEILING_DB, PROFILE_SCHEMA, TREBLE_BOOST_FC_HZ,
+    BandType, HeadphoneCorrection, ParametricBand, ParametricEq, PassageProfile, Stage,
+    AUTOEQ_DEFAULT_MAX_GAIN_DB, BASS_BOOST_FC_HZ, BOOST_Q, MAX_BOOST_DB, MAX_EQ_PREAMP_DB,
+    MAX_GAIN_CEILING_DB, MIN_EQ_PREAMP_DB, PROFILE_SCHEMA, STAGE_TYPES, TREBLE_BOOST_FC_HZ,
 };
-pub use processor::{PcmFormat, ProfileCurve, ProfileProcessor, SampleEncoding, StageInfo};
+pub use processor::{
+    PcmFormat, ProfileCurve, ProfileProcessor, SampleEncoding, StageInfo, DEFAULT_CROSSFADE_MS,
+};
 
 /// Errors from profile validation or processing.
 #[derive(Debug, Clone, PartialEq, Eq)]

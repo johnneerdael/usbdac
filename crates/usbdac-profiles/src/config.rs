@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::biquad::{Filter, FilterKind, Width};
+use crate::eqapo::{self, EqBand, MAX_EQ_BANDS};
 use crate::{Error, Result};
 
 /// The only profile schema this build understands.
@@ -65,6 +67,214 @@ pub struct HeadphoneCorrection {
     pub catalog_version: Option<String>,
 }
 
+/// The filter type of a stored band, by its JSON name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BandType {
+    Peaking,
+    LowShelf,
+    HighShelf,
+    LowPass,
+    HighPass,
+    BandPass,
+    Notch,
+    AllPass,
+}
+
+impl From<BandType> for FilterKind {
+    fn from(value: BandType) -> Self {
+        match value {
+            BandType::Peaking => Self::Peaking,
+            BandType::LowShelf => Self::LowShelf,
+            BandType::HighShelf => Self::HighShelf,
+            BandType::LowPass => Self::LowPass,
+            BandType::HighPass => Self::HighPass,
+            BandType::BandPass => Self::BandPass,
+            BandType::Notch => Self::Notch,
+            BandType::AllPass => Self::AllPass,
+        }
+    }
+}
+
+impl From<FilterKind> for BandType {
+    fn from(value: FilterKind) -> Self {
+        match value {
+            FilterKind::Peaking => Self::Peaking,
+            FilterKind::LowShelf => Self::LowShelf,
+            FilterKind::HighShelf => Self::HighShelf,
+            FilterKind::LowPass => Self::LowPass,
+            FilterKind::HighPass => Self::HighPass,
+            FilterKind::BandPass => Self::BandPass,
+            FilterKind::Notch => Self::Notch,
+            FilterKind::AllPass => Self::AllPass,
+        }
+    }
+}
+
+/// One stored band of a [`ParametricEq`]. Exactly one of `q`, `slope` and
+/// `bandwidthOctaves` describes its width.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParametricBand {
+    #[serde(rename = "type")]
+    pub band_type: BandType,
+    /// A disabled band is kept in the document but not processed.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub frequency_hz: f64,
+    /// Required for peaking and shelves; absent for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q: Option<f64>,
+    /// Shelf slope S (Equalizer APO `<n>dB` divided by 12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slope: Option<f64>,
+    /// Bandwidth in octaves (Equalizer APO `BW Oct`); not for shelves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth_octaves: Option<f64>,
+    /// Equalizer APO `LS`/`HS` with a width: `frequencyHz` is a corner
+    /// frequency. Shelves only.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub corner_frequency: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl ParametricBand {
+    /// The band as a filter, after checking it.
+    pub fn to_band(&self) -> std::result::Result<EqBand, String> {
+        let kind = FilterKind::from(self.band_type);
+        let width = match (self.q, self.slope, self.bandwidth_octaves) {
+            (Some(q), None, None) => Width::Q(q),
+            (None, Some(s), None) => Width::Slope(s),
+            (None, None, Some(bw)) => Width::Octaves(bw),
+            _ => {
+                return Err("set exactly one of q, slope and bandwidthOctaves".to_string());
+            }
+        };
+        let gain_db = match (kind.uses_gain(), self.gain_db) {
+            (true, Some(gain)) => gain,
+            (true, None) => return Err(format!("a {} band needs gainDb", kind.code())),
+            (false, None) => 0.0,
+            (false, Some(_)) => {
+                return Err(format!("a {} band has no gain; remove gainDb", kind.code()));
+            }
+        };
+        let filter = Filter {
+            kind,
+            freq_hz: self.frequency_hz,
+            gain_db,
+            width,
+            corner_frequency: self.corner_frequency,
+        };
+        filter.validate()?;
+        Ok(EqBand {
+            enabled: self.enabled,
+            filter,
+        })
+    }
+
+    fn from_band(band: &EqBand) -> Self {
+        let filter = band.filter;
+        let (q, slope, bandwidth_octaves) = match filter.width {
+            Width::Q(q) => (Some(q), None, None),
+            Width::Slope(s) => (None, Some(s), None),
+            Width::Octaves(bw) => (None, None, Some(bw)),
+        };
+        Self {
+            band_type: BandType::from(filter.kind),
+            enabled: band.enabled,
+            frequency_hz: filter.freq_hz,
+            gain_db: filter.kind.uses_gain().then_some(filter.gain_db),
+            q,
+            slope,
+            bandwidth_octaves,
+            corner_frequency: filter.corner_frequency,
+        }
+    }
+}
+
+/// The quietest and loudest preamp a stored EQ may ask for, in dB. The
+/// processor still lowers it to keep the cascade below full scale.
+pub const MIN_EQ_PREAMP_DB: f64 = -60.0;
+pub const MAX_EQ_PREAMP_DB: f64 = 30.0;
+
+/// A parametric EQ the listener imported or built: the stored form of an
+/// Equalizer APO `ParametricEQ.txt`, with its name and source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParametricEq {
+    /// Display name, for example the headphone model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Where it came from, for example `Equalizer APO` or a URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The file's `Preamp:` total, in dB.
+    #[serde(default)]
+    pub preamp_db: f64,
+    pub bands: Vec<ParametricBand>,
+}
+
+impl ParametricEq {
+    /// Imports Equalizer APO parametric-EQ text, as AutoEq, Squiglink and
+    /// most headphone databases export it. See [`crate::eqapo`] for the rules.
+    pub fn from_equalizer_apo(text: &str, name: Option<String>) -> Result<Self> {
+        let parsed = eqapo::parse(text).map_err(Error::InvalidConfig)?;
+        if parsed.bands.is_empty() {
+            return Err(Error::InvalidConfig(
+                "the file has no filter bands".to_string(),
+            ));
+        }
+        let eq = Self {
+            name,
+            source: Some("Equalizer APO".to_string()),
+            preamp_db: parsed.preamp_db,
+            bands: parsed.bands.iter().map(ParametricBand::from_band).collect(),
+        };
+        eq.validate()?;
+        Ok(eq)
+    }
+
+    /// The bands as filters, disabled ones included.
+    pub fn eq_bands(&self) -> Result<Vec<EqBand>> {
+        self.bands
+            .iter()
+            .enumerate()
+            .map(|(index, band)| {
+                band.to_band().map_err(|message| {
+                    Error::InvalidConfig(format!("parametricEq.bands[{index}]: {message}"))
+                })
+            })
+            .collect()
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.bands.len() > MAX_EQ_BANDS {
+            return Err(Error::InvalidConfig(format!(
+                "parametricEq may contain at most {MAX_EQ_BANDS} bands, found {}",
+                self.bands.len()
+            )));
+        }
+        if !self.preamp_db.is_finite()
+            || !(MIN_EQ_PREAMP_DB..=MAX_EQ_PREAMP_DB).contains(&self.preamp_db)
+        {
+            return Err(Error::InvalidConfig(format!(
+                "parametricEq.preampDb must be between {MIN_EQ_PREAMP_DB} and {MAX_EQ_PREAMP_DB} dB, found {}",
+                self.preamp_db
+            )));
+        }
+        self.eq_bands().map(|_| ())
+    }
+}
+
 /// A typed profile stage.
 ///
 /// The tag is the stable public name. A newer document with a stage this build
@@ -76,19 +286,27 @@ pub struct HeadphoneCorrection {
 pub enum Stage {
     /// AutoEq parametric correction for one headphone model.
     HeadphoneCorrection(HeadphoneCorrection),
+    /// A parametric EQ stored in the profile, for example an imported
+    /// Equalizer APO file.
+    ParametricEq(ParametricEq),
 }
+
+/// The stage `type` names this build understands.
+pub const STAGE_TYPES: [&str; 2] = ["headphoneCorrection", "parametricEq"];
 
 impl Stage {
     /// Stable stage name used in diagnostics and the JNI bridge.
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::HeadphoneCorrection(_) => "headphone_correction",
+            Self::ParametricEq(_) => "parametric_eq",
         }
     }
 
     fn validate(&self) -> Result<()> {
         match self {
             Self::HeadphoneCorrection(correction) => correction.validate(),
+            Self::ParametricEq(eq) => eq.validate(),
         }
     }
 }
@@ -138,7 +356,7 @@ impl PassageProfile {
         if let Some(stages) = value.get("stages").and_then(|stages| stages.as_array()) {
             for stage in stages {
                 if let Some(kind) = stage.get("type").and_then(|kind| kind.as_str()) {
-                    if kind != "headphoneCorrection" {
+                    if !STAGE_TYPES.contains(&kind) {
                         return Err(Error::UnsupportedStage(kind.to_string()));
                     }
                 }
@@ -179,6 +397,16 @@ impl PassageProfile {
                 "a profile may contain one headphone correction".to_string(),
             ));
         }
+        let equalizers = self
+            .stages
+            .iter()
+            .filter(|stage| matches!(stage, Stage::ParametricEq(_)))
+            .count();
+        if equalizers > 1 {
+            return Err(Error::InvalidConfig(
+                "a profile may contain one parametric EQ".to_string(),
+            ));
+        }
         for stage in &self.stages {
             stage.validate()?;
         }
@@ -187,8 +415,17 @@ impl PassageProfile {
 
     /// The headphone-correction stage, when the profile has one.
     pub fn headphone_correction(&self) -> Option<&HeadphoneCorrection> {
-        self.stages.first().map(|stage| match stage {
-            Stage::HeadphoneCorrection(correction) => correction,
+        self.stages.iter().find_map(|stage| match stage {
+            Stage::HeadphoneCorrection(correction) => Some(correction),
+            Stage::ParametricEq(_) => None,
+        })
+    }
+
+    /// The parametric-EQ stage, when the profile has one.
+    pub fn parametric_eq(&self) -> Option<&ParametricEq> {
+        self.stages.iter().find_map(|stage| match stage {
+            Stage::ParametricEq(eq) => Some(eq),
+            Stage::HeadphoneCorrection(_) => None,
         })
     }
 
@@ -396,6 +633,77 @@ mod tests {
         assert!(
             matches!(error, Error::InvalidConfig(message) if message.contains("one headphone correction"))
         );
+    }
+
+    #[test]
+    fn imported_eq_round_trips_through_the_profile_document() {
+        let eq = ParametricEq::from_equalizer_apo(
+            "Preamp: -6.2 dB\n\
+             Filter 1: ON LS 6dB Fc 100 Hz Gain 5 dB\n\
+             Filter 2: OFF PK Fc 240 Hz Gain -2.1 dB BW Oct 1.5\n\
+             Filter 3: ON LP Fc 18000 Hz\n",
+            Some("HD 650".to_string()),
+        )
+        .unwrap();
+        let profile = PassageProfile {
+            enabled: true,
+            stages: vec![Stage::ParametricEq(eq.clone())],
+            ..PassageProfile::default()
+        };
+        let json = profile.to_json().unwrap();
+        assert!(json.contains("\"type\": \"parametricEq\""), "{json}");
+        assert!(json.contains("\"cornerFrequency\": true"), "{json}");
+        assert!(!json.contains("\"gainDb\": 0.0"), "{json}");
+        let again = PassageProfile::from_json(&json).unwrap();
+        assert_eq!(again.parametric_eq(), Some(&eq));
+        assert!(!again.parametric_eq().unwrap().bands[1].enabled);
+    }
+
+    #[test]
+    fn stored_bands_need_one_width_and_the_right_gain() {
+        for band in [
+            r#"{"type": "peaking", "frequencyHz": 1000, "gainDb": 2}"#,
+            r#"{"type": "peaking", "frequencyHz": 1000, "gainDb": 2, "q": 1, "slope": 1}"#,
+            r#"{"type": "peaking", "frequencyHz": 1000, "q": 1}"#,
+            r#"{"type": "lowPass", "frequencyHz": 1000, "gainDb": 2, "q": 0.7}"#,
+            r#"{"type": "peaking", "frequencyHz": 1000, "gainDb": 2, "slope": 0.5}"#,
+            r#"{"type": "lowShelf", "frequencyHz": 100, "gainDb": 2, "bandwidthOctaves": 1}"#,
+            r#"{"type": "peaking", "frequencyHz": -1, "gainDb": 2, "q": 1}"#,
+        ] {
+            let json = format!(
+                r#"{{"schema": "usbdac.profiles/v1", "enabled": true,
+                    "stages": [{{"type": "parametricEq", "bands": [{band}]}}]}}"#
+            );
+            assert!(
+                matches!(
+                    PassageProfile::from_json(&json),
+                    Err(Error::InvalidConfig(_))
+                ),
+                "accepted {band}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_correction_and_an_eq_can_share_a_profile() {
+        let profile = PassageProfile::from_json(
+            r#"{
+                "schema": "usbdac.profiles/v1",
+                "enabled": true,
+                "stages": [
+                    {"type": "headphoneCorrection", "profile": "a"},
+                    {"type": "parametricEq", "bands": [
+                        {"type": "peaking", "frequencyHz": 1000, "gainDb": -2, "q": 1}
+                    ]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            profile.stage_kinds(),
+            ["headphone_correction", "parametric_eq"]
+        );
+        assert_eq!(profile.headphone_correction().unwrap().profile, "a");
     }
 
     #[test]
