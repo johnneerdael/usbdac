@@ -10,8 +10,10 @@ fn type_i_pcm_tag(tag: u16) -> bool {
     )
 }
 
-/// Descriptor possibilities do not select a live numeric decoder. Reject equal-geometry
-/// signed32/float32 ambiguity until a protocol-backed active-format control is implemented.
+/// Descriptor possibilities do not select a live numeric decoder: a signed32 and
+/// float32 reading of the same geometry cannot be told apart on the wire (the
+/// UAC2 Audio Data Format control is GET-only, `uac2_audio20.txt:6456-6468`).
+/// See [`resolve_type_i_ambiguity`] for how such an alternate is used.
 pub(super) fn ambiguous_type_i_pcm(bits: Option<u32>, slot: u8, depth: u8) -> bool {
     let Some(bits) = bits else {
         return false;
@@ -20,6 +22,24 @@ pub(super) fn ambiguous_type_i_pcm(bits: Option<u32>, slot: u8, depth: u8) -> bo
     let unsigned = bits & 2 != 0 && slot == 1 && depth == 8;
     let float = bits & 4 != 0 && slot == 4 && depth == 32;
     u8::from(signed) + u8::from(unsigned) + u8::from(float) > 1
+}
+
+/// DESC-7 / FMT-7: an alternate whose bmFormats offers PCM and IEEE_FLOAT at
+/// the same 4-byte/32-bit geometry keeps its integer reading. Linux adds both
+/// `S32_LE` and `FLOAT_LE` to it (`references/linux/sound/usb/format.c:127-128`,
+/// `146-147`); signed PCM is the reading every such device accepts, so the
+/// alternate plays integer PCM, and the float bit is withheld because no
+/// request can select the float decoder. Only signed32/float32 can collide
+/// (`ambiguous_type_i_pcm`), so only the float bit is ever cleared.
+pub(super) fn resolve_type_i_ambiguity(bits: u32, slot: u8, depth: u8) -> u32 {
+    if ambiguous_type_i_pcm(Some(bits), slot, depth) {
+        dev_eprintln!(
+            "[USB] bmFormats {bits:#x} offers PCM and IEEE_FLOAT at {slot}/{depth}; using signed PCM, as Linux offers S32_LE"
+        );
+        bits & !4
+    } else {
+        bits
+    }
 }
 
 /// Read-only preflight: base AudioControl/playback claims are already held.
@@ -3290,9 +3310,8 @@ pub(super) fn parse_streaming_extra(
         container_bit_resolution(subslot_size, bit_resolution?)
     };
 
-    if ambiguous_type_i_pcm(uac2_formats, subslot_size, bit_resolution) {
-        return None;
-    }
+    let uac2_formats =
+        uac2_formats.map(|bits| resolve_type_i_ambiguity(bits, subslot_size, bit_resolution));
 
     Some(StreamingInterfaceFormat {
         format_tag,

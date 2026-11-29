@@ -198,13 +198,13 @@ fn validate_adc3_format_control(header: &wire::AsHeader) -> Result<(), String> {
     }
 }
 fn adc3_pcm_encoding(header: &wire::AsHeader, capture: bool) -> Option<PcmEncoding> {
-    if ambiguous_type_i_pcm(
-        Some((header.formats & 7) as u32),
+    // DESC-7 / FMT-7: PCM|IEEE_FLOAT at 4/32 plays signed PCM, as Linux offers
+    // S32_LE from it (format.c:127-128, 146-147); see `resolve_type_i_ambiguity`.
+    let formats = u64::from(super::scan::resolve_type_i_ambiguity(
+        (header.formats & 7) as u32,
         header.subslot_size,
         header.bit_resolution,
-    ) {
-        return None;
-    }
+    )) | (header.formats & !7);
     // Capture exposes raw signed PCM bytes with valid bits left-justified in
     // the complete subslot. Keep playback's narrower supported format policy.
     let signed_capture = capture
@@ -213,14 +213,11 @@ fn adc3_pcm_encoding(header: &wire::AsHeader, capture: bool) -> Option<PcmEncodi
         && header.bit_resolution <= header.subslot_size * 8;
     // Signed 8-bit PCM and unsigned PCM8 have identical geometry but different
     // sample interpretation; an advertised choice alone does not select one.
-    if signed_capture
-        && header.formats & 3 == 3
-        && header.subslot_size == 1
-        && header.bit_resolution == 8
+    if signed_capture && formats & 3 == 3 && header.subslot_size == 1 && header.bit_resolution == 8
     {
         return None;
     }
-    if header.formats & 1 != 0
+    if formats & 1 != 0
         && (signed_capture
             || (!capture
                 && matches!(header.subslot_size, 2..=4)
@@ -228,15 +225,10 @@ fn adc3_pcm_encoding(header: &wire::AsHeader, capture: bool) -> Option<PcmEncodi
     {
         return Some(PcmEncoding::Signed);
     }
-    if !capture && header.formats & 2 != 0 && header.subslot_size == 1 && header.bit_resolution == 8
-    {
+    if !capture && formats & 2 != 0 && header.subslot_size == 1 && header.bit_resolution == 8 {
         return Some(PcmEncoding::Unsigned8);
     }
-    if !capture
-        && header.formats & 4 != 0
-        && header.subslot_size == 4
-        && header.bit_resolution == 32
-    {
+    if !capture && formats & 4 != 0 && header.subslot_size == 4 && header.bit_resolution == 32 {
         return Some(PcmEncoding::Float32);
     }
     None
@@ -5706,8 +5698,13 @@ mod tests {
         assert_eq!(adc3_pcm_encoding(&h, false), None);
         h.subslot_size = 4;
         h.bit_resolution = 32;
+        // DESC-7 / FMT-7: PCM|IEEE_FLOAT at 4/32 is read as signed PCM, as
+        // ALSA offers S32_LE from it (format.c:127-128, 146-147).
         h.formats = 5;
-        assert_eq!(adc3_pcm_encoding(&h, true), None);
+        assert_eq!(adc3_pcm_encoding(&h, true), Some(PcmEncoding::Signed));
+        assert_eq!(adc3_pcm_encoding(&h, false), Some(PcmEncoding::Signed));
+        h.formats = 4;
+        assert_eq!(adc3_pcm_encoding(&h, false), Some(PcmEncoding::Float32));
     }
 
     #[test]

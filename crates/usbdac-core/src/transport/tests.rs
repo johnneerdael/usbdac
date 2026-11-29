@@ -3573,11 +3573,31 @@ mod type_i_exact_tests {
 mod ambiguous_pcm_format_tests {
     use super::*;
     #[test]
-    fn equal_geometry_signed32_float32_bitmap_never_selects_a_numeric_interpretation() {
+    fn equal_geometry_signed32_float32_bitmap_plays_signed_pcm_only() {
+        // DESC-7 / FMT-7: ALSA offers S32_LE (and FLOAT_LE) from a PCM|IEEE_FLOAT
+        // 4/32 alternate (format.c:127-128, 146-147). The integer reading is kept;
+        // the float reading is withheld, since nothing on the wire selects it.
         let mut bytes = [
             16, 0x24, 1, 1, 0, 1, 5, 0, 0, 0, 2, 3, 0, 0, 0, 0, 6, 0x24, 2, 1, 4, 32,
         ];
-        assert!(parse_streaming_extra(0x20, &bytes).is_none());
+        let both = parse_streaming_extra(0x20, &bytes).unwrap();
+        assert_eq!(both.format_tag, FORMAT_TAG_PCM);
+        assert_eq!(both.uac2_formats, Some(1));
+        assert_eq!((both.subslot_size, both.bit_resolution), (4, 32));
+        assert!(!ambiguous_type_i_pcm(
+            both.uac2_formats,
+            both.subslot_size,
+            both.bit_resolution
+        ));
+        // A 3/24 alternate with both bits keeps both: float cannot apply there.
+        bytes[20] = 3;
+        bytes[21] = 24;
+        assert_eq!(
+            parse_streaming_extra(0x20, &bytes).unwrap().uac2_formats,
+            Some(5)
+        );
+        bytes[20] = 4;
+        bytes[21] = 32;
         bytes[6] = 4;
         assert_eq!(
             parse_streaming_extra(0x20, &bytes).unwrap().format_tag,
