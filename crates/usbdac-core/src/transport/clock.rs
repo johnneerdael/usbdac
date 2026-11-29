@@ -849,22 +849,10 @@ pub(super) fn uac1_playback_rate_profile(
                     Some(correction) if !ranges.is_empty() => correction.correct(&ranges),
                     _ => ranges,
                 };
-                // Where Linux looks for the EP_GENERAL descriptor
-                // (references/linux/sound/usb/stream.c:595-607): after the
-                // alternate's first endpoint, after its second, then among the
-                // interface's own descriptors. The selected data endpoint is
-                // taken as the first; the other endpoint, if any, as the second.
-                let other = alt
-                    .endpoint_descriptors()
-                    .find(|other| other.address() != candidate.endpoint_address);
-                let places = [
-                    ep.extra().unwrap_or(&[]),
-                    other
-                        .as_ref()
-                        .and_then(|other| other.extra())
-                        .unwrap_or(&[]),
-                    alt.extra(),
-                ];
+                // Where Linux looks for the EP_GENERAL descriptor, in
+                // descriptor order (`ep_general_places`, stream.c:595-607).
+                let places = alternate_ep_general_places(&alt);
+                let places = places.each_ref().map(Vec::as_slice);
                 let mut profile = uac1_rate_profile(&places, ep.sync_type(), &ranges, rate);
                 if source_backed {
                     if let Some(corrected) = uac1_sampling_attribute_correction(
@@ -936,6 +924,34 @@ fn uac1_complete_rate_descriptor(extra: &[u8]) -> bool {
     formats == 1 && generals == 1
 }
 
+/// Where `parse_uac_endpoint_attributes` looks for an alternate's EP_GENERAL
+/// descriptor, in its order (references/linux/sound/usb/stream.c:595-607):
+/// after the alternate's `endpoint[0]`, after its `endpoint[1]` when it has
+/// two ("Creamware Noah has this descriptor after the 2nd endpoint"), then
+/// among the interface's own descriptors ("Some devices have it directly
+/// *before* the standard endpoint"). `endpoints` are in descriptor order:
+/// Linux does not ask which one is the data endpoint, so a sync endpoint
+/// listed first is searched first. Shared by every EP_GENERAL reader (the
+/// UAC1 rate control, Pitch Control, MaxPacketsOnly, the lock delay, and
+/// capture discovery's raw descriptors).
+pub(super) fn ep_general_places<T: Copy + Default>(endpoints: &[T], interface: T) -> [T; 3] {
+    [
+        endpoints.first().copied().unwrap_or_default(),
+        endpoints.get(1).copied().unwrap_or_default(),
+        interface,
+    ]
+}
+
+/// [`ep_general_places`] of a cached alternate, as owned bytes.
+pub(super) fn alternate_ep_general_places(alt: &rusb::InterfaceDescriptor<'_>) -> [Vec<u8>; 3] {
+    let endpoints: Vec<_> = alt.endpoint_descriptors().collect();
+    let extras: Vec<&[u8]> = endpoints
+        .iter()
+        .map(|endpoint| endpoint.extra().unwrap_or(&[]))
+        .collect();
+    ep_general_places(&extras, alt.extra()).map(<[u8]>::to_vec)
+}
+
 /// The first CS_ENDPOINT (0x25) descriptor of a well-formed descriptor run,
 /// as `snd_usb_find_desc` finds it (references/linux/sound/usb/helper.c:31-49):
 /// a bLength under 2 or past the end stops the search.
@@ -960,7 +976,7 @@ pub(super) fn first_cs_endpoint_descriptor(extra: &[u8]) -> Option<&[u8]> {
 /// endpoint, as `parse_uac_endpoint_attributes` reads it
 /// (references/linux/sound/usb/stream.c:595-610, 638-642). `places` are,
 /// in order, the first endpoint's extra bytes, the second endpoint's, and
-/// the interface's. The first CS_ENDPOINT descriptor found decides; one
+/// the interface's (`ep_general_places`, descriptor order). The first CS_ENDPOINT descriptor found decides; one
 /// shorter than 7 bytes, of another subtype, or none at all means no rate
 /// control, so Linux sends no rate SET (clock.c:479-480) and plays (CLK2-3).
 fn uac1_sampling_control(places: &[&[u8]]) -> bool {
@@ -4875,6 +4891,29 @@ mod uac1_playback_rate_tests {
     }
     fn endpoint(control: u8) -> [u8; 7] {
         [7, 0x25, 1, control, 0, 0, 0]
+    }
+
+    // Whole-Low-wave review: the places are in descriptor order, as Linux
+    // searches endpoint[0] then endpoint[1] (stream.c:595-600), whichever is
+    // the data endpoint. A sync endpoint listed first is searched first.
+    #[test]
+    fn ep_general_places_follow_descriptor_order() {
+        let sync: &[u8] = &endpoint(0);
+        let data: &[u8] = &endpoint(1);
+        let empty: &[u8] = &[];
+        let places = ep_general_places(&[sync, data], empty);
+        assert_eq!(places, [sync, data, empty]);
+        let profile = uac1_rate_profile(&places, SyncType::Asynchronous, &fixed(), 48_000);
+        assert_eq!(profile.sampling_control, Some(false));
+        let interface: &[u8] = &endpoint(0);
+        let places = ep_general_places(&[data], interface);
+        assert_eq!(places[1], empty);
+        assert_eq!(
+            uac1_rate_profile(&places, SyncType::Asynchronous, &fixed(), 48_000).sampling_control,
+            Some(true)
+        );
+        let none: [&[u8]; 0] = [];
+        assert_eq!(ep_general_places(&none, empty), [empty; 3]);
     }
 
     #[test]

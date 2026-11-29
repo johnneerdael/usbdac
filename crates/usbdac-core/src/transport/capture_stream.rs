@@ -534,39 +534,39 @@ fn sole_endpoint(interface: &RawInterface<'_>) -> bool {
             == 1
 }
 
-/// The CS_ENDPOINT descriptor that carries the EP_GENERAL record of the
-/// data endpoint at `index`, searched where Linux searches
-/// (`parse_uac_endpoint_attributes`, references/linux/sound/usb/stream.c:595-607):
-/// after the data endpoint, then after the alternate's other endpoint
-/// ("Creamware Noah has this descriptor after the 2nd endpoint"), then among
-/// the interface's descriptors before its first endpoint ("Some devices have
-/// it directly *before* the standard endpoint"). The first CS_ENDPOINT
-/// descriptor of the first place that has one is taken (CAP-6).
-fn uac1_capture_ep_general<'a>(interface: &RawInterface<'a>, index: usize) -> Option<&'a [u8]> {
-    let after = |at: usize| {
-        interface.descriptors[at + 1..]
-            .iter()
-            .take_while(|d| d[1] != 5)
-            .find(|d| d[1] == 0x25)
-            .copied()
-    };
-    let endpoints = || {
-        interface
-            .descriptors
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| d.len() >= 2 && d[1] == 5)
-            .map(|(at, _)| at)
-    };
-    after(index)
-        .or_else(|| endpoints().find(|&at| at != index).and_then(after))
-        .or_else(|| {
-            let first = endpoints().next().unwrap_or(interface.descriptors.len());
-            interface.descriptors[..first]
-                .iter()
-                .find(|d| d[1] == 0x25)
-                .copied()
+/// The CS_ENDPOINT descriptor that carries the EP_GENERAL record of an
+/// alternate, searched where Linux searches (`parse_uac_endpoint_attributes`,
+/// references/linux/sound/usb/stream.c:595-607) and in its order
+/// (`clock::ep_general_places`): after the alternate's first endpoint in
+/// descriptor order, then after its second ("Creamware Noah has this
+/// descriptor after the 2nd endpoint"), then among the interface's
+/// descriptors before its first endpoint ("Some devices have it directly
+/// *before* the standard endpoint"). Linux does not ask which endpoint is the
+/// data endpoint, so a sync endpoint listed first is searched first. The
+/// first CS_ENDPOINT descriptor of the first place that has one is taken
+/// (CAP-6).
+fn uac1_capture_ep_general<'a>(interface: &RawInterface<'a>) -> Option<&'a [u8]> {
+    let descriptors = &interface.descriptors[..];
+    let endpoints: Vec<usize> = descriptors
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.len() >= 2 && d[1] == 5)
+        .map(|(at, _)| at)
+        .collect();
+    // The descriptors after each endpoint, up to the next endpoint.
+    let after: Vec<&[&'a [u8]]> = endpoints
+        .iter()
+        .enumerate()
+        .map(|(n, &at)| {
+            let end = endpoints.get(n + 1).copied().unwrap_or(descriptors.len());
+            &descriptors[at + 1..end]
         })
+        .collect();
+    let before = &descriptors[..endpoints.first().copied().unwrap_or(descriptors.len())];
+    ep_general_places(&after, before)
+        .iter()
+        .find_map(|place| place.iter().find(|d| d[1] == 0x25))
+        .copied()
 }
 
 fn scoped_endpoint_descriptors<'a>(
@@ -653,24 +653,37 @@ pub(super) fn capture_candidates(
             }
             let mut endpoint_descriptors: Vec<_> =
                 scoped_endpoint_descriptors(interface, index).collect();
-            // A UAC1 EP_GENERAL found elsewhere (CAP-6) is recorded right
-            // after the data endpoint, where the activation proof
-            // (`uac1_capture_sampling_control`) reads the endpoint's record.
-            if interface.protocol == 0
-                && !interface.descriptors[index + 1..]
+            // The UAC1 EP_GENERAL Linux finds (CAP-6, in descriptor order)
+            // is recorded right after the data endpoint, where the activation
+            // proof (`uac1_capture_sampling_control`) reads the endpoint's
+            // record. When it is not the data endpoint's own first record
+            // (none, or another endpoint listed first has one), the data
+            // endpoint's own CS_ENDPOINT records give way to it.
+            if interface.protocol == 0 {
+                let own = interface.descriptors[index + 1..]
                     .iter()
                     .take_while(|d| d[1] != 5)
-                    .any(|d| d[1] == 0x25)
-            {
-                if let Some(record) = uac1_capture_ep_general(interface, index) {
-                    let at = ep.len();
-                    endpoint_descriptors.splice(at..at, record.iter().copied());
+                    .find(|d| d[1] == 0x25)
+                    .copied();
+                let linux = uac1_capture_ep_general(interface);
+                if linux.map(<[u8]>::as_ptr) != own.map(<[u8]>::as_ptr) {
+                    endpoint_descriptors = std::iter::once(*ep)
+                        .chain(linux)
+                        .chain(
+                            interface.descriptors[index + 1..]
+                                .iter()
+                                .take_while(|d| d[1] != 5)
+                                .filter(|d| d[1] != 0x25)
+                                .copied(),
+                        )
+                        .flat_map(|d| d.iter().copied())
+                        .collect();
                 }
             }
             if let Some((_, timing_index)) = timing {
                 endpoint_descriptors.extend(scoped_endpoint_descriptors(interface, timing_index));
             }
-            let sampling_control = uac1_capture_ep_general(interface, index)
+            let sampling_control = uac1_capture_ep_general(interface)
                 .is_some_and(|d| d.len() >= 7 && d[2] == 1 && d[3] & 1 != 0);
             let candidate = CaptureEndpoint {
                 configuration,
@@ -1121,7 +1134,7 @@ fn reprove_uac1_duplex_owners(
     // shorter, of another subtype, or missing means no rate control
     // (stream.c:638-642). A found record keeps the reserved-bit and
     // bLockDelayUnits checks capture applies (`uac1_capture_sampling_control`).
-    let sampling_control = match uac1_capture_ep_general(output, index) {
+    let sampling_control = match uac1_capture_ep_general(output) {
         Some(d) if d.len() >= 7 && d[2] == 1 => {
             if d[3] & !0x83 != 0 || d[4] > 2 {
                 return Err(invalid());
@@ -6007,6 +6020,33 @@ pub(super) mod tests {
         assert!(reprove_standard_capture(&raw, Speed::Full, &candidates[0]).is_ok());
     }
 
+    // Whole-Low-wave review: with another endpoint listed before the data
+    // endpoint, Linux reads endpoint[0]'s record (stream.c:595-600). Discovery
+    // and the activation proof read that one record, not the data endpoint's.
+    #[test]
+    fn a_record_after_an_endpoint_listed_first_decides_for_capture() {
+        let mut raw = configuration(0);
+        let data = raw.windows(4).position(|w| w == [9, 5, 0x81, 5]).unwrap();
+        raw.splice(
+            data..data,
+            [9, 5, 0x02, 1, 0, 2, 1, 0, 0, 7, 0x25, 1, 0, 0, 0, 0],
+        );
+        let alternate = raw
+            .windows(6)
+            .position(|w| w == [9, 4, 1, 1, 1, 1])
+            .unwrap();
+        raw[alternate + 4] = 2;
+        update_configuration_length(&mut raw);
+        let candidates = capture_candidates(&raw, 1, Speed::Full, 48_000, None).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].address, 0x81);
+        assert!(
+            !candidates[0].sampling_control,
+            "endpoint[0]'s record: D0 clear"
+        );
+        assert!(!uac1_capture_sampling_control(&candidates[0]).unwrap());
+    }
+
     #[test]
     fn the_uac1_capture_ep_general_is_searched_where_linux_searches() {
         let set: &[u8] = &[7, 0x25, 1, 1, 0, 0, 0];
@@ -6023,8 +6063,8 @@ pub(super) mod tests {
             declared_endpoints: 2,
             descriptors,
         };
-        let found = |descriptors: Vec<&'static [u8]>, index: usize| {
-            uac1_capture_ep_general(&interface(descriptors), index).map(<[u8]>::to_vec)
+        let found = |descriptors: Vec<&'static [u8]>, _data: usize| {
+            uac1_capture_ep_general(&interface(descriptors)).map(<[u8]>::to_vec)
         };
         // After the data endpoint first.
         assert_eq!(
@@ -6042,6 +6082,17 @@ pub(super) mod tests {
             Some(set.to_vec())
         );
         assert_eq!(found(vec![general, data, other], 1), None);
+        // Whole-Low-wave review: Linux searches endpoint[0] then endpoint[1]
+        // in descriptor order (stream.c:595-600), whichever is the data
+        // endpoint. With the sync endpoint listed first, its record decides.
+        assert_eq!(
+            found(vec![general, other, clear, data, set], 3),
+            Some(clear.to_vec())
+        );
+        assert_eq!(
+            found(vec![general, other, data, set], 2),
+            Some(set.to_vec())
+        );
     }
 
     #[test]

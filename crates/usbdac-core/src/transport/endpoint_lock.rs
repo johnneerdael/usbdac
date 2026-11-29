@@ -40,20 +40,11 @@ pub(super) fn selected_delay(
                 return Ok(None);
             };
             // The EP_GENERAL places Linux searches, as the UAC1 rate profile
-            // and the Pitch Control read them (`endpoint_pitch::selected`):
-            // the data endpoint's extra bytes, the other endpoint's, then the
-            // interface's (references/linux/sound/usb/stream.c:595-607).
-            let other = alt
-                .endpoint_descriptors()
-                .find(|other| other.address() != address);
-            let places = [
-                ep.extra().unwrap_or(&[]),
-                other
-                    .as_ref()
-                    .and_then(|other| other.extra())
-                    .unwrap_or(&[]),
-                alt.extra(),
-            ];
+            // and the Pitch Control read them: endpoint[0]'s extra bytes,
+            // endpoint[1]'s, then the interface's, in descriptor order
+            // (`ep_general_places`, references/linux/sound/usb/stream.c:595-607).
+            let places = super::alternate_ep_general_places(&alt);
+            let places = places.each_ref().map(Vec::as_slice);
             return Ok(endpoint_delay(
                 alt.protocol_code(),
                 ep.transfer_type(),

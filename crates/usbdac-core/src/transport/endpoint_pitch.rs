@@ -46,8 +46,9 @@ pub(super) fn request_fields(endpoint: u8, request: PitchRequest) -> (u8, u8, u1
 /// (`pcm.c:251-253`) and none here.
 ///
 /// `places` are where `parse_uac_endpoint_attributes` looks, in order
-/// (`references/linux/sound/usb/stream.c:595-610`): the data endpoint's extra
-/// bytes, the alternate's other endpoint's, and the interface's. The first
+/// (`references/linux/sound/usb/stream.c:595-610`, `ep_general_places`):
+/// endpoint[0]'s extra bytes, endpoint[1]'s, and the interface's, in
+/// descriptor order. The first
 /// CS_ENDPOINT descriptor found decides, as for the UAC1 rate control
 /// (CLK2-3): one shorter than 7 bytes (8 for UAC2) or of another subtype
 /// advertises nothing.
@@ -157,19 +158,10 @@ pub(super) fn selected(
             else {
                 return Ok(None);
             };
-            // The selected data endpoint is the first place, the other
-            // endpoint the second, as `uac1_playback_rate_profile` reads them.
-            let other = alt
-                .endpoint_descriptors()
-                .find(|other| other.address() != address);
-            let places = [
-                ep.extra().unwrap_or(&[]),
-                other
-                    .as_ref()
-                    .and_then(|other| other.extra())
-                    .unwrap_or(&[]),
-                alt.extra(),
-            ];
+            // Linux's places in descriptor order, as the UAC1 rate profile
+            // reads them (`ep_general_places`, stream.c:595-607).
+            let places = super::alternate_ep_general_places(&alt);
+            let places = places.each_ref().map(Vec::as_slice);
             return Ok(advertised(alt.protocol_code(), ep.transfer_type(), &places));
         }
     }

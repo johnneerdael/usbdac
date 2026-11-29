@@ -733,8 +733,10 @@ initial IN transfers without delivering their payload, and waits for
 its existing feedforward timing proof before counting the lock delay.
 The delay is read from the EP_GENERAL Linux finds for the endpoint
 (`stream.c` 595-610, as for the UAC1 rate control and Pitch Control):
-the first CS_ENDPOINT descriptor after the endpoint, else after the
-other endpoint, else among the interface's descriptors, at 7, 8 or 10
+the first CS_ENDPOINT descriptor after the alternate's first endpoint in
+descriptor order, else after its second, else among the interface's
+descriptors (whichever endpoint carries the data, as Linux searches
+`endpoint[0]` then `endpoint[1]`), at 7, 8 or 10
 bytes or more by protocol. An alternate with an unknown protocol byte
 is read as UAC1 (DESC-12). A short record, or one of another subtype,
 promises no delay; it no longer fails the open, and a later record no
@@ -821,8 +823,10 @@ wIndex; this one carries the endpoint, as UAC2 §5.2.2 requires
 (`references/usb-if/text/uac2_audio20.txt` 4926-4927). Linux also
 sends it for a read-only UAC2 pair (`0b01`), which cannot be set. The
 EP_GENERAL is the one Linux finds, as for the UAC1 rate control (CLK2-3):
-the first CS_ENDPOINT descriptor after the data endpoint, else after the
-alternate's other endpoint, else among the interface's descriptors
+the first CS_ENDPOINT descriptor after the alternate's first endpoint in
+descriptor order, else after its second, else among the interface's
+descriptors (`transport/clock.rs` `ep_general_places`, shared by every
+EP_GENERAL reader)
 (`stream.c` 595-610), and an alternate with an unknown protocol byte is
 read as UAC1 (DESC-12, `stream.c` 1178-1184). UAC3 sends nothing, as in Linux
 (`pcm.c` 251-253). Linux ignores the result only at probe (`stream.c`

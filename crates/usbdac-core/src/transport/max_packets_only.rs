@@ -34,8 +34,8 @@ use super::TransferType;
 use crate::settings::Settings;
 
 /// Whether the EP_GENERAL Linux finds sets MaxPacketsOnly on a UAC 1.0
-/// endpoint. `places` are searched in Linux's order (the data endpoint's
-/// extra bytes, the other endpoint's, the interface's; `stream.c` 595-610);
+/// endpoint. `places` are searched in Linux's order (`ep_general_places`:
+/// endpoint[0]'s extra bytes, endpoint[1]'s, the interface's; `stream.c` 595-610);
 /// the first CS_ENDPOINT decides, and one shorter than 7 bytes or of another
 /// subtype sets nothing (`stream.c` 612-614).
 pub(super) fn advertised(protocol: u8, transfer: TransferType, places: &[&[u8]]) -> bool {
@@ -102,17 +102,10 @@ pub(super) fn selected(
             else {
                 return Ok(false);
             };
-            let other = alt
-                .endpoint_descriptors()
-                .find(|other| other.address() != address);
-            let places = [
-                ep.extra().unwrap_or(&[]),
-                other
-                    .as_ref()
-                    .and_then(|other| other.extra())
-                    .unwrap_or(&[]),
-                alt.extra(),
-            ];
+            // Linux's places in descriptor order (`ep_general_places`,
+            // stream.c:595-607).
+            let places = super::alternate_ep_general_places(&alt);
+            let places = places.each_ref().map(Vec::as_slice);
             return Ok(advertised(alt.protocol_code(), ep.transfer_type(), &places));
         }
     }
