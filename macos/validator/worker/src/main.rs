@@ -347,6 +347,8 @@ struct Replug<'a> {
     cancel: &'a AtomicBool,
     vendor_id: u16,
     product_id: u16,
+    /// Where the DAC is attached now; updated after each replug.
+    key: Mutex<darwin_discovery::AttachmentKey>,
 }
 
 impl Reconnect for Replug<'_> {
@@ -366,6 +368,16 @@ impl Reconnect for Replug<'_> {
         emit(
             json!({"type":"waiting", "message":"The DAC stopped responding. Unplug it and plug it back in; the run continues where it stopped."}),
         );
+        // Close the wedged DAC only once it is unplugged: closing it while it
+        // is attached makes libusb re-enumerate it to hand it back to macOS,
+        // which a wedged DAC never completes (10 s timeout, then a half
+        // torn-down device).
+        let old_key = self.key.lock().unwrap().clone();
+        if let Err(e) = wait_for_removal(self.context, &old_key, REPLUG_TIMEOUT, self.cancel) {
+            drop(unresponsive);
+            return fail("unplug", e);
+        }
+        c.record("replug_unplugged", json!({"key": old_key}));
         let close = unresponsive.close();
         c.record("replug_close", json!({"result": format!("{close:?}")}));
         let attachment =
@@ -374,6 +386,7 @@ impl Reconnect for Replug<'_> {
                 Err(e) => return fail("wait", e),
             };
         c.record("attachment", json!(attachment.evidence));
+        *self.key.lock().unwrap() = attachment.evidence.key.clone();
         let found = (
             attachment.evidence.vendor_id,
             attachment.evidence.product_id,
@@ -406,6 +419,30 @@ impl Reconnect for Replug<'_> {
             }
             Err(e) => fail("open", format!("[{}] {e}", e.code())),
         }
+    }
+}
+
+/// Waits until no device is attached at `key` any more.
+fn wait_for_removal(
+    context: &rusb::Context,
+    key: &darwin_discovery::AttachmentKey,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled while waiting for the DAC to be unplugged".into());
+        }
+        if Instant::now() >= deadline {
+            return Err("Timed out waiting for the DAC to be unplugged".into());
+        }
+        let devices =
+            darwin_discovery::snapshot(context).map_err(|e| format!("USB discovery: {e}"))?;
+        if !devices.iter().any(|a| &a.evidence.key == key) {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(300));
     }
 }
 
@@ -483,6 +520,7 @@ fn run(
     emit(json!({"type":"waiting", "message":"Attach one USB DAC now"}));
     let attachment = wait_for_attachment(c, &context, &mut keys, Duration::from_secs(120), cancel)?;
     c.record("attachment", json!(attachment.evidence));
+    let attached_key = attachment.evidence.key.clone();
     host_snapshot(
         c,
         "macos-ioreg-start.txt",
@@ -523,6 +561,7 @@ fn run(
         cancel,
         vendor_id: dac.info().vendor_id,
         product_id: dac.info().product_id,
+        key: Mutex::new(attached_key),
     };
     let (report, dac) = c.run_reconnecting(
         dac,
