@@ -7508,3 +7508,43 @@ mod volume_control_retry_tests {
         assert!(dac.dac.lock().unwrap().muted);
     }
 }
+
+/// VOL-12 of the 2026-11-28 grounding review: a DAC whose CUR is below MIN at
+/// connect (not the silence code) keeps its volume. Nothing is raised: the
+/// start-up step writes nothing, the reported level is the raw value's own
+/// and the position is the bottom of the control (mixer.c:257-267).
+#[cfg(test)]
+mod volume_out_of_range_tests {
+    use super::fake_dac::{self, UNIT};
+    use super::volume_topology_fixtures::*;
+    use super::*;
+
+    #[test]
+    fn a_level_below_the_minimum_at_connect_keeps_the_control() {
+        let below = -32767;
+        let dac = registered(&[], below);
+        let topology = topology(
+            AudioControlProtocol::Uac2,
+            &[(UNIT, USB_IT, &[UAC2_MUTE_VOLUME])],
+            &[(10, UNIT, 0x0302)],
+        );
+        discover_and_adopt(&dac, &fake_dac::device(), &topology, 2);
+        assert!(has_hardware_volume());
+        assert!(dac.dac.lock().unwrap().volume_writes.is_empty());
+        let state = cached_volume_state().unwrap();
+        assert_eq!(state.db, f64::from(below) / 256.0);
+        assert_eq!(state.fraction, 0.0);
+        let report = startup_report().unwrap();
+        assert!(!report.attenuated);
+        assert_eq!(report.applied_db, vec![f64::from(below) / 256.0]);
+        // A step down and the bottom of the control raise nothing.
+        assert_eq!(step_volume(-1, 16).unwrap().db, f64::from(below) / 256.0);
+        assert_eq!(
+            write_volume_fraction(0.0).unwrap().db,
+            f64::from(below) / 256.0
+        );
+        assert!(dac.dac.lock().unwrap().volume_writes.is_empty());
+        // A level the host asks for is written and read back.
+        assert_eq!(write_volume_db(-60.0).unwrap().db, -60.0);
+    }
+}
