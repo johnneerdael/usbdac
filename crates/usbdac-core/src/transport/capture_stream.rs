@@ -1007,7 +1007,10 @@ fn reprove_uac1_duplex_owners(
         .copied()
         .filter(|d| d[1] == USB_DT_CS_INTERFACE && d.get(2) == Some(&2))
         .collect();
-    if generals.len() != 1 || generals[0].len() != 7 || formats.len() != 1 {
+    // AS_GENERAL is at least 7 bytes, as Linux reads it (`as->bLength <
+    // sizeof(*as)`, references/linux/sound/usb/stream.c:744), and as the
+    // playback rate profile reads it (`uac1_complete_rate_descriptor`).
+    if generals.len() != 1 || generals[0].len() < 7 || formats.len() != 1 {
         return Err(invalid());
     }
     let general = generals[0];
@@ -1106,20 +1109,23 @@ fn reprove_uac1_duplex_owners(
     {
         return Err(invalid());
     }
-    let controls: Vec<_> = output.descriptors[index + 1..]
-        .iter()
-        .copied()
-        .take_while(|d| d[1] != 5)
-        .filter(|d| d[1] == 0x25)
-        .collect();
-    if controls.len() != 1
-        || controls[0].len() != 7
-        || controls[0][2] != 1
-        || controls[0][3] & !0x83 != 0
-        || controls[0][4] > 2
-    {
-        return Err(invalid());
-    }
+    // The playback endpoint's EP_GENERAL, found and read as the playback rate
+    // profile (`clock::uac1_rate_profile`, CLK2-3) and Linux read it
+    // (`parse_uac_endpoint_attributes`, references/linux/sound/usb/stream.c:595-610):
+    // the first CS_ENDPOINT after the endpoint, else after the other
+    // endpoint, else before the endpoints, at least 7 bytes. One that is
+    // shorter, of another subtype, or missing means no rate control
+    // (stream.c:638-642). A found record keeps the reserved-bit and
+    // bLockDelayUnits checks capture applies (`uac1_capture_sampling_control`).
+    let sampling_control = match uac1_capture_ep_general(output, index) {
+        Some(d) if d.len() >= 7 && d[2] == 1 => {
+            if d[3] & !0x83 != 0 || d[4] > 2 {
+                return Err(invalid());
+            }
+            d[3] & 1 != 0
+        }
+        _ => false,
+    };
     if let Some(feedback) = playback.feedback_endpoint.as_ref() {
         let feedbacks: Vec<_> = output
             .descriptors
@@ -1146,7 +1152,7 @@ fn reprove_uac1_duplex_owners(
             return Err(invalid());
         }
     }
-    Ok((owner.number, controls[0][3] & 1 != 0, fixed_at_request))
+    Ok((owner.number, sampling_control, fixed_at_request))
 }
 
 /// Fresh descriptor proof only: this must never program either endpoint rate.
@@ -6080,8 +6086,63 @@ pub(super) mod tests {
         }
     }
 
+    /// Item 4 (CLK2-3 consistency): the duplex playback proof reads the
+    /// AS_GENERAL and EP_GENERAL records as Linux does: at least 7 bytes
+    /// (stream.c:609, 744), the EP_GENERAL where `parse_uac_endpoint_attributes`
+    /// looks (stream.c:595-607), and none at all as no rate control
+    /// (stream.c:638-642), as the playback rate profile reads them.
     #[test]
-    fn duplex_uac1_fresh_pair_proves_exact_playback_rate_and_terminal() {
+    fn duplex_uac1_playback_records_are_read_at_linux_minimum_and_placement() {
+        let general = [7, 0x24, 1, 4, 1, 1, 0];
+        let ep_general = [7, 0x25, 1, 1, 0, 0, 0];
+        let endpoint = [9, 5, 1, 5, 0, 2, 1, 0, 0];
+        let replace = |output: &mut Vec<u8>, old: &[u8], new: &[u8]| {
+            let at = output.windows(old.len()).position(|d| d == old).unwrap();
+            output.splice(at..at + old.len(), new.iter().copied());
+        };
+        let cases: [(&str, Box<dyn Fn(&mut Vec<u8>)>, (u8, bool, bool)); 4] = [
+            (
+                "padded AS_GENERAL",
+                Box::new(move |o: &mut Vec<u8>| replace(o, &general, &[8, 0x24, 1, 4, 1, 1, 0, 0])),
+                (0, true, true),
+            ),
+            (
+                "padded EP_GENERAL",
+                Box::new(move |o: &mut Vec<u8>| {
+                    replace(o, &ep_general, &[8, 0x25, 1, 1, 0, 0, 0, 0])
+                }),
+                (0, true, true),
+            ),
+            (
+                "EP_GENERAL before the endpoint",
+                Box::new(move |o: &mut Vec<u8>| {
+                    replace(
+                        o,
+                        &[endpoint.as_slice(), &ep_general].concat(),
+                        &[ep_general.as_slice(), &endpoint].concat(),
+                    )
+                }),
+                (0, true, true),
+            ),
+            (
+                "no EP_GENERAL",
+                Box::new(move |o: &mut Vec<u8>| replace(o, &ep_general, &[])),
+                (0, false, true),
+            ),
+        ];
+        for (name, mutate, expected) in cases {
+            let (raw, playback, capture) = uac1_duplex_pair(&*mutate);
+            assert_eq!(
+                reprove_uac1_duplex_owners(&raw, Speed::Full, &playback, &capture, 48_000).ok(),
+                Some(expected),
+                "{name}"
+            );
+        }
+    }
+
+    fn uac1_duplex_pair(
+        mutate_output: &dyn Fn(&mut Vec<u8>),
+    ) -> (Vec<u8>, IsoStreamCandidate, CaptureEndpoint) {
         let mut raw = configuration(0);
         let header = raw.windows(4).position(|d| d == [9, 0x24, 1, 0]).unwrap();
         raw[header] = 10;
@@ -6102,6 +6163,7 @@ pub(super) mod tests {
             .position(|d| d == [9, 5, 0x81, 5])
             .unwrap();
         output[endpoint + 2] = 1;
+        mutate_output(&mut output);
         raw.extend_from_slice(&[9, 4, 2, 0, 0, 1, 2, 0, 0]);
         raw.extend_from_slice(&output);
         raw[4] = 3;
@@ -6109,7 +6171,7 @@ pub(super) mod tests {
         let capture = capture_candidates(&raw, 1, Speed::Full, 48_000, None)
             .unwrap()
             .remove(0);
-        let mut playback = IsoStreamCandidate {
+        let playback = IsoStreamCandidate {
             configuration_number: 1,
             interface_number: 2,
             alt_setting: 1,
@@ -6135,6 +6197,12 @@ pub(super) mod tests {
             is_uac1: true,
             pcm_big_endian: false,
         };
+        (raw, playback, capture)
+    }
+
+    #[test]
+    fn duplex_uac1_fresh_pair_proves_exact_playback_rate_and_terminal() {
+        let (raw, mut playback, capture) = uac1_duplex_pair(&|_| {});
         assert_eq!(
             reprove_uac1_duplex_owners(&raw, Speed::Full, &playback, &capture, 48_000).unwrap(),
             (0, true, true)

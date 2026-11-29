@@ -817,7 +817,9 @@ fn uac1_complete_rate_descriptor(extra: &[u8]) -> bool {
         }
         let d = &extra[at..at + usize::from(extra[at])];
         if d.get(1) == Some(&USB_DT_CS_INTERFACE) && d.get(2) == Some(&UAC2_AS_GENERAL) {
-            if d.len() != 7 {
+            // At least 7 bytes, as Linux reads AS_GENERAL (`as->bLength <
+            // sizeof(*as)`, references/linux/sound/usb/stream.c:744).
+            if d.len() < 7 {
                 return false;
             }
             generals += 1;
@@ -4488,6 +4490,14 @@ mod uac1_playback_rate_tests {
         let continuous = [14, 0x24, 2, 1, 2, 2, 16, 0, 0x44, 0xac, 0, 0, 0x77, 1];
         assert!(uac1_complete_rate_descriptor(
             &[general.as_slice(), continuous.as_slice()].concat()
+        ));
+        // Linux's minimum, not an exact length (stream.c:744).
+        let padded = [8, 0x24, 1, 1, 0, 1, 0, 0];
+        assert!(uac1_complete_rate_descriptor(
+            &[padded.as_slice(), single.as_slice()].concat()
+        ));
+        assert!(!uac1_complete_rate_descriptor(
+            &[[6, 0x24, 1, 1, 0, 1].as_slice(), single.as_slice()].concat()
         ));
     }
 }

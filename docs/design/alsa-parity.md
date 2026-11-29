@@ -525,12 +525,16 @@ The first CS_ENDPOINT descriptor found decides.
   default. Linux plays it at whatever rate the device runs.
 - **Capture (CAP-6).** A record found after the other endpoint or before the
   endpoints is used as the data endpoint's own, so the activation proof
-  reads it. Capture keeps its stricter rules: a multi-rate alternate with
-  no record at all, or with a record that is not exactly 7 bytes, is
-  still not offered.
-- **UAC1 duplex.** The playback endpoint's record is still proved from the
-  bytes after that endpoint, so a duplex stream on a device whose playback
-  record is misplaced or oversized is refused.
+  reads it. A record of 7 bytes or more is read. Capture keeps its
+  stricter rules: a multi-rate alternate with no record at all, or with a
+  record shorter than 7 bytes, is still not offered.
+- **UAC1 duplex.** The playback endpoint's record is found and read as for
+  playback: searched in the same three places, 7 bytes or more, and none
+  (or a short one, or another subtype) means no rate control. The
+  playback AS_GENERAL, here and in the playback rate profile, is read at 7
+  bytes or more, as Linux reads it (`stream.c` 744), not exactly 7. A
+  found record with reserved bmAttributes bits or a bLockDelayUnits above
+  2 is still refused, as on capture.
 
 ### Host-paced UAC1 capture without a rate control
 
