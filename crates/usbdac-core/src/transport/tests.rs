@@ -7388,3 +7388,123 @@ mod implicit_pcm_flush_queue_tests {
         assert!(!flush_cancellations_outstanding(on_bus));
     }
 }
+
+/// VOL-9 of the 2026-11-28 grounding review: ALSA's bounded retry of a mixer
+/// control transfer. A UAC1 GET is sent up to 10 times while it fails or
+/// comes back short (mixer.c:321-334, request_get_ctl_v1), a SET_CUR of any
+/// protocol up to 10 times while it fails (mixer.c:565-575,
+/// snd_usb_mixer_set_ctl_value); a timeout is never retried, and a UAC2 GET is
+/// sent once (mixer.c:351-381, request_get_ctl_v2).
+#[cfg(test)]
+mod volume_control_retry_tests {
+    use super::fake_dac::{device, Registered, INTERFACE, START_RAW, UNIT};
+    use super::*;
+
+    fn get(request: u8) -> Result<i16, String> {
+        read_feature_unit_i16_control(
+            &device(),
+            INTERFACE,
+            UNIT,
+            1,
+            request,
+            UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+        )
+    }
+
+    fn set(raw: i16) -> Result<(), String> {
+        write_feature_unit_i16_control(
+            &device(),
+            INTERFACE,
+            UNIT,
+            1,
+            UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+            raw,
+        )
+    }
+
+    fn sent(dac: &Registered) -> usize {
+        dac.dac.lock().unwrap().requests.len()
+    }
+
+    #[test]
+    fn a_uac1_get_is_retried_after_a_stall_or_a_short_reply() {
+        let dac = Registered::new(false, false);
+        dac.dac.lock().unwrap().stall_next = 3;
+        assert_eq!(get(UAC1_REQUEST_GET_CUR), Ok(START_RAW));
+        assert_eq!(sent(&dac), 4);
+        dac.dac.lock().unwrap().requests.clear();
+        dac.dac.lock().unwrap().short_reads_next = 2;
+        assert_eq!(get(UAC1_REQUEST_GET_CUR), Ok(START_RAW));
+        assert_eq!(sent(&dac), 3);
+        // The mute read too.
+        dac.dac.lock().unwrap().stall_next = 2;
+        assert_eq!(
+            read_feature_unit_bool_control(
+                &device(),
+                INTERFACE,
+                UNIT,
+                0,
+                AudioControlProtocol::Uac1,
+                UAC2_FEATURE_UNIT_MUTE_CONTROL,
+            ),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn a_uac1_get_is_sent_at_most_ten_times() {
+        let dac = Registered::new(false, false);
+        dac.dac.lock().unwrap().stall_next = 9;
+        assert_eq!(get(UAC1_REQUEST_GET_CUR), Ok(START_RAW));
+        dac.dac.lock().unwrap().requests.clear();
+        dac.dac.lock().unwrap().stall_next = 10;
+        assert!(get(UAC1_REQUEST_GET_CUR).is_err());
+        assert_eq!(sent(&dac), 10);
+    }
+
+    #[test]
+    fn a_timeout_and_a_uac2_get_are_sent_once() {
+        let dac = Registered::new(false, false);
+        dac.dac.lock().unwrap().time_out_next = 1;
+        assert!(get(UAC1_REQUEST_GET_CUR).is_err());
+        assert_eq!(sent(&dac), 1);
+        dac.dac.lock().unwrap().requests.clear();
+        dac.dac.lock().unwrap().stall_next = 1;
+        assert!(get(UAC2_REQUEST_GET_CUR).is_err());
+        assert_eq!(sent(&dac), 1);
+    }
+
+    #[test]
+    fn a_set_cur_is_retried_after_a_stall_but_not_after_a_timeout() {
+        let dac = Registered::new(false, false);
+        dac.dac.lock().unwrap().stall_next = 2;
+        assert_eq!(set(-30 * 256), Ok(()));
+        assert_eq!(sent(&dac), 3);
+        assert_eq!(dac.dac.lock().unwrap().volume[1], -30 * 256);
+        // A timeout may have reached the DAC: it is reported, not resent.
+        dac.dac.lock().unwrap().requests.clear();
+        dac.dac.lock().unwrap().time_out_next = 1;
+        assert!(set(-50 * 256).is_err());
+        assert_eq!(sent(&dac), 1);
+        // Ten STALLs fail the write.
+        dac.dac.lock().unwrap().requests.clear();
+        dac.dac.lock().unwrap().stall_next = 10;
+        assert!(set(-50 * 256).is_err());
+        assert_eq!(sent(&dac), 10);
+        assert_eq!(dac.dac.lock().unwrap().volume[1], -30 * 256);
+        // The mute write too.
+        dac.dac.lock().unwrap().stall_next = 1;
+        assert_eq!(
+            write_feature_unit_bool_control(
+                &device(),
+                INTERFACE,
+                UNIT,
+                0,
+                UAC2_FEATURE_UNIT_MUTE_CONTROL,
+                true,
+            ),
+            Ok(())
+        );
+        assert!(dac.dac.lock().unwrap().muted);
+    }
+}

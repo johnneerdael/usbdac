@@ -17,6 +17,64 @@ pub(super) fn playback_volume_curve() -> VolumeCurve {
     }
 }
 
+/// VOL-9 of the 2026-11-28 grounding review: how many times ALSA sends a
+/// mixer control transfer that fails (`timeout = 10` in request_get_ctl_v1,
+/// mixer.c:313-334, and in snd_usb_mixer_set_ctl_value, mixer.c:528-575).
+const CONTROL_ATTEMPTS: usize = 10;
+
+/// Whether `request` is a UAC1 GET (GET_CUR, GET_MIN, GET_MAX, GET_RES).
+fn is_uac1_get(request: u8) -> bool {
+    matches!(
+        request,
+        UAC1_REQUEST_GET_CUR | UAC1_REQUEST_GET_MIN | UAC1_REQUEST_GET_MAX | UAC1_REQUEST_GET_RES
+    )
+}
+
+/// One Feature Unit control transfer, sent again as ALSA does (VOL-9): a UAC1
+/// GET while it fails or returns fewer than `data.len()` bytes
+/// (request_get_ctl_v1, mixer.c:321-334: "if (err >= val_len) ... else if
+/// (err == -ETIMEDOUT) return err;"), a SET_CUR of any protocol while it fails
+/// (snd_usb_mixer_set_ctl_value, mixer.c:565-575: "if (err >= 0) return 0;
+/// else if (err == -ETIMEDOUT) return err;"), up to [`CONTROL_ATTEMPTS`]
+/// times. A UAC2 GET is sent once (request_get_ctl_v2, mixer.c:351-381). A
+/// timeout is never resent: the request may have reached the DAC and its
+/// outcome is unknown, so the caller's failure handling (which counts a failed
+/// SET at the louder of before and after) gets it at once. A vanished device
+/// is not asked again either. Resending a SET sends the same value, so it never
+/// writes anything the caller did not ask for, and every caller still verifies
+/// a write by reading it back.
+fn feature_unit_control_retrying(
+    device: &UsbDevice,
+    request_type: u8,
+    request: u8,
+    value: u16,
+    index: u16,
+    data: &mut [u8],
+) -> std::io::Result<usize> {
+    let setting = request_type & USB_DIR_IN == 0;
+    let attempts = if setting || is_uac1_get(request) {
+        CONTROL_ATTEMPTS
+    } else {
+        1
+    };
+    let mut last = None;
+    for _ in 0..attempts {
+        match device.feature_unit_control(request_type, request, value, index, data) {
+            Ok(transferred) if setting || transferred >= data.len() => return Ok(transferred),
+            Ok(transferred) => last = Some(Ok(transferred)),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::TimedOut
+                    || crate::error::is_device_gone(&error.to_string()) =>
+            {
+                return Err(error)
+            }
+            Err(error) => last = Some(Err(error)),
+        }
+    }
+    // `attempts` is at least one, so `last` is set.
+    last.unwrap_or(Ok(0))
+}
+
 pub(super) fn read_feature_unit_i16_control(
     device: &UsbDevice,
     interface_number: u8,
@@ -29,8 +87,7 @@ pub(super) fn read_feature_unit_i16_control(
     let value = control_selector | (channel & 0xff);
     let index = (interface_number as u16) | ((feature_unit_id as u16) << 8);
     let mut data = [0u8; 2];
-    let transferred = device
-        .feature_unit_control(request_type, request, value, index, &mut data)
+    let transferred = feature_unit_control_retrying(device, request_type, request, value, index, &mut data)
         .map_err(|error| format!(
             "USB volume read request=0x{request:02x} interface={interface_number} unit={feature_unit_id} channel={channel} selector=0x{control_selector:04x}: {error}"
         ))?;
@@ -56,8 +113,7 @@ pub(super) fn write_feature_unit_i16_control(
     let value = control_selector | (channel & 0xff);
     let index = (interface_number as u16) | ((feature_unit_id as u16) << 8);
     let mut data = value_raw.to_le_bytes();
-    let transferred = device
-        .feature_unit_control(request_type, UAC2_REQUEST_SET_CUR, value, index, &mut data)
+    let transferred = feature_unit_control_retrying(device, request_type, UAC2_REQUEST_SET_CUR, value, index, &mut data)
         .map_err(|error| format!(
             "USB volume SET_CUR interface={interface_number} unit={feature_unit_id} channel={channel} selector=0x{control_selector:04x}: {error}"
         ))?;
@@ -81,15 +137,15 @@ pub(super) fn read_feature_unit_bool_control(
     let value = control_selector | (channel & 0xff);
     let index = (interface_number as u16) | ((feature_unit_id as u16) << 8);
     let mut data = [0u8; 1];
-    let transferred = device
-        .feature_unit_control(
-            request_type,
-            protocol.current_request(),
-            value,
-            index,
-            &mut data,
-        )
-        .map_err(|error| format!(
+    let transferred = feature_unit_control_retrying(
+        device,
+        request_type,
+        protocol.current_request(),
+        value,
+        index,
+        &mut data,
+    )
+    .map_err(|error| format!(
             "USB mute {protocol:?} GET_CUR interface={interface_number} unit={feature_unit_id} channel={channel}: {error}"
         ))?;
     if transferred < data.len() {
@@ -114,8 +170,7 @@ pub(super) fn write_feature_unit_bool_control(
     let value = control_selector | (channel & 0xff);
     let index = (interface_number as u16) | ((feature_unit_id as u16) << 8);
     let mut data = [u8::from(enabled)];
-    let transferred = device
-        .feature_unit_control(request_type, UAC2_REQUEST_SET_CUR, value, index, &mut data)
+    let transferred = feature_unit_control_retrying(device, request_type, UAC2_REQUEST_SET_CUR, value, index, &mut data)
         .map_err(|error| format!(
             "USB mute SET_CUR interface={interface_number} unit={feature_unit_id} channel={channel}: {error}"
         ))?;

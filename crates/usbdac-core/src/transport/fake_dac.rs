@@ -59,6 +59,14 @@ pub(crate) struct FakeDac {
     /// Added to what unit `UNIT` takes on a volume SET_CUR (after
     /// `applies_step`): the read-back differs from the write by this much.
     pub readback_offset: i16,
+    /// The next this many transfers (to any unit) STALL (EPIPE) before they
+    /// reach the unit, as a DAC that is not ready yet does.
+    pub stall_next: usize,
+    /// The next this many transfers (to any unit) time out before they reach
+    /// the unit.
+    pub time_out_next: usize,
+    /// The next this many reads (to any unit) return one byte short.
+    pub short_reads_next: usize,
 }
 
 /// A Feature Unit other than `UNIT`.
@@ -195,6 +203,18 @@ fn answer(
         });
         if fake.unreachable {
             return Err(std::io::Error::other("DAC unreachable"));
+        }
+        if fake.stall_next > 0 {
+            fake.stall_next -= 1;
+            return Err(std::io::Error::from_raw_os_error(libc::EPIPE));
+        }
+        if fake.time_out_next > 0 {
+            fake.time_out_next -= 1;
+            return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        }
+        if reading && fake.short_reads_next > 0 && !data.is_empty() {
+            fake.short_reads_next -= 1;
+            return Ok(data.len() - 1);
         }
         let known = interface == INTERFACE && (unit == UNIT || fake.units.contains_key(&unit));
         if !known || channel > if unit == UNIT { 6 } else { 2 } {
