@@ -1110,11 +1110,47 @@ UAC2 capture and duplex input apply the same rule
 transaction and the capture activation, before and after the alternate
 switch, read RANGE only after a FALSE reading, as Linux runs the same
 `uac_clock_source_is_valid` for a capture format (`clock.c:320-326`,
-`692-694`). UAC3 stays strict, as in Linux (`clock.c:194`). A
+`692-694`). UAC3 takes no single-rate exception, as in Linux, which
+applies it to UAC2 only (`clock.c:195-207`). A
 read-only Sampling Frequency Control is never written
 (`clock.c:607-610`); its current rate must equal the request. A failed
 advertised validity read stays a logged, non-fatal error after the
 alternate switch, which is more lenient than ALSA.
+
+Full UAC3 rate evidence goes through the same gate. Linux programs a
+UAC3 clock, every profile but BADD, with UAC2's code:
+`snd_usb_init_sample_rate` falls through from `UAC_VERSION_3` to
+`set_sample_rate_v2v3` (`clock.c:698-720`), which reads the rate, sends
+the SET unless the read equals the request (`clock.c:655-662`), never to
+a read-only source (`clock.c:606-610`), only logs an unusable or
+different read-back (`clock.c:543-546`, `670-678`) and fails on Clock
+Validity FALSE after programming (`clock.c:691-694`). usbdac's ADC3
+step (`transport/adc3.rs` `adc3_source_step`) does the same requests and
+sends the read-back to `adc3_reading_admission`, which is
+`stream_open::source_reading_gate` over `clock_admission` and
+`rate_gate`, the gate UAC2 playback, capture and duplex input use
+(`capture_stream::v2v3_capture_rate_admission`). Full ADC3 playback feeds
+its read-back after programming, the read-back after the alternate
+switch and the Clock Validity after the switch into the open's
+`ClockEvidence`; UAC3 capture and duplex input feed theirs, before and
+after the switch, with the owner's acknowledged SET as the attempt, as
+UAC2 capture does. With the defaults nothing changes: an unusable
+read-back refuses with `ClockUnverified`. Under
+`require_verified_rate = false`, `AllowUnusableAfterSuccessfulSet` or
+`SkipClockValidation` an acknowledged SET with a failed or zero
+read-back opens rate-unverified (never bit-perfect, `unverified_clock`),
+as on UAC2; Clock Validity FALSE after the switch is admitted the same
+way by `require_verified_rate = false` or `SkipClockValidation`
+(ruling 7). Either way a different positive rate, no acknowledged SET
+(a read-only source), DSD or DoP, a multiplied clock without an exact
+read-back, a failed SET and `Quirk::RequireVerifiedRate` refuse, and
+Clock Validity FALSE before the playback switch refuses as on Linux.
+The BADD profile's fixed 48 kHz has no Clock Source to read and keeps
+its descriptor proof. A UAC3 source whose rate cannot be read before
+programming still fails ADC3 negotiation and capture selection, which
+snapshot the original rate for the hand-back; an independent duplex
+input takes UAC2's rule and goes without an original under the
+opt-outs.
 
 ### Duplex claim and SDK handoff
 
@@ -1800,8 +1836,16 @@ are proved to share a wire rate (implicit feedback pairing, and the
 FCA1616's CAP2-3 companion OUT) only when both pass through the same
 pass-through multipliers: one path through such a multiplier and the
 other straight to the source are not, since the ratio is unknown. A
-multiplier with only one of its two controls stays refused. ADC3
-multipliers are unchanged.
+multiplier with only one of its two controls stays refused. A full
+UAC3 (ADC3) multiplier with neither control (bmControls D3..0 `0b0000`,
+UAC 3.0 Table 4-45, `references/usb-if/text/uac3_audio30.txt`
+4235-4236) is a pass-through the same way, since Linux's walk is shared
+(`clock.c` 434-439): `adc3_multiplier_hop` makes it a
+`PassThroughMultiplier`, the ADC3 clock graph enumerates its plans, the
+source is programmed 1:1 and the rate is never verified, refused by
+default and rate-unverified with `require_verified_rate = false`
+(`pass_through_gate`). Two ADC3 paths share a clock only through the
+same pass-through multipliers (`adc3_shared_clock`).
 
 Acceptance needs a UAC2 device with a readable multiplier and a
 non-unit ratio. Trace the requested endpoint rate, the derived root

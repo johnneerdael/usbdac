@@ -3368,7 +3368,7 @@ pub(super) struct Adc3ClockReading {
     pub(super) programmed: bool,
     /// The positive rate read back last; `None` when the GET_CUR stalled,
     /// timed out, was short or read zero (Linux's `get_sample_rate_v2v3`
-    /// returns 0 for all of these, clock.c:531-552).
+    /// returns 0 for all of these, clock.c:529-550).
     pub(super) reported: Option<u32>,
     /// Clock Validity reads FALSE.
     pub(super) invalid: bool,
@@ -3555,7 +3555,7 @@ impl Adc3SourceIo for Adc3UsbSource<'_> {
     }
     fn validity(&mut self) -> clock::ProgrammedClockValidity {
         // UAC3 takes no single-rate exception: Linux applies it to UAC2
-        // only (references/linux/sound/usb/clock.c:199-207).
+        // only (references/linux/sound/usb/clock.c:195-207).
         clock::programmed_clock_validity(
             Some(clock::Uac2ClockSource {
                 attributes: self.source.attributes,

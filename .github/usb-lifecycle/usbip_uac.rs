@@ -1128,7 +1128,7 @@ impl Device {
                 }
                 // RV_CLOCK_FAULT=zero: an unusable read-back (0 Hz) once the
                 // playback alternate is active, which Linux's
-                // get_sample_rate_v2v3 also treats as no reading (clock.c:531-552).
+                // get_sample_rate_v2v3 also treats as no reading (clock.c:529-550).
                 if self.mode == Mode::FullUac3Clock && self.alt == 1 && fault == "zero" {
                     return Ok(0u32.to_le_bytes().to_vec());
                 }
