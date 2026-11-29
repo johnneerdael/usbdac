@@ -650,6 +650,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "usbdac-core",
+ "usbdac-profiles",
  "zip",
 ]
 

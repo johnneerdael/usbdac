@@ -5,6 +5,7 @@ mod conversion_check;
 mod fallback;
 mod host_timing;
 mod producer_timing;
+mod profiles_check;
 mod report_html;
 use fallback::run_fallback;
 pub use report_html::write_html_report;
@@ -34,12 +35,16 @@ const AMPLITUDE: f64 = 0.01;
 pub struct RunOptions {
     pub duration_ms: u64,
     pub leg_timeout_ms: u64,
+    /// Run the Passage Profiles cases after the exact matrix (see
+    /// `profiles_check`).
+    pub passage_profiles: bool,
 }
 impl Default for RunOptions {
     fn default() -> Self {
         Self {
             duration_ms: 1500,
             leg_timeout_ms: 10000,
+            passage_profiles: true,
         }
     }
 }
@@ -86,6 +91,9 @@ pub struct Report {
     /// Fallback cases with accepted host-timing loss or a timing annotation
     /// after all normal checks passed. Only accepted losses count toward the cap.
     pub host_timing_incidents: Vec<Value>,
+    /// Passage Profiles on this device: EQ at each verified rate, profile
+    /// changes during playback, and bit-exact bypass.
+    pub profile_results: Vec<Value>,
     pub cancelled: bool,
     pub error: Option<String>,
 }
@@ -277,7 +285,7 @@ impl Capture {
         device_lost: &AtomicBool,
         progress: impl Fn(&Progress),
     ) -> Report {
-        let mut report = Report { schema_version: 1, started_unix_ms: unix_ms(), coverage: "Each advertised alternate: all discrete rates and standard points within ranges. Separate standard admission probes challenge unrepresented exact requests; unexpected admission is not evidence of decoding. DoP transport is not proof of DAC decoding.".into(), signal: json!({"frequency_hz": TONE_HZ, "amplitude_peak": AMPLITUDE, "channel_polarity": "even positive, odd inverted", "dsd": "first-order delta-sigma, initial integrator zero, chronological MSB-first", "digest": "SHA-256 of bytes accepted by stream.write; DoP marker supplied by driver"}), capabilities: Value::Null, mode_coverage: Value::Null, status: "running".into(), plan: vec![], unattempted_plan: vec![], admission_plan: vec![], unattempted_admission_plan: vec![], admission_results: vec![], fallback_results: vec![], termination_reason: None, legs: vec![], host_timing_incidents: vec![], cancelled: false, error: None };
+        let mut report = Report { schema_version: 1, started_unix_ms: unix_ms(), coverage: "Each advertised alternate: all discrete rates and standard points within ranges. Separate standard admission probes challenge unrepresented exact requests; unexpected admission is not evidence of decoding. DoP transport is not proof of DAC decoding.".into(), signal: json!({"frequency_hz": TONE_HZ, "amplitude_peak": AMPLITUDE, "channel_polarity": "even positive, odd inverted", "dsd": "first-order delta-sigma, initial integrator zero, chronological MSB-first", "digest": "SHA-256 of bytes accepted by stream.write; DoP marker supplied by driver"}), capabilities: Value::Null, mode_coverage: Value::Null, status: "running".into(), plan: vec![], unattempted_plan: vec![], admission_plan: vec![], unattempted_admission_plan: vec![], admission_results: vec![], fallback_results: vec![], termination_reason: None, legs: vec![], host_timing_incidents: vec![], profile_results: vec![], cancelled: false, error: None };
         self.record("run_started", json!({"options": options, "info": format!("{:?}", dac.info()), "volume": format!("{:?}", dac.volume().map(|v| v.get()))}));
         let caps = match dac.capabilities() {
             Ok(c) => c,
@@ -444,6 +452,17 @@ impl Capture {
                 }
             }
         }
+        if report.termination_reason.is_none() && options.passage_profiles {
+            self.run_profiles(
+                dac,
+                &plans,
+                &mut report,
+                &options,
+                cancel,
+                device_lost,
+                &progress,
+            );
+        }
         if report.termination_reason.as_deref() != Some("device_lost") {
             report.termination_reason = stop_reason(cancel, device_lost)
                 .map(str::to_owned)
@@ -476,6 +495,10 @@ impl Capture {
         } else if !plans.is_empty() || !probes.is_empty() {
             report.status = if report.legs.iter().all(|l| l.status == "passed_usb")
                 && report
+                    .profile_results
+                    .iter()
+                    .all(|r| r["status"] == "passed_usb" || r["status"] == "not_applicable")
+                && report
                     .admission_results
                     .iter()
                     .all(|r| r.admission.as_deref() == Some("expected_rejected"))
@@ -499,6 +522,85 @@ impl Capture {
         self.save(&report);
         report
     }
+    /// The Passage Profiles cases, on the PCM formats the exact matrix
+    /// verified: `eq_apply` at each rate, `live_change` at the highest and
+    /// `bypass` at the lowest.
+    #[allow(clippy::too_many_arguments)]
+    fn run_profiles(
+        &self,
+        dac: &Dac,
+        plans: &[Plan],
+        report: &mut Report,
+        options: &RunOptions,
+        cancel: &AtomicBool,
+        device_lost: &AtomicBool,
+        progress: &impl Fn(&Progress),
+    ) {
+        let mut passed = Vec::new();
+        for (plan, leg) in plans.iter().zip(&report.legs) {
+            if leg.status != "passed_usb" {
+                continue;
+            }
+            if let Ok(format) = dac.negotiate(&plan.request) {
+                if exact_format(&plan.request, &format) {
+                    passed.push((plan.request, format));
+                }
+            }
+        }
+        let rates = profiles_check::candidates(&passed);
+        if rates.is_empty() {
+            report
+                .profile_results
+                .push(json!({"case": "all", "status": "not_applicable",
+                "reason": "no verified mono or stereo PCM format at 8, 16, 24 or 32 bits"}));
+            self.save(report);
+            return;
+        }
+        let mut cases: Vec<(&str, StreamRequest)> =
+            rates.iter().map(|request| ("eq_apply", *request)).collect();
+        cases.push(("live_change", *rates.last().expect("not empty")));
+        cases.push(("bypass", rates[0]));
+        let total = cases.len();
+        for (index, (name, request)) in cases.into_iter().enumerate() {
+            if let Some(reason) = stop_reason(cancel, device_lost) {
+                report.termination_reason = Some(reason.into());
+                break;
+            }
+            let p = Progress {
+                index,
+                total,
+                phase: "profiles".into(),
+                leg: format!("{name} {request:?}"),
+            };
+            progress(&p);
+            self.record("progress", json!(p));
+            let mut transport = profiles_check::DacTransport {
+                dac,
+                cancel,
+                device_lost,
+            };
+            let result = match name {
+                "eq_apply" => {
+                    profiles_check::eq_apply(&mut transport, &request, options.duration_ms)
+                }
+                "live_change" => profiles_check::live_change(&mut transport, &request),
+                _ => profiles_check::bypass(&mut transport, &request),
+            };
+            self.record(
+                "profile_case_finished",
+                json!({"case": name, "status": result["status"], "checks": result["checks"],
+                       "request": format!("{request:?}")}),
+            );
+            let terminal = result["termination_reason"].as_str().map(str::to_owned);
+            report.profile_results.push(result);
+            self.save(report);
+            if terminal.is_some() {
+                report.termination_reason = terminal;
+                break;
+            }
+        }
+    }
+
     fn save(&self, report: &Report) {
         let result = (|| -> io::Result<()> {
             let data = serde_json::to_vec_pretty(report)?;
@@ -1657,6 +1759,7 @@ mod tests {
             termination_reason: None,
             legs: vec![],
             host_timing_incidents: vec![],
+            profile_results: vec![],
             cancelled: false,
             error: None,
         };
