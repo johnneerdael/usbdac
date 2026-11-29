@@ -38,7 +38,7 @@ and permissions allow, and says which route it opened and what it could verify.
 | You are building | Add | Start with |
 |---|---|---|
 | An Android player in Kotlin (Android 8.0+) | `dev.usbdac:usbdac` from GitHub Packages. The AAR bundles native code for all four Android ABIs. | [Android quickstart](https://johnneerdael.github.io/usbdac/getting-started.html) · [Kotlin guide](https://johnneerdael.github.io/usbdac/guide-kotlin.html) |
-| AutoEq headphone correction or listener profiles | The same `dev.usbdac:usbdac` AAR (0.1.26+); no extra dependency | [Passage Profiles](https://johnneerdael.github.io/usbdac/passage-profiles.html) |
+| AutoEq headphone correction or listener profiles | The same `dev.usbdac:usbdac` AAR (0.2.0+); no extra dependency | [Passage Profiles](https://johnneerdael.github.io/usbdac/passage-profiles.html) |
 | A Media3 / ExoPlayer app | `dev.usbdac:usbdac-media3`, at the same version as the base artifact | [Media3 integration](https://johnneerdael.github.io/usbdac/media3.html) |
 | A Rust engine on Android or Linux | [`usbdac-core` from crates.io](https://crates.io/crates/usbdac-core). Your app handles USB access and passes an open file descriptor. | [Rust guide](https://johnneerdael.github.io/usbdac/guide-rust.html) · [docs.rs](https://docs.rs/usbdac-core) |
 | A test of your own DAC | The Android or Apple Silicon macOS validator from the [latest release](https://github.com/johnneerdael/usbdac/releases/latest) | [Validator guide](https://johnneerdael.github.io/usbdac/validator.html) · [Hardware results](https://johnneerdael.github.io/usbdac/hardware.html) · [macOS notes](macos/validator/README.md) |
@@ -262,7 +262,7 @@ mode, and an AAudio exclusive-mode stream for devices with an internal DAC.
 <details>
 <summary><b>Minimal Rust example</b></summary>
 
-Add the core crate with `cargo add usbdac-core@0.1.26`. The example logs
+Add the core crate with `cargo add usbdac-core@0.2.0`. The example logs
 through the `log` crate.
 
 ```rust

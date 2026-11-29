@@ -345,7 +345,7 @@ Release notes should call these out:
 
 ## Public API changes
 
-- **Not additive:** `AlsaQuirkFlag` is now `#[non_exhaustive]`. **The next release that carries this branch must be 0.2.0**, because Cargo treats `0.1.x → 0.1.y` as compatible. This branch bumps no version (`docs/sdk/migration.md`).
+- **Not additive:** `AlsaQuirkFlag` is now `#[non_exhaustive]`. **The next release that carries this branch must be 0.2.0**, because Cargo treats `0.1.x → 0.1.y` as compatible. The branch declares 0.2.0 before merging, so the release workflow publishes 0.2.0 rather than an automatic 0.1.27 (`docs/sdk/migration.md`).
 - **Additive:**
   - Rust: `DacCaptureStream::rate_verified()`, `AlsaQuirkFlag::applies_under`, `AlsaQuirkFlag::SWAP_RATES`, `Quirk::SwapBaseRate`, `Quirk::ForceInterfaceReset` and `usbfs_interface_driver`.
   - JSON: `captureFormat.rate_verified`.
@@ -456,7 +456,7 @@ Decisions the implementation needed and the plan did not settle, in the order th
 28. **CAP-3.** Drop only the bad packet's frames.
 29. **LIFE-2.** Detach only when `USBDEVFS_GETDRIVER` reports `snd-usb-audio`; skip on any other answer or an error. Cost: on builds that refuse the query, the microphone and MIDI return only after a replug.
 30. **SWAP_RATES capture.** UAC2 and UAC3 capture and duplex are refused, and originals are restored raw. Cost: NAI-24 capture is unavailable. *Superseded by ruling 33.*
-31. **No version bump on this branch.** The next release must be 0.2.0.
+31. **Version.** The branch declares 0.2.0 before merging, so the release workflow publishes 0.2.0, not an automatic 0.1.27.
 32. **F1 and F2.** Found after the single fix wave and fixed afterwards (`4772bdc`, `0b82938`). F2 counts the undefined bi-directional and telephony types (0x0400, 0x0500) as listener outputs. Cost: a DAC with such an unlowered branch gets `VOLUME_UNAVAILABLE`.
 33. **SWAP_RATES capture (R1).** UAC2 capture and duplex open rate-unverified with one swapped SET; UAC3 capture stays refused; playback route transactions keep not programming the frequency. A swapped source has no drift check on hand-back. The swapped SET is never skipped when the raw GET_CUR already equals the request, which deviates from Linux: `set_sample_rate_v2v3` skips the SET when the current rate equals the request unless `QUIRK_FLAG_ALWAYS_SET_RATE` is set (`clock.c` 654-660), and the NAI-24 row carries only `QUIRK_FLAG_SWAP_RATES` (`quirks.c` 2863-2864). On a swapped device raw equality is no proof of the requested rate: the device applies a SET value to the other base-rate family, so a raw read equal to the request, where it echoes the last value set, means the clock runs in the wrong family. Cost: an external rate change during such a session is overwritten by the raw original on close; NAI-24 UAC3 capture (if any) is unavailable; one SET more than Linux sends when the raw read equals the request.
 34. **CLK-4 capture (R2).** The rule is applied in candidate discovery with Linux's RES = 1 exception, reading the clock RANGE only when the rule would drop the alternate; an unreadable RANGE applies the rule. Cost: one extra GET_RANGE per dropped alternate on rule devices.

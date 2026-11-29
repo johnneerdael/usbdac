@@ -8,7 +8,7 @@ The [release validation scope](sdk/evidence.md#release-validation-scope) disting
 software coverage, QEMU enumeration and physical streaming evidence.
 
 Add [`usbdac-core` from crates.io](https://crates.io/crates/usbdac-core) to use
-the USB driver from Rust on Android or Linux. Run `cargo add usbdac-core@0.1.26`,
+the USB driver from Rust on Android or Linux. Run `cargo add usbdac-core@0.2.0`,
 then follow the lifecycle below to open the device and stream decoded audio.
 The [Rust API reference](https://docs.rs/usbdac-core)
 covers individual types and methods.
@@ -2097,7 +2097,7 @@ converter.clipped_samples() / delay_byte_frames() / min_output_bytes()
 
 ## 15. Passage Profiles
 
-> **Status:** available from **0.1.26** in the base `usbdac` AAR. The full
+> **Status:** available from **0.2.0** in the base `usbdac` AAR. The full
 > design is [Passage Profiles low-level design](design/passage-profiles-lld.md);
 > the app integration guide is [Passage Profiles](sdk/passage-profiles.md).
 
