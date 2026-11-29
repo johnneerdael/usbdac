@@ -1,0 +1,51 @@
+{
+  "rbj": {
+    "repository": "https://github.com/WebAudio/Audio-EQ-Cookbook",
+    "commit": "1f6966a392ecc667906ea6b003af0b4235304924",
+    "files": [
+      "Audio-EQ-Cookbook.txt",
+      "LICENSE.md"
+    ]
+  },
+  "autoeq": {
+    "repository": "https://github.com/jaakkopasanen/AutoEq",
+    "commit": "7ae0f56d53074872b028649617a22bbb4232feb7",
+    "files": [
+      "autoeq/peq.py",
+      "autoeq/constants.py",
+      "autoeq/frequency_response.py",
+      "LICENSE"
+    ]
+  },
+  "equalizer-apo": {
+    "repository": "https://github.com/mirror/equalizerapo",
+    "commit": "53d885f7f1a097b457e17a5206b7d60f647877a8",
+    "files": [
+      "filters/BiQuad.cpp",
+      "filters/BiQuad.h",
+      "filters/BiQuadFilter.cpp",
+      "filters/BiQuadFilter.h",
+      "filters/BiQuadFilterFactory.cpp",
+      "filters/BiQuadFilterFactory.h",
+      "filters/PreampFilter.cpp",
+      "filters/PreampFilter.h",
+      "filters/PreampFilterFactory.cpp",
+      "filters/PreampFilterFactory.h",
+      "IFilter.h",
+      "IFilterFactory.h",
+      "FilterEngine.cpp",
+      "License.txt"
+    ]
+  },
+  "pipewire": {
+    "repository": "https://gitlab.freedesktop.org/pipewire/pipewire",
+    "commit": "1ea436cf496562e2205eaa8f18e3149bb0006cc6",
+    "files": [
+      "spa/plugins/audioconvert/biquad.c",
+      "spa/plugins/audioconvert/biquad.h",
+      "spa/plugins/filter-graph/biquad.h",
+      "spa/plugins/filter-graph/plugin_builtin.c",
+      "COPYING"
+    ]
+  }
+}

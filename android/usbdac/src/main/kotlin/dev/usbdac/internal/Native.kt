@@ -47,6 +47,8 @@ internal object Native {
     @JvmStatic external fun profilesProcessorStats(handle: Long): String
     @JvmStatic external fun profilesProcessorCurve(handle: Long, points: Int): String
     @JvmStatic external fun profilesProcessorClose(handle: Long)
+    @JvmStatic external fun profilesImportEqualizerApo(text: String, name: String?): String
+    @JvmStatic external fun profilesProcessorCrossfade(handle: Long, next: Long, fadeFrames: Int)
 
     @JvmStatic external fun baddDescriptorWitness(fd: Int, activeId: Int, snapshot: ByteArray): Int
     /** `USBDEVFS_GETDRIVER` for [interfaceNumber]: `driver:<name>`, `none` or `error:<reason>`. Never throws. */

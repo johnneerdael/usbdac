@@ -7,6 +7,7 @@ import dev.usbdac.PcmOutput
 import dev.usbdac.WriteFormat
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.pow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,10 +24,18 @@ import kotlinx.coroutines.flow.StateFlow
 public class ProfileOutput internal constructor(
     private val target: PcmOutput,
     public val format: WriteFormat,
-    public val profile: PassageProfile,
+    initialProfile: PassageProfile,
     internal val processor: ProfileProcessor?,
     transport: StateFlow<BitPerfectState> = target.bitPerfect,
 ) : PcmOutput {
+    /** A processor built by [updateProfile], waiting for the next [write]. */
+    private val update = AtomicReference<ProfileProcessor?>(null)
+
+    @Volatile
+    private var current: PassageProfile = initialProfile
+
+    /** The profile being applied; [updateProfile] changes it at the next write. */
+    public val profile: PassageProfile get() = current
     private val lock = Any()
     private val closed = AtomicBoolean(false)
     private val pending: ByteBuffer = ByteBuffer.allocateDirect(CHUNK_BYTES).also { it.limit(0) }
@@ -38,23 +47,20 @@ public class ProfileOutput internal constructor(
     public val transportBitPerfect: StateFlow<BitPerfectState> = transport
 
     /** Always not verified while the profile is enabled: samples were changed. */
-    override val bitPerfect: StateFlow<BitPerfectState> =
-        if (processor != null) {
-            MutableStateFlow<BitPerfectState>(
-                BitPerfectState.NotVerified(
-                    null,
-                    "Personalized profile: ${profile.headphoneCorrection?.profileId ?: "profile"}",
-                ),
-            )
-        } else {
-            target.bitPerfect
-        }
+    private val personalized: MutableStateFlow<BitPerfectState>? =
+        if (processor != null) MutableStateFlow(personalizedVerdict(initialProfile)) else null
+
+    override val bitPerfect: StateFlow<BitPerfectState> = personalized ?: target.bitPerfect
 
     /** The stages actually applied, or empty when the profile is disabled. */
     public val stages: List<ProfileStageInfo> get() = processor?.stages ?: emptyList()
 
     /** Live counters; null when the profile is disabled or the output is closed. */
     public fun stats(): ProfileStats? = if (closed.get()) null else processor?.stats()
+
+    /** A profile from [updateProfile] is waiting for the next write or fading in. */
+    public val isCrossfading: Boolean
+        get() = update.get() != null || (!closed.get() && processor?.isCrossfading == true)
 
     public val effectivePreampDb: Float get() = stats()?.effectivePreampDb ?: 0f
     public val peakGainDb: Float get() = stats()?.peakGainDb ?: 0f
@@ -70,10 +76,37 @@ public class ProfileOutput internal constructor(
     public fun curve(points: Int = 128): ProfileCurve =
         if (closed.get()) flatCurve(points) else processor?.curve(points) ?: flatCurve(points)
 
+    /**
+     * Changes the profile while audio plays, without a click. The new processor
+     * is built here, on the calling thread (call it off the audio thread); the
+     * writer picks it up lock-free at its next [write] and crossfades to it over
+     * 20 ms, after settling its filters on the most recent input. Changes that
+     * arrive faster than the writer runs replace each other: only the latest is
+     * applied.
+     *
+     * Only an output wrapped with an enabled profile has a processor to change.
+     * A disabled [profile] turns the processing into a pass-through, but the
+     * output keeps reporting [BitPerfectState.NotVerified]; wrap the target again
+     * to get its bit-perfect verdict back.
+     */
+    public fun updateProfile(profile: PassageProfile): Unit {
+        checkOpen()
+        if (processor == null) {
+            throw DacException(
+                DacErrorCode.INVALID_STATE,
+                "this output was wrapped with a disabled profile; wrap the target again to enable one",
+            )
+        }
+        val next = PassageProfiles.processor(format, profile)
+        update.getAndSet(next)?.close()
+        if (closed.get()) update.getAndSet(null)?.close()
+    }
+
     override fun write(buffer: ByteBuffer): Int = synchronized(lock) {
         checkOpen()
         if (draining) throw DacException(DacErrorCode.INVALID_STATE, "the output is drained; flush before writing")
         val processor = processor ?: return target.write(buffer)
+        adoptUpdate(processor)
         if (buffer.remaining() < frameBytes) return 0
         pumpPending()
         if (pending.hasRemaining()) return 0
@@ -165,6 +198,7 @@ public class ProfileOutput internal constructor(
     override fun close(): Unit {
         if (!closed.compareAndSet(false, true)) return
         try {
+            update.getAndSet(null)?.close()
             processor?.close()
         } finally {
             target.close()
@@ -173,6 +207,19 @@ public class ProfileOutput internal constructor(
 
     private fun checkOpen() {
         if (closed.get()) throw DacException(DacErrorCode.INVALID_STATE, "the output is closed")
+    }
+
+    /** Hands a processor from [updateProfile] to the playing one. Holds [lock]. */
+    private fun adoptUpdate(active: ProfileProcessor) {
+        val next = update.getAndSet(null) ?: return
+        try {
+            active.crossfadeTo(next)
+        } catch (error: ProfileException) {
+            next.close()
+            throw error
+        }
+        current = next.profile
+        personalized?.value = personalizedVerdict(next.profile)
     }
 
     /** Give the target another chance to take audio it did not accept earlier. */
@@ -196,5 +243,12 @@ public class ProfileOutput internal constructor(
 
     private companion object {
         const val CHUNK_BYTES = 64 * 1024
+
+        fun personalizedVerdict(profile: PassageProfile): BitPerfectState {
+            val what = profile.headphoneCorrection?.profileId
+                ?: profile.parametricEq?.let { it.name ?: "parametric EQ" }
+                ?: "profile"
+            return BitPerfectState.NotVerified(null, "Personalized profile: $what")
+        }
     }
 }

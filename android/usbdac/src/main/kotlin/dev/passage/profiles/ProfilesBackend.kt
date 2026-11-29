@@ -23,6 +23,8 @@ internal interface ProfilesBackend {
     fun processorStats(handle: Long): String
     fun processorCurve(handle: Long, points: Int): String
     fun processorClose(handle: Long)
+    fun importEqualizerApo(text: String, name: String?): String
+    fun processorCrossfade(handle: Long, next: Long, fadeFrames: Int)
 }
 
 internal object NativeProfilesBackend : ProfilesBackend {
@@ -44,4 +46,8 @@ internal object NativeProfilesBackend : ProfilesBackend {
     override fun processorCurve(handle: Long, points: Int): String =
         Native.profilesProcessorCurve(handle, points)
     override fun processorClose(handle: Long): Unit = Native.profilesProcessorClose(handle)
+    override fun importEqualizerApo(text: String, name: String?): String =
+        Native.profilesImportEqualizerApo(text, name)
+    override fun processorCrossfade(handle: Long, next: Long, fadeFrames: Int): Unit =
+        Native.profilesProcessorCrossfade(handle, next, fadeFrames)
 }

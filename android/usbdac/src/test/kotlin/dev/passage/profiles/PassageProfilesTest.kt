@@ -187,6 +187,94 @@ class PassageProfilesTest {
         assertEquals(ProfileErrorCode.UNSUPPORTED_FORMAT, (error as ProfileException).code)
     }
 
+    @Test
+    fun anEqualizerApoImportBecomesAStoredStage() {
+        val text = "Preamp: -6.2 dB\nFilter 1: ON LS 6dB Fc 100 Hz Gain 5 dB\n"
+        val eq = PassageProfiles.importEqualizerApo(text, "HD 650")
+        assertEquals(text, fake.importedText)
+        assertEquals("HD 650", eq.name)
+        assertEquals(-6.2, eq.preampDb, 0.0)
+        assertEquals(3, eq.bands.size)
+        assertEquals(BandType.LOW_SHELF, eq.bands[0].type)
+        assertEquals(0.5, eq.bands[0].slope!!, 0.0)
+        assertTrue(eq.bands[0].cornerFrequency)
+        assertFalse(eq.bands[1].enabled)
+        assertNull(eq.bands[2].gainDb)
+
+        val profile = PassageProfiles.defaultProfile().withEnabled(true).withParametricEq(eq)
+        assertEquals(listOf("parametric_eq"), profile.stageKinds)
+        val json = profile.toJson()
+        assertTrue(json.contains("\"parametricEq\""))
+        val again = PassageProfiles.profileFromJson(json)
+        assertEquals(eq, again.parametricEq)
+    }
+
+    @Test
+    fun aStoredBandNeedsExactlyOneWidth() {
+        val eq = ParametricEq(listOf(ParametricBand(BandType.PEAKING, 1_000.0, gainDb = 2.0, q = 1.0, slope = 0.5)))
+        val error = runCatching {
+            PassageProfiles.defaultProfile().withEnabled(true).withParametricEq(eq).toJson().let(PassageProfiles::profileFromJson)
+        }.exceptionOrNull()
+        assertTrue(error is ProfileException)
+        assertEquals(ProfileErrorCode.INVALID_PROFILE, (error as ProfileException).code)
+        val noGain = ParametricEq(listOf(ParametricBand(BandType.LOW_PASS, 1_000.0, gainDb = 3.0, q = 0.7)))
+        assertTrue(runCatching { PassageProfiles.processor(stereo16(), PassageProfiles.defaultProfile().withEnabled(true).withParametricEq(noGain)) }.exceptionOrNull() is ProfileException)
+    }
+
+    @Test
+    fun aProfileUpdateCrossfadesAtTheNextWrite() {
+        val target = FakeTarget()
+        val output = PassageProfiles.wrap(target, stereo16(), enabledProfile())
+        val eq = PassageProfiles.importEqualizerApo("Filter: ON PK Fc 1000 Hz Gain 2 dB Q 1\n", "Warm")
+        val updated = PassageProfiles.defaultProfile().withEnabled(true).withParametricEq(eq)
+        output.updateProfile(updated)
+        assertTrue(output.isCrossfading)
+        assertTrue(fake.crossfades.isEmpty()) // nothing happens off the writer thread
+        assertEquals(enabledProfile().stageKinds, output.profile.stageKinds)
+
+        output.write(silence(8))
+        assertEquals(listOf(Triple(7L, 8L, -1)), fake.crossfades)
+        assertEquals(listOf("parametric_eq"), output.profile.stageKinds)
+        val verdict = output.bitPerfect.value as BitPerfectState.NotVerified
+        assertTrue(verdict.toString(), verdict.toString().contains("Warm"))
+        output.close()
+        assertEquals(listOf(7L), fake.closes) // 8 belongs to 7 after the hand-over
+    }
+
+    @Test
+    fun updatesBeforeAWriteReplaceEachOther() {
+        val output = PassageProfiles.wrap(FakeTarget(), stereo16(), enabledProfile())
+        output.updateProfile(enabledProfile())
+        output.updateProfile(enabledProfile())
+        assertEquals(listOf(8L), fake.closes) // the first update never played
+        output.write(silence(8))
+        assertEquals(listOf(Triple(7L, 9L, -1)), fake.crossfades)
+    }
+
+    @Test
+    fun closingReleasesAWaitingUpdate() {
+        val output = PassageProfiles.wrap(FakeTarget(), stereo16(), enabledProfile())
+        output.updateProfile(enabledProfile())
+        output.close()
+        assertTrue(fake.closes.containsAll(listOf(7L, 8L)))
+        assertTrue(fake.crossfades.isEmpty())
+    }
+
+    @Test
+    fun aDisabledOutputCannotBeUpdated() {
+        val output = PassageProfiles.wrap(FakeTarget(), stereo16(), enabledProfile().withEnabled(false))
+        val error = runCatching { output.updateProfile(enabledProfile()) }.exceptionOrNull()
+        assertTrue(error is dev.usbdac.DacException)
+    }
+
+    private fun stereo16(): WriteFormat = WriteFormat(48_000, 2, 2, 16, 48_000, StreamEncoding.PCM)
+
+    private fun silence(bytes: Int): ByteBuffer =
+        ByteBuffer.allocateDirect(bytes).apply {
+            put(ByteArray(bytes))
+            flip()
+        }
+
     private fun enabledProfile(): PassageProfile = PassageProfiles.profileFromJson(
         """
         {
@@ -219,7 +307,12 @@ private class FakeBackend : ProfilesBackend {
 
     override fun curve(profileJson: String, sampleRate: Int, points: Int): String = curveJson(points)
 
-    override fun processorCreate(formatJson: String, profileJson: String): Long = 7L
+    var nextHandle: Long = 7L
+    val crossfades = mutableListOf<Triple<Long, Long, Int>>()
+    val closes = mutableListOf<Long>()
+    var importedText: String? = null
+
+    override fun processorCreate(formatJson: String, profileJson: String): Long = nextHandle++
     override fun processorProcess(handle: Long, buffer: ByteBuffer, offset: Int, count: Int): Int {
         lastOffset = offset
         lastCount = count
@@ -228,7 +321,19 @@ private class FakeBackend : ProfilesBackend {
     override fun processorReset(handle: Long): Unit = Unit
     override fun processorStats(handle: Long): String = statsJson()
     override fun processorCurve(handle: Long, points: Int): String = curveJson(points)
-    override fun processorClose(handle: Long): Unit = Unit
+    override fun processorClose(handle: Long) {
+        closes += handle
+    }
+    override fun importEqualizerApo(text: String, name: String?): String {
+        importedText = text
+        return """{"type":"parametricEq","name":"$name","source":"Equalizer APO","preampDb":-6.2,"bands":[""" +
+            """{"type":"lowShelf","enabled":true,"frequencyHz":100.0,"gainDb":5.0,"slope":0.5,"cornerFrequency":true},""" +
+            """{"type":"peaking","enabled":false,"frequencyHz":240.0,"gainDb":-2.1,"q":1.41},""" +
+            """{"type":"lowPass","enabled":true,"frequencyHz":18000.0,"q":0.7071067811865476}]}"""
+    }
+    override fun processorCrossfade(handle: Long, next: Long, fadeFrames: Int) {
+        crossfades += Triple(handle, next, fadeFrames)
+    }
 
     private fun summaryArray(): String = "[${summary()}]"
 

@@ -2112,8 +2112,10 @@ bit-perfect rules of section 7. The proposed Kotlin package is
 Catalog::embedded() -> &'static Catalog
 catalog.search(query, limit) / browse(offset, limit) / correction(id)
 PassageProfile::from_json(json) / to_json() / validate()
+ParametricEq::from_equalizer_apo(text, name) -> Result<ParametricEq>
 ProfileProcessor::new(&catalog, &profile, PcmFormat) -> Result<ProfileProcessor>
 processor.process(&mut bytes) / reset() / curve(points) / clipped_samples()
+processor.crossfade_to(next, fade_frames) / is_crossfading()
 ```
 
 The profile schema is `usbdac.profiles/v1`:
@@ -2138,8 +2140,51 @@ The profile schema is `usbdac.profiles/v1`:
   re-optimisation. The processor reports the clamped count and the actual peak.
 - `curve(points)` returns the frequencies, filter magnitude, output magnitude
   (including preamp), effective preamp and actual peak for a UI graph.
-- The profile is refused for DoP/native DSD, more than two channels, and rates
-  below 32 kHz. A profile that cannot be applied is off, with a typed reason.
+- The profile is refused for DoP/native DSD and more than two channels, and a
+  headphone correction for rates below 32 kHz. A profile that cannot be applied
+  is off, with a typed reason.
+
+A `parametricEq` stage stores an EQ the listener imported, usually from an
+Equalizer APO `ParametricEQ.txt` (Kotlin
+`PassageProfiles.importEqualizerApo`). It follows the headphone correction when
+both are present; the stages share one preamp:
+
+```json
+{
+  "type": "parametricEq",
+  "name": "HD 650 (Squiglink)",
+  "source": "Equalizer APO",
+  "preampDb": -6.2,
+  "bands": [
+    {"type": "lowShelf", "enabled": true, "frequencyHz": 105, "gainDb": 5.3, "q": 0.7},
+    {"type": "peaking", "enabled": false, "frequencyHz": 240, "gainDb": -2.1, "bandwidthOctaves": 1.5},
+    {"type": "highShelf", "enabled": true, "frequencyHz": 6000, "gainDb": 4, "slope": 0.75, "cornerFrequency": true},
+    {"type": "lowPass", "enabled": true, "frequencyHz": 18000, "q": 0.707}
+  ]
+}
+```
+
+- `type` is `peaking`, `lowShelf`, `highShelf`, `lowPass`, `highPass`,
+  `bandPass`, `notch` or `allPass`. Exactly one of `q`, `slope` (shelves) and
+  `bandwidthOctaves` (not shelves) gives the width. `gainDb` is required for
+  peaking and shelves and absent otherwise. `cornerFrequency` marks an Equalizer
+  APO `LS`/`HS` corner frequency.
+- At most 32 enabled and 64 stored bands; `preampDb` in `[-60, 30]`. The
+  processor never applies more than `preampDb` and lowers it to keep the
+  cascade's peak, found anywhere from DC to Nyquist, below 0 dBFS.
+- The coefficients are Equalizer APO's RBJ cookbook equations, in `f64`, for
+  the stream's rate; at or above Nyquist each type takes PipeWire's limit. The
+  sources and generated test vectors are in `references/dsp/`.
+
+`crossfade_to` hands a prepared processor (same `PcmFormat`) to a playing one:
+the new cascade first runs over the last 20 ms of input, then the output fades
+linearly from the old cascade to the new over `fade_frames` (20 ms in the JNI
+and Kotlin defaults). A hand-over during a fade waits for it; a later one
+replaces a waiting one; `reset()` ends the fade.
+
+JNI: `profilesImportEqualizerApo(text, name) -> stage JSON` and
+`profilesProcessorCrossfade(handle, next, fadeFrames)`, which closes `next` on
+success. `profilesProcessorStats` adds `"crossfading"`.
 
 The application-facing `SignalPath` model replaces a "bit-perfect mode" switch:
 `BIT_PERFECT` is computed only when the source is lossless, no stage or

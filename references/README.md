@@ -1,17 +1,18 @@
 # Grounding references
 
-The sources that ALSA parity and spec-conformance reviews cite. Reports name a
-file here and a line number, so a reader can check the claim against the
-same bytes the review read.
+The sources that ALSA parity, spec-conformance and Passage Profiles EQ reviews
+cite. Reports name a file here and a line number, so a reader can check the
+claim against the same bytes the review read.
 
 | Directory | What | In git? |
 |---|---|---|
 | [`linux/`](linux/README.md) | Linux mainline `sound/usb` and the USB audio headers at a pinned commit | Yes (GPL-2.0, see `linux/COPYING`) |
 | [`usb-if/`](usb-if/README.md) | USB-IF Audio Device Class 1.0, 2.0 and 3.0 (with BADD) specifications as text | Manifest and fetch script only |
+| [`dsp/`](dsp/README.md) | RBJ Audio EQ Cookbook, AutoEq, Equalizer APO and PipeWire parametric-EQ sources at pinned commits, for Passage Profiles | Yes (each keeps its licence, see `dsp/README.md`) |
 
-None of this is compiled into usbdac. The Linux files keep their GPL-2.0
-licence; they are reference material and do not change the MIT licence of the
-crates.
+None of this is compiled into usbdac. The Linux and Equalizer APO files keep
+their GPL-2.0 licence, and the other DSP sources their own; they are reference
+material and do not change the MIT licence of the crates.
 
 ## Citing
 

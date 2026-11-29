@@ -65,6 +65,20 @@ public object PassageProfiles {
     /** Serialises the document. The native validator is not re-run. */
     public fun profileToJson(profile: PassageProfile): String = profile.toJson()
 
+    /**
+     * Imports an Equalizer APO parametric EQ: the `ParametricEQ.txt` format AutoEq,
+     * Squiglink and most headphone databases export. It reads `Preamp:` and
+     * `Filter:` lines (`PK`, `LSC`/`LS`, `HSC`/`HS`, `LP`, `HP`, `BP`, `NO`, `AP`,
+     * with `Q`, `BW Oct` or a shelf slope), keeps `OFF` bands disabled and ignores
+     * comments. Anything else Equalizer APO would apply (GraphicEQ, per-channel
+     * filters, convolution) is refused with the line number, so the EQ never
+     * plays fewer bands than the file lists. Add the result to a profile with
+     * [PassageProfile.withParametricEq]. Call off the main thread.
+     */
+    public fun importEqualizerApo(text: String, name: String? = null): ParametricEq =
+        parametricEqFromJson(JSONObject(profileCall { backend.importEqualizerApo(text, name) }))
+            .also { it.validate() }
+
     /** Builds a processor. The profile is validated by the native layer. */
     public fun processor(format: WriteFormat, profile: PassageProfile): ProfileProcessor {
         profile.validate()
@@ -131,7 +145,7 @@ public object PassageProfiles {
 
 /** An open native profile processor. Build it off the audio thread. */
 public class ProfileProcessor internal constructor(
-    private val handle: Long,
+    internal val handle: Long,
     public val format: WriteFormat,
     public val profile: PassageProfile,
 ) {
@@ -162,10 +176,28 @@ public class ProfileProcessor internal constructor(
     /** The stages applied, in order. */
     public val stages: List<ProfileStageInfo> get() = stats().stages
 
+    /** A profile handed over by [crossfadeTo] is fading in, or waiting for a running fade. */
+    public val isCrossfading: Boolean
+        get() = profileCall { JSONObject(PassageProfiles.backend.processorStats(handle)).optBoolean("crossfading", false) }
+
     public val effectivePreampDb: Float get() = stats().effectivePreampDb
     public val peakGainDb: Float get() = stats().peakGainDb
     public val clippedSamples: Long get() = stats().clippedSamples
     public val invalidSamples: Long get() = stats().invalidSamples
+
+    /**
+     * Hands [next] over without a click: for [fadeFrames] frames (20 ms when
+     * negative) the output moves from this profile to [next]'s, whose filters
+     * first settle on the most recent input. A hand-over during a running fade
+     * waits for it; a later one replaces a waiting one. [next] must have the same
+     * format. Afterwards [next] is closed: this processor owns it.
+     */
+    public fun crossfadeTo(next: ProfileProcessor, fadeFrames: Int = -1): Unit {
+        checkOpen()
+        next.checkOpen()
+        profileCall { PassageProfiles.backend.processorCrossfade(handle, next.handle, fadeFrames) }
+        next.closed.set(true)
+    }
 
     /** Releases the native processor. Safe to call again. */
     public fun close(): Unit {

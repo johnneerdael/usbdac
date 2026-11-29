@@ -19,8 +19,8 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use usbdac_profiles::{
-    Catalog, Error as ProfileError, PassageProfile, PcmFormat, ProfileCurve, ProfileProcessor,
-    SampleEncoding,
+    Catalog, Error as ProfileError, ParametricEq, PassageProfile, PcmFormat, ProfileCurve,
+    ProfileProcessor, SampleEncoding, Stage,
 };
 
 enum Failure {
@@ -182,6 +182,7 @@ fn stats_json(processor: &ProfileProcessor) -> Value {
         "clippedSamples": processor.clipped_samples(),
         "invalidSamples": processor.invalid_samples(),
         "addedLatencyFrames": processor.added_latency_frames(),
+        "crossfading": processor.is_crossfading(),
         "stages": processor.stages().iter().map(|stage| json!({
             "kind": stage.kind,
             "profileId": stage.profile_id,
@@ -470,5 +471,80 @@ pub fn profiles_processor_close<'l>(mut env: EnvUnowned<'l>, _class: JObject<'l>
             .remove(&id)
             .map(|_| ())
             .ok_or_else(|| bad(format!("profile handle {handle} is not open")))
+    })
+}
+
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn profiles_import_equalizer_apo<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    text: JString<'l>,
+    name: JString<'l>,
+) -> JString<'l> {
+    run(&mut env, |env| {
+        if text.is_null() {
+            return Err(bad("the Equalizer APO text is null"));
+        }
+        let text = text.try_to_string(env)?;
+        let name = if name.is_null() {
+            None
+        } else {
+            Some(name.try_to_string(env)?)
+        };
+        let stage = Stage::ParametricEq(ParametricEq::from_equalizer_apo(&text, name)?);
+        write_json(env, serde_json::to_value(stage)?)
+    })
+}
+
+/// Hands the processor `next` to the playing processor `handle` with a
+/// crossfade (`fade_frames < 0` uses the 20 ms default). On success `next`'s
+/// handle is closed: the playing processor owns it now. A format mismatch or
+/// a `next` still in use by another call leaves both handles open.
+#[jni_mangle("dev.usbdac.internal.Native")]
+pub fn profiles_processor_crossfade<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JObject<'l>,
+    handle: i64,
+    next: i64,
+    fade_frames: i32,
+) {
+    run(&mut env, |_env| {
+        if handle == next {
+            return Err(bad("a processor cannot cross-fade to itself"));
+        }
+        let target = processor(handle)?;
+        let incoming = processor(next)?;
+        // One lock at a time, so two hand-overs in opposite directions
+        // cannot deadlock.
+        let incoming_format = incoming.lock().format();
+        let target_format = target.lock().format();
+        if incoming_format != target_format {
+            return Err(ProfileError::UnsupportedFormat(
+                "a crossfade needs both profiles at the same PCM format".to_string(),
+            )
+            .into());
+        }
+        let id = u64::try_from(next).map_err(|_| bad("profile handle is not open"))?;
+        drop(incoming);
+        let next_processor = {
+            // Under the registry lock nobody can take a new reference, so the
+            // count decides: remove only a processor no call is using.
+            let mut registry = PROCESSORS.lock();
+            let entry = registry
+                .get(&id)
+                .ok_or_else(|| bad(format!("profile handle {next} is not open")))?;
+            if Arc::strong_count(entry) > 1 {
+                return Err(bad(format!("profile handle {next} is in use")));
+            }
+            let removed = registry.remove(&id).expect("checked above");
+            Arc::try_unwrap(removed)
+                .map_err(|_| bad(format!("profile handle {next} is in use")))?
+                .into_inner()
+        };
+        let mut target = target.lock();
+        let frames =
+            u32::try_from(fade_frames).unwrap_or_else(|_| target.default_crossfade_frames());
+        target.crossfade_to(next_processor, frames)?;
+        Ok(())
     })
 }

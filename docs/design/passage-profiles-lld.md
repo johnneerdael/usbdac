@@ -803,7 +803,11 @@ The working-tree asset is present for evaluation and testing. The crate ships a
 
 ### 9.1 Biquads
 
-AutoEq's `PK`, `LSC` and `HSC` map to the standard RBJ peaking and shelf forms:
+Every coefficient is the RBJ Audio EQ Cookbook form, computed as Equalizer APO
+computes it (`references/dsp/equalizer-apo/filters/BiQuad.cpp`). AutoEq's `PK`,
+`LSC` and `HSC` are its peaking and Q-shelf forms; an imported Equalizer APO
+file may also use `LS`/`HS` (corner frequency, see 9.6), a slope or `BW Oct`,
+and `LP`/`HP`/`BP`/`NO`/`AP`:
 
 ```
 H(z) = (b0 + b1 z^-1 + b2 z^-2) / (1 + a1 z^-1 + a2 z^-2)
@@ -816,6 +820,15 @@ y  = b0*x + z1
 z1 = b1*x - a1*y + z2
 z2 = b2*x - a2*y
 ```
+
+Coefficients and state are `f64` for every stream depth. PipeWire keeps both in
+`float` (`references/dsp/pipewire/spa/plugins/audioconvert/biquad.c`). For a
+20 Hz, +6 dB shelf at 192 kHz (`w0` = 6.5e-4 rad), a `float` cascade measured
+0.012 dB below the design at 10 Hz; the `f64` cascade matches it to 0.0001 dB,
+and `tests/equalizer.rs` holds it to 0.002 dB. At or above Nyquist, where Equalizer APO's formula is
+undefined, each type takes PipeWire's limit: a peak, high shelf, notch or
+all-pass becomes flat, a low shelf its full gain, a low-pass unity, a high-pass
+or band-pass silence.
 
 Ten bands × two channels × 48 kHz is about 1 M biquad operations per second.
 Measured in release on an Apple Silicon host: **19.6 ns per stereo frame,
@@ -841,8 +854,14 @@ test. Intersample peaks and transients can still exceed full scale; the
 processor saturates (never wraps) and counts every clipped sample. The app can
 show "clipping: lower headroom" and offer `extraHeadroomDb` down to -24 dB.
 
-`max_gain_at_rate` is recomputed from the **final** bands: the catalogue fit,
-the two boost shelves and the max-gain clamp. A +6 dB bass boost therefore
+`max_gain_at_rate` is the cascade's peak anywhere from DC to Nyquist: a
+2,048-point log grid from 1 Hz, DC and Nyquist themselves, every band's design
+frequency, and a golden-section refinement around each local maximum
+(`biquad.rs` `cascade_peak_db`). A coarse audible-band grid missed a Q 10
+room-EQ peak by 0.3 dB and ignored boosts below 20 Hz and above 20 kHz, which
+an imported file can contain; `tests/equalizer.rs` plays a full-scale sine at
+each such peak without clipping. It is recomputed from the **final** bands: the
+catalogue fit, the two boost shelves, the max-gain clamp and any imported EQ. A +6 dB bass boost therefore
 lowers the preamp by roughly 6 dB, keeping the same peak; the boost is relative
 to the rest of the curve, not an increase in absolute level.
 
@@ -928,6 +947,39 @@ hundreds of MB. Shipping them is a separate decision (§13). If the product want
 the full plot, the honest compromise is to fetch the AutoEq image for the chosen
 profile on demand outside the audio library, not to bloat every install.
 
+### 9.6 Equalizer APO import
+
+`ParametricEq::from_equalizer_apo` (`crates/usbdac-profiles/src/eqapo.rs`)
+follows Equalizer APO's parser, file by file in `references/dsp/equalizer-apo/`:
+
+| Rule | Equalizer APO source |
+|---|---|
+| Split at the first `:`, trim the command; lines without `:` are ignored | `FilterEngine.cpp` |
+| Each `Preamp:` adds a gain stage | `PreampFilterFactory.cpp` |
+| Type table (`PK`, `PEQ`, `Modal`, `LP`, `LPQ`, `HP`, `HPQ`, `BP`, `LS`, `LSC`, `HS`, `HSC`, `NO`, `AP`) | `BiQuadFilterFactory::BiQuadFilterFactory` |
+| `Fc`, `Gain`, `Q`, `BW Oct` and the shelf slope (`<n>dB` after the type, S = n/12) | `BiQuadFilterFactory::createFilter` |
+| Defaults: Q 1/√2 for LP/HP/BP, Q 30 for NO, S 0.9 for a shelf with no width | same |
+| `LS`/`HS` with a width are corner frequencies, moved to the midpoint with `10^(|g|/80/S)` | `BiQuadFilter::initialize` |
+| Comma decimals; `Fc 1.500` is 1,500 Hz | `createFilter`, `getFreq` |
+
+It is stricter where Equalizer APO is silent: a band it would drop (no
+frequency, gain or width) or an unknown type is an error naming the line, and so
+are commands a stereo parametric EQ cannot represent (`GraphicEQ`,
+`Convolution`, `Delay`, `Copy`, `Include`, per-channel `Channel:` sections).
+`OFF` bands are kept, disabled; an `OFF` line that would not build a filter is
+skipped. Any other unknown command is ignored as Equalizer APO ignores it, so
+Room EQ Wizard's export headers (`Dated:`, `Notes:`, `Equaliser:`) import.
+Keywords are read without regard to case. A number Equalizer APO's `wcstod`
+would read as 0 (`Gain --3 dB`) is refused rather than taken as 0.
+
+`scripts/reference/generate_reference_vectors.py` compiles Equalizer APO's own
+factory and `BiQuad`, and PipeWire's `biquad.c`, runs AutoEq's `peq.py`
+classes, and writes `tests/fixtures/reference_vectors.json`; `reference_vectors.rs`
+requires our parser and coefficients to match them (1e-12 for Equalizer APO and
+AutoEq, `float` precision for PipeWire). `tests/equalizer.rs` recomputes every
+shipped AutoEq preamp from our cascade: all 6,033 agree within 0.2 dB, the
+rounding of the printed file.
+
 ## 10. Errors and app actions
 
 | Code | When | App action |
@@ -951,10 +1003,19 @@ off, and the signal path says why.
   `PcmOutput`. `process` allocates nothing after construction.
 - Build the processor off the audio thread; it evaluates 10 bands and the
   headroom curve once.
-- Profile changes take effect at the next track boundary in v1: build a new
-  output, let the old one drain/close. A live toggle needs a click-free 20 ms
-  gain ramp plus a coefficient swap; that is a follow-on, not a reason to ship a
-  click.
+- A profile change during playback is a hand-over, not a coefficient swap.
+  `ProfileOutput.updateProfile` builds the next processor on the caller's
+  thread and publishes it through an `AtomicReference`; the writer takes it at
+  its next `write` and calls `crossfade_to`. The new cascade first runs over the
+  last 20 ms of input, kept in a ring allocated with the processor, so its
+  filters start in their steady state; the output then fades linearly from the
+  old cascade to the new over 20 ms. Both see the same input, so the outputs
+  are correlated and an amplitude crossfade keeps the level. A hand-over during
+  a fade waits for it (only the latest waiting one is kept), so a dragged slider
+  never cuts a fade short. Equalizer APO rebuilds its filter engine on a change
+  and PipeWire's `biquad_set` clears the filter history; both can click.
+- Enabling or disabling a profile still means wrapping the target again,
+  because the output's bit-perfect verdict changes with it.
 - The app owns persistence and the active profile id. The library never writes
   files, reads `SharedPreferences` or asks for a context.
 - Multiple profiles may be stored by the app; only one is active per output.

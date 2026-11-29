@@ -8,7 +8,7 @@
 
 use std::sync::OnceLock;
 
-use crate::biquad::{Filter, FilterKind};
+use crate::biquad::Filter;
 use crate::{Error, Result};
 
 const MAGIC: &[u8; 4] = b"UPR1";
@@ -276,18 +276,14 @@ impl<'a> Catalog<'a> {
         if filter_count > MAX_FILTERS {
             return Err(Error::CatalogCorrupt("too many filters"));
         }
-        let mut filters = [Filter {
-            kind: FilterKind::Peaking,
-            freq_hz: 0.0,
-            gain_db: 0.0,
-            q: 1.0,
-        }; MAX_FILTERS];
+        let mut filters = [Filter::peaking(1_000.0, 0.0, 1.0); MAX_FILTERS];
         for (filter_index, slot) in filters.iter_mut().take(filter_count).enumerate() {
             let offset = base + 36 + filter_index * 13;
-            let kind = match self.bytes[offset] {
-                0 => FilterKind::Peaking,
-                1 => FilterKind::LowShelf,
-                2 => FilterKind::HighShelf,
+            // AutoEq writes PK, LSC and HSC: shelves at their midpoint frequency.
+            let make = match self.bytes[offset] {
+                0 => Filter::peaking,
+                1 => Filter::low_shelf,
+                2 => Filter::high_shelf,
                 _ => return Err(Error::CatalogCorrupt("unknown filter kind")),
             };
             let freq_hz = read_f32(self.bytes, offset + 1)?;
@@ -302,12 +298,7 @@ impl<'a> Catalog<'a> {
             if !q.is_finite() || q <= 0.0 {
                 return Err(Error::CatalogCorrupt("invalid filter Q"));
             }
-            *slot = Filter {
-                kind,
-                freq_hz,
-                gain_db,
-                q,
-            };
+            *slot = make(f64::from(freq_hz), f64::from(gain_db), f64::from(q));
         }
         Ok(CorrectionProfile { summary, filters })
     }
