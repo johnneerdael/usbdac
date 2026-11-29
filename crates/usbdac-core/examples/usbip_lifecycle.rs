@@ -1538,6 +1538,278 @@ mod linux {
         Ok(())
     }
 
+    /// The full-UAC3 capture function (`full-uac3-capture` daemon): interface
+    /// 2 records stereo S16 from microphone IT 4 through USB streaming OT 5 on
+    /// clock 9, the clock playback interface 1 uses. Linux programs a UAC3
+    /// clock through UAC2's `set_sample_rate_v2v3`
+    /// (references/linux/sound/usb/clock.c:698-720), and usbdac takes UAC3
+    /// capture through the gate UAC2 capture uses (`transport/adc3.rs`
+    /// `adc3_capture_clock`, CAP2-2): the read-back after the capture
+    /// alternate is active must be exact, or the host's opt-outs admit an
+    /// unusable one rate-unverified; a different positive rate never opens.
+    const UAC3_CAPTURE_MODES: [&str; 8] = [
+        "full-uac3-capture",
+        "full-uac3-capture-bad",
+        "full-uac3-capture-zero",
+        "full-uac3-capture-bad-optout",
+        "full-uac3-capture-zero-optout",
+        "full-uac3-capture-stale-optout",
+        "full-uac3-duplex",
+        "full-uac3-capture-unread",
+    ];
+    const UAC3_CAPTURE_MARKER: [u8; 4] = [0x34, 0x12, 0xcc, 0xed];
+
+    fn uac3_capture_request() -> usbdac_core::CaptureRequest {
+        usbdac_core::CaptureRequest {
+            sample_rate: 96_000,
+            channels: 2,
+            valid_bits: 16,
+            channel_map: None,
+        }
+    }
+
+    /// Reads the fixture's marker frames until `want` arrive (5 s at most).
+    fn uac3_capture_frames(
+        capture: &usbdac_core::DacCaptureStream,
+        want: usize,
+        mut pump: impl FnMut() -> Probe,
+    ) -> Result<usize, Box<dyn std::error::Error>> {
+        let mut buffer = [0u8; 4096];
+        let mut frames = 0usize;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) && frames < want {
+            pump()?;
+            let n = capture.read(&mut buffer)?;
+            assert!(
+                buffer[..n * 4]
+                    .chunks_exact(4)
+                    .all(|frame| frame == UAC3_CAPTURE_MARKER),
+                "unexpected UAC3 capture payload"
+            );
+            frames += n;
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            frames >= want,
+            "only {frames} UAC3 capture frames: {:?}",
+            capture.stats()
+        );
+        Ok(frames)
+    }
+
+    /// Closes a capture-function session and releases its interfaces.
+    fn uac3_capture_finish(dac: Dac, fd: i32, mode: &str, claims: &[u32]) -> Probe {
+        let retirement = dac.retirement();
+        dac.close()?;
+        assert!(
+            retirement.wait(Duration::from_secs(3)),
+            "{mode}: retirement"
+        );
+        assert_eq!(alt(fd)?, 0, "{mode}: playback alternate zero after close");
+        let mut capture_alt = [0xff];
+        assert_eq!(control(fd, 0x81, 10, 0, 2, &mut capture_alt)?, 1);
+        assert_eq!(
+            capture_alt[0], 0,
+            "{mode}: capture alternate zero after close"
+        );
+        for &interface in claims {
+            claim(fd, interface, false)?;
+        }
+        Ok(())
+    }
+
+    /// The clock 9 rates the host set, from the fixture snapshot.
+    fn uac3_rate_sets() -> Result<String, Box<dyn std::error::Error>> {
+        let snapshot = out_of_band("snapshot")?;
+        Ok(snapshot
+            .split(';')
+            .next()
+            .and_then(|rates| rates.strip_prefix("rates="))
+            .ok_or("missing rate snapshot")?
+            .to_string())
+    }
+
+    /// B: standalone UAC3 capture at 96 kHz. `full-uac3-capture` opens
+    /// verified; a stalled (`bad`) or 0 Hz (`zero`) read-back after the
+    /// capture alternate is active is refused under the default
+    /// `require_verified_rate = true` and admitted rate-unverified with
+    /// `require_verified_rate = false`; a stale positive rate (`stale`) is
+    /// refused even then.
+    fn uac3_capture(dac: Dac, fd: i32, mode: &str) -> Probe {
+        out_of_band("reset")?;
+        let expect_open = matches!(
+            mode,
+            "full-uac3-capture" | "full-uac3-capture-bad-optout" | "full-uac3-capture-zero-optout"
+        );
+        match dac.open_capture(&uac3_capture_request(), 96_000) {
+            Ok(capture) => {
+                if !expect_open {
+                    capture.close()?;
+                    return Err(format!("{mode} admitted the UAC3 capture").into());
+                }
+                let verified = mode == "full-uac3-capture";
+                assert_eq!(
+                    capture.rate_verified(),
+                    verified,
+                    "{mode}: an unusable read-back is never reported verified"
+                );
+                assert_eq!(
+                    (capture.interface_number(), capture.endpoint_address()),
+                    (2, 0x82)
+                );
+                let frames = uac3_capture_frames(&capture, 9600, || Ok(()))?;
+                let rates = uac3_rate_sets()?;
+                assert!(rates.contains("96000"), "no 96 kHz SET_CUR: {rates}");
+                capture.close()?;
+                println!(
+                    "UAC3_CAPTURE mode={mode} rate_verified={verified} frames={frames} rates={rates}"
+                );
+            }
+            Err(error @ Error::ClockUnverified { .. }) if !expect_open => {
+                let expected_reported = mode.contains("stale").then_some(48_000);
+                assert!(
+                    matches!(error, Error::ClockUnverified { requested_hz: 96_000, reported_hz } if reported_hz == expected_reported),
+                    "{mode}: {error:?}"
+                );
+                println!(
+                    "EXPECTED_FAILURE mode={mode} code={} error={error:?}",
+                    error.code()
+                );
+            }
+            Err(error) => return Err(format!("unexpected result for {mode}: {error:?}").into()),
+        }
+        uac3_capture_finish(dac, fd, mode, &[2, 0])?;
+        println!("USBIP_LIFECYCLE_PASS mode={mode} alt=0 retired=true");
+        Ok(())
+    }
+
+    /// B: UAC3 duplex at 96 kHz on the shared clock 9 under the default
+    /// configuration: playback on interface 1 and capture on interface 2 open
+    /// together, the capture rate is verified, and both directions move data.
+    fn uac3_duplex(dac: Dac, fd: i32) -> Probe {
+        let format = dac.negotiate(&StreamRequest::pcm(96_000, 2, 16))?;
+        assert_eq!((format.sample_rate, format.interface_number), (96_000, 1));
+        let (playback, capture) = dac.open_duplex(
+            &format,
+            &uac3_capture_request(),
+            96_000,
+            Arc::new(|e: DacEvent| eprintln!("EVENT {e:?}")),
+        )?;
+        assert_eq!(
+            (capture.interface_number(), capture.endpoint_address()),
+            (2, 0x82)
+        );
+        assert!(
+            capture.rate_verified(),
+            "shared UAC3 clock read back exactly"
+        );
+        assert_ne!(
+            playback.bit_perfect_blocker(),
+            Some(usbdac_core::BitPerfectBlocker::ClockUnverified)
+        );
+        let pcm = test_pcm();
+        for _ in 0..3 {
+            playback.write(&pcm)?;
+        }
+        playback.play()?;
+        let frames = uac3_capture_frames(&capture, 9600, || feed(&playback, &pcm))?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) && playback.played_frames() == 0 {
+            feed(&playback, &pcm)?;
+            thread::sleep(Duration::from_millis(5));
+        }
+        let played = playback.played_frames();
+        assert!(played > 0, "no UAC3 duplex playback");
+        capture.close()?;
+        playback.close()?;
+        uac3_capture_finish(dac, fd, "full-uac3-duplex", &[2, 1, 0])?;
+        println!("USBIP_LIFECYCLE_PASS mode=full-uac3-duplex captured={frames} played={played} alt=0 retired=true");
+        Ok(())
+    }
+
+    /// C: clock 9 cannot be read until the host has programmed it
+    /// (RV_UNREAD_ORIGINAL). Linux only warns on that read and SETs the rate
+    /// (clock.c:542-546, 654-660). Under the default configuration
+    /// negotiation and standalone capture still refuse and send no SET; with
+    /// `require_verified_rate = false` both go on without an original, set
+    /// 96 kHz once, verify it by the read-back after the SET, and hand no
+    /// unknown original back on close.
+    fn uac3_capture_unread(fd: i32, info: DeviceInfo) -> Probe {
+        let strict = DacConfig {
+            require_hardware_volume: false,
+            ..DacConfig::default()
+        };
+        let optout = DacConfig {
+            require_verified_rate: false,
+            ..strict.clone()
+        };
+        out_of_band("reset")?;
+        let dac = Dac::open_capture_device(fd, info.clone(), strict.clone())?;
+        // The current route is passed over; the selector alternatives then
+        // refuse before any write (this session does not claim interface 1).
+        match dac.open_capture(&uac3_capture_request(), 96_000) {
+            Ok(capture) => {
+                capture.close()?;
+                return Err("an unreadable original opened capture by default".into());
+            }
+            Err(error) => println!("UAC3_UNREAD default capture refused: {error:?}"),
+        }
+        assert_eq!(
+            uac3_rate_sets()?,
+            "[]",
+            "the default capture sent a rate SET"
+        );
+        let retirement = dac.retirement();
+        dac.close()?;
+        assert!(retirement.wait(Duration::from_secs(3)));
+        // Playback negotiation claims the playback interface.
+        claim(fd, 1, true)?;
+        let playback = info.clone().with_claimed_interfaces(vec![0, 1]);
+        let dac = Dac::open(fd, playback.clone(), strict)?;
+        match dac.negotiate(&StreamRequest::pcm(96_000, 2, 16)) {
+            Ok(format) => {
+                return Err(
+                    format!("an unreadable original negotiated by default: {format:?}").into(),
+                )
+            }
+            Err(error) => println!("UAC3_UNREAD default negotiate refused: {error:?}"),
+        }
+        assert_eq!(uac3_rate_sets()?, "[]", "the default sent a rate SET");
+        let retirement = dac.retirement();
+        dac.close()?;
+        assert!(retirement.wait(Duration::from_secs(3)));
+        let dac = Dac::open(fd, playback, optout.clone())?;
+        let format = dac.negotiate(&StreamRequest::pcm(96_000, 2, 16))?;
+        assert_eq!(format.sample_rate, 96_000);
+        let retirement = dac.retirement();
+        dac.close()?;
+        assert!(retirement.wait(Duration::from_secs(3)));
+        claim(fd, 1, false)?;
+        assert_eq!(
+            uac3_rate_sets()?,
+            "[96000]",
+            "negotiation sets the rate once and hands no unknown original back"
+        );
+        // Clock 9 unreadable again before the capture programs it.
+        out_of_band("reset")?;
+        let dac = Dac::open_capture_device(fd, info, optout)?;
+        let capture = dac.open_capture(&uac3_capture_request(), 96_000)?;
+        assert!(
+            capture.rate_verified(),
+            "an exact read-back after the SET verifies the rate"
+        );
+        let frames = uac3_capture_frames(&capture, 9600, || Ok(()))?;
+        capture.close()?;
+        uac3_capture_finish(dac, fd, "full-uac3-capture-unread", &[2, 0])?;
+        let rates = uac3_rate_sets()?;
+        assert_eq!(
+            rates, "[96000]",
+            "one SET and no hand-back of an unknown original"
+        );
+        println!("USBIP_LIFECYCLE_PASS mode=full-uac3-capture-unread default=refused optout_frames={frames} rates={rates}");
+        Ok(())
+    }
+
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let args: Vec<_> = std::env::args().collect();
         if args.len() != 3
@@ -1576,6 +1848,14 @@ mod linux {
                     | "uac1-capture-no-rate-get"
                     | "dop-seek"
                     | "maudio-be"
+                    | "full-uac3-capture"
+                    | "full-uac3-capture-bad"
+                    | "full-uac3-capture-zero"
+                    | "full-uac3-capture-bad-optout"
+                    | "full-uac3-capture-zero-optout"
+                    | "full-uac3-capture-stale-optout"
+                    | "full-uac3-duplex"
+                    | "full-uac3-capture-unread"
             )
         {
             return Err(
@@ -1605,6 +1885,7 @@ mod linux {
             "badd" => 2u32,
             "full-uac3" | "full-uac3-volatile" | "full-uac3-nearest" => 3,
             mode if mode.starts_with("full-uac3-clock") => 3,
+            mode if UAC3_CAPTURE_MODES.contains(&mode) => 3,
             _ => 1,
         };
         if configuration != 1 {
@@ -1634,6 +1915,13 @@ mod linux {
         }
         let claims = if args[2] == "duplex" {
             vec![0u8, 1, 2, 3]
+        } else if args[2] == "full-uac3-duplex" {
+            // The whole audio function: AudioControl, playback and capture.
+            vec![0u8, 1, 2]
+        } else if UAC3_CAPTURE_MODES.contains(&args[2].as_str()) {
+            // A capture session claims the IN interface and its AudioControl
+            // (the UAC2-only function claims of CAP2-1 do not cover UAC3).
+            vec![0u8, 2]
         } else {
             vec![0u8, 1]
         };
@@ -1676,9 +1964,12 @@ mod linux {
             )
         };
         let (reopen_info, reopen_config) = (info.clone(), config.clone());
-        let dac = if mode == "duplex" {
+        if mode == "full-uac3-capture-unread" {
+            return uac3_capture_unread(fd, info);
+        }
+        let dac = if mode == "duplex" || mode == "full-uac3-duplex" {
             Dac::open_duplex_device(fd, info, config)?
-        } else if mode == "uac1-capture-no-rate-get" {
+        } else if mode == "uac1-capture-no-rate-get" || UAC3_CAPTURE_MODES.contains(&mode) {
             Dac::open_capture_device(fd, info, config)?
         } else {
             Dac::open(fd, info, config)?
@@ -1697,6 +1988,12 @@ mod linux {
         }
         if args[2] == "duplex" {
             return duplex(dac, fd);
+        }
+        if mode == "full-uac3-duplex" {
+            return uac3_duplex(dac, fd);
+        }
+        if UAC3_CAPTURE_MODES.contains(&mode) {
+            return uac3_capture(dac, fd, mode);
         }
         if args[2] == "retire" {
             return retire(dac, fd);

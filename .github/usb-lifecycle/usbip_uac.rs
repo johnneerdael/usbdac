@@ -114,6 +114,10 @@ enum Mode {
     DopSeek,
     // FMT-2: UAC1 0763:2003 with 16- and 24-bit PCM alternates on a big-endian wire.
     MaudioBe,
+    // The full-UAC3 clock function with an ADC3 capture interface 2 on the same
+    // clock 9 (UAC3 capture, duplex and the C residual). Its own configuration,
+    // so the FullUac3Clock playback modes are unchanged.
+    FullUac3Capture,
 }
 
 // Feature Unit IDs of the volume modes.
@@ -141,7 +145,15 @@ fn duplex_configuration() -> Vec<u8> {
 }
 impl Mode {
     fn has_uac3(self) -> bool {
-        matches!(self, Self::Badd | Self::FullUac3 | Self::FullUac3Clock)
+        matches!(
+            self,
+            Self::Badd | Self::FullUac3 | Self::FullUac3Clock | Self::FullUac3Capture
+        )
+    }
+    /// The full-UAC3 functions whose clock 9 is programmable at 48 and 96 kHz
+    /// and answers the RV_CLOCK_FAULT read-backs.
+    fn clock_model(self) -> bool {
+        matches!(self, Self::FullUac3Clock | Self::FullUac3Capture)
     }
     /// The VID:PID the device presents. The vendor identities select exact ALSA
     /// quirk rows and are used only inside the disposable test guest.
@@ -223,6 +235,36 @@ fn full_uac3_clock_configuration() -> Vec<u8> {
     let len = c.len() as u16;
     c[2..4].copy_from_slice(&len.to_le_bytes());
     c
+}
+
+// The full-UAC3 clock function plus capture: AudioControl interface 0 with
+// clock 9, USB IT 1 -> speaker OT 3 (playback, interface 1 as before) and
+// microphone IT 4 -> USB streaming OT 5 (capture, interface 2), both on clock
+// 9 (ADC3 §4.5.2.1/4.5.2.2 terminals, 20 and 19 bytes; §4.7.2.1 AS_GENERAL,
+// 23 bytes; §4.8.1.2 CS endpoint, 10 bytes). Interface 2 alternate 1 has a
+// synchronous isochronous IN endpoint 0x82 carrying stereo S16 at up to
+// 96 kHz (48 bytes per 125 us), cluster 2 as the playback path.
+fn full_uac3_capture_configuration() -> Vec<u8> {
+    let mut c = vec![
+        9, 2, 0, 0, 3, 3, 0, 0x80, 50, 8, 11, 0, 3, 1, 1, 0x30, 0, 9, 4, 0, 0, 0, 1, 1, 0x30, 0,
+    ];
+    // AC header: total = 10 + 12 + 20 + 19 + 20 + 19 = 100.
+    c.extend([10, 0x24, 1, 1, 100, 0, 0, 0, 0, 0]);
+    c.extend([12, 0x24, 0x0b, 9, 3, 7, 0, 0, 0, 0, 0, 0]);
+    c.extend([20, 0x24, 2, 1, 1, 1, 0, 9, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
+    c.extend([19, 0x24, 3, 3, 1, 3, 0, 1, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    c.extend([20, 0x24, 2, 4, 1, 2, 0, 9, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
+    c.extend([19, 0x24, 3, 5, 1, 1, 0, 4, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    for (interface, terminal, endpoint) in [(1u8, 1u8, 0x01u8), (2, 5, 0x82)] {
+        c.extend([9, 4, interface, 0, 0, 1, 2, 0x30, 0]);
+        c.extend([9, 4, interface, 1, 1, 1, 2, 0x30, 0]);
+        c.extend([
+            23, 0x24, 1, terminal, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 16, 0, 0, 0,
+        ]);
+        c.extend([7, 5, endpoint, 0x0d, 48, 0, 1]);
+        c.extend([10, 0x25, 1, 0, 0, 0, 0, 0, 0, 0]);
+    }
+    finish_configuration(c)
 }
 
 fn finish_configuration(mut c: Vec<u8>) -> Vec<u8> {
@@ -465,6 +507,8 @@ struct Retirement {
     power_writes: Vec<u8>,
     selector_writes: Vec<u8>,
     selector_current: u8,
+    // FullUac3Capture: clock 9 has taken a SET_CUR (RV_UNREAD_ORIGINAL).
+    clock_set: bool,
     // Playback interface 1 SET_INTERFACE and clock 16 SET_CUR writes in bus order.
     sequence: Vec<String>,
     out_submits: u64,
@@ -955,6 +999,8 @@ impl Device {
                     c
                 } else if v == 0x0202 && self.mode == Mode::FullUac3Clock {
                     full_uac3_clock_configuration()
+                } else if v == 0x0202 && self.mode == Mode::FullUac3Capture {
+                    full_uac3_capture_configuration()
                 } else if v == 0x0200 && self.mode == Mode::Duplex {
                     duplex_configuration()
                 } else if let (0x0200, Some((subslot, bits, max_packet))) =
@@ -992,6 +1038,7 @@ impl Device {
             (0x80, 0, 0, 0) => vec![0, 0],
             (0x81, 0, 0, 0..=1) => vec![0, 0],
             (0x81, 0, 0, 2..=3) if self.mode == Mode::Duplex => vec![0, 0],
+            (0x81, 0, 0, 2) if self.mode == Mode::FullUac3Capture => vec![0, 0],
             (0x82, 0, 0, 1) => vec![0, 0],
             (0x01, 11, 0..=2, 1) if self.config != 0 && (value <= 1 || self.config == 2) => {
                 self.alt = value as u8;
@@ -1013,6 +1060,14 @@ impl Device {
                 vec![]
             }
             (0x81, 10, 0, 3) if self.mode == Mode::Duplex && self.config == 1 => {
+                vec![self.capture_alt]
+            }
+            (0x01, 11, 0..=1, 2) if self.mode == Mode::FullUac3Capture && self.config == 3 => {
+                self.capture_alt = value as u8;
+                eprintln!("SET_INTERFACE capture_alt={}", self.capture_alt);
+                vec![]
+            }
+            (0x81, 10, 0, 2) if self.mode == Mode::FullUac3Capture && self.config == 3 => {
                 vec![self.capture_alt]
             }
             (0x40, 0x5a, 1, 0) if matches!(self.mode, Mode::Duplex | Mode::Retire) && len == 0 => {
@@ -1073,12 +1128,12 @@ impl Device {
             (0xa1, 1, 0x0500, 0x0100 | 0x0300) if self.config == 2 => 0u32.to_le_bytes().to_vec(),
             (0xa1, 1, 0x1000, 0x0200) if self.config == 2 => 0u32.to_le_bytes().to_vec(),
             (0xa1, 1, 0x0200, 0x0a00)
-                if self.config == 2 || (self.config == 3 && self.mode != Mode::FullUac3Clock) =>
+                if self.config == 2 || (self.config == 3 && !self.mode.clock_model()) =>
             {
                 vec![self.power]
             }
             (0x21, 1, 0x0200, 0x0a00)
-                if (self.config == 2 || (self.config == 3 && self.mode != Mode::FullUac3Clock))
+                if (self.config == 2 || (self.config == 3 && !self.mode.clock_model()))
                     && len == 1
                     && data.len() == 1
                     && data[0] <= 2 =>
@@ -1098,13 +1153,13 @@ impl Device {
                 vec![]
             }
             (0xa1, 1, 0x0100, 0x0800)
-                if self.config == 3 && self.mode != Mode::FullUac3Clock && self.power == 0 =>
+                if self.config == 3 && !self.mode.clock_model() && self.power == 0 =>
             {
                 vec![self.selector]
             }
             (0x21, 1, 0x0100, 0x0800)
                 if self.config == 3
-                    && self.mode != Mode::FullUac3Clock
+                    && !self.mode.clock_model()
                     && self.power == 0
                     && len == 1
                     && data.len() == 1
@@ -1123,19 +1178,33 @@ impl Device {
             }
             (0xa1, 1, 0x0100, 0x0900) if self.config >= 2 => {
                 let fault = env::var("RV_CLOCK_FAULT").unwrap_or_default();
-                if self.mode == Mode::FullUac3Clock && self.alt == 1 && fault == "bad" {
+                // The faults apply once a streaming alternate of the function
+                // is active: the playback one, or on the capture function
+                // either one.
+                let active = self.alt == 1
+                    || (self.mode == Mode::FullUac3Capture && self.capture_alt == 1);
+                // RV_UNREAD_ORIGINAL=1 (the C residual): GET_CUR stalls until
+                // the host has programmed clock 9, so the rate cannot be read
+                // before programming.
+                if self.mode == Mode::FullUac3Capture
+                    && env::var("RV_UNREAD_ORIGINAL").is_ok()
+                    && !self.shared.lock().unwrap().clock_set
+                {
+                    eprintln!("GET_CUR clock=9 STALL (unprogrammed)");
+                    return Err(());
+                }
+                if self.mode.clock_model() && active && fault == "bad" {
                     return Err(());
                 }
                 // RV_CLOCK_FAULT=zero: an unusable read-back (0 Hz) once the
-                // playback alternate is active, which Linux's
-                // get_sample_rate_v2v3 also treats as no reading (clock.c:529-550).
-                if self.mode == Mode::FullUac3Clock && self.alt == 1 && fault == "zero" {
+                // alternate is active, which Linux's get_sample_rate_v2v3
+                // also treats as no reading (clock.c:529-550).
+                if self.mode.clock_model() && active && fault == "zero" {
                     return Ok(0u32.to_le_bytes().to_vec());
                 }
-                let rate = if self.mode == Mode::FullUac3Clock && self.alt == 1 && fault == "stale"
-                {
+                let rate = if self.mode.clock_model() && active && fault == "stale" {
                     self.old_rate
-                } else if self.mode == Mode::FullUac3Clock {
+                } else if self.mode.clock_model() {
                     self.rate
                 } else {
                     48_000
@@ -1145,7 +1214,7 @@ impl Device {
             (0xa1, 1, 0x0200, 0x0900) if self.config >= 2 => vec![1],
             (0xa1, 2, 0x0100, 0x0900) if self.config >= 2 => {
                 let mut v = vec![
-                    if self.mode == Mode::FullUac3Clock {
+                    if self.mode.clock_model() {
                         2
                     } else {
                         1
@@ -1155,7 +1224,7 @@ impl Device {
                 for rate in
                     [48_000u32, 96_000]
                         .into_iter()
-                        .take(if self.mode == Mode::FullUac3Clock {
+                        .take(if self.mode.clock_model() {
                             2
                         } else {
                             1
@@ -1168,11 +1237,19 @@ impl Device {
                 v
             }
             (0x21, 1, 0x0100, 0x0900)
-                if self.config == 3 && self.mode == Mode::FullUac3Clock && data.len() == 4 =>
+                if self.config == 3 && self.mode.clock_model() && data.len() == 4 =>
             {
                 let rate = u32::from_le_bytes(data.try_into().unwrap());
                 if ![48_000, 96_000].contains(&rate) {
                     return Err(());
+                }
+                if self.mode == Mode::FullUac3Capture {
+                    let mut state = self.shared.lock().unwrap();
+                    state.clock_set = true;
+                    if state.rate_sets.len() < 256 {
+                        state.rate_sets.push(rate);
+                    }
+                    eprintln!("SET_CUR clock=9 rate={rate}");
                 }
                 if rate != self.rate {
                     self.old_rate = self.rate;
@@ -1598,7 +1675,7 @@ fn urb_loop(mut s: TcpStream, mut dev: Device) -> io::Result<()> {
                     usize::from(dev.mode.dop_carrier().unwrap().2)
                 }
                 (1, 1) => 48,
-                (3, 1) if dev.mode == Mode::FullUac3Clock => 48,
+                (3, 1) if dev.mode.clock_model() => 48,
                 (2, 1) | (3, 1) => 196,
                 (2, 2) => 294,
                 _ => return Err(invalid("invalid alternate")),
@@ -1694,6 +1771,36 @@ fn urb_loop(mut s: TcpStream, mut dev: Device) -> io::Result<()> {
                 payload.extend(std::iter::repeat_n(0x99, actual % 4));
             }
             (if fault { -32i32 } else { 0 }, payload.len(), payload)
+        } else if ep == 2
+            && dir == 1
+            && packets > 0
+            && dev.mode == Mode::FullUac3Capture
+            && dev.config == 3
+            && dev.capture_alt == 1
+        {
+            // Stereo S16 at the clock's rate: rate / 8000 frames per 125 us.
+            let frame_bytes = (dev.rate / 8000) as usize * 4;
+            let mut payload = Vec::new();
+            for packet in iso.chunks_exact_mut(16) {
+                let offset = be32(&packet[..4]) as usize;
+                let length = be32(&packet[4..8]) as usize;
+                if length > 48
+                    || offset
+                        .checked_add(length)
+                        .filter(|end| *end <= len)
+                        .is_none()
+                {
+                    return Err(invalid("invalid capture packet"));
+                }
+                let actual = length.min(frame_bytes) & !3;
+                for _ in 0..actual / 4 {
+                    payload.extend([0x34, 0x12, 0xcc, 0xed]);
+                }
+                packet[8..12].copy_from_slice(&(actual as u32).to_be_bytes());
+                packet[12..16].copy_from_slice(&0u32.to_be_bytes());
+            }
+            dev.shared.lock().unwrap().grounding.capture_packets += packets as u64;
+            (0, payload.len(), payload)
         } else if ep == 1 && dir == 1 && packets > 0 && dev.config >= 2 && dev.alt != 0 {
             let mut payload = Vec::with_capacity(packets * 4);
             for packet in iso.chunks_exact_mut(16) {
@@ -1826,6 +1933,7 @@ fn control_connection(mut stream: TcpStream, shared: &Arc<Mutex<Retirement>>) ->
         }
         "reset\n" => {
             let mut state = shared.lock().unwrap();
+            state.clock_set = false;
             state.rate_sets.clear();
             state.alt_writes.clear();
             state.power_writes.clear();
@@ -1924,6 +2032,7 @@ fn main() -> io::Result<()> {
                         Mode::DopSeek
                     }
                     Some("maudio-be") => Mode::MaudioBe,
+                    Some("full-uac3-capture") => Mode::FullUac3Capture,
                     _ => return Err(invalid("unknown mode")),
                 }
             }
@@ -1936,7 +2045,7 @@ fn main() -> io::Result<()> {
             }
             _ => {
                 return Err(invalid(
-                    "usage: usbip_uac [--attach | --control status|release] [--mode normal|bad-cur|stale-cur|badd|full-uac3|full-uac3-clock|duplex|retire|dop-carrier32|dop-stereo24|dop-no-carrier|fs-uac1-async-fb3|uac2-fixed-clock|pcm2702-volume|fanout-volume|bare-listener-volume|uac1-capture-no-rate-get|dop-seek|maudio-be] [--port PORT]",
+                    "usage: usbip_uac [--attach | --control status|release] [--mode normal|bad-cur|stale-cur|badd|full-uac3|full-uac3-clock|duplex|retire|dop-carrier32|dop-stereo24|dop-no-carrier|fs-uac1-async-fb3|uac2-fixed-clock|pcm2702-volume|fanout-volume|bare-listener-volume|uac1-capture-no-rate-get|dop-seek|maudio-be|full-uac3-capture] [--port PORT]",
                 ))
             }
         }
@@ -2294,6 +2403,42 @@ mod tests {
         assert_eq!(&range[2..6], &48_000u32.to_le_bytes());
         assert_eq!(&range[14..18], &96_000u32.to_le_bytes());
         assert!(d.control(req(0xa1, 1, 0x200, 0xa00, 1), &[]).is_err());
+    }
+    #[test]
+    fn full_uac3_capture_function_and_its_clock_faults() {
+        let mut d = Device::new(Mode::FullUac3Capture);
+        assert_eq!(d.control(req(0x80, 6, 0x100, 0, 18), &[]).unwrap()[17], 3);
+        let c = d.control(req(0x80, 6, 0x202, 0, 512), &[]).unwrap();
+        assert_walks(&c);
+        assert_eq!((c[4], c[5]), (3, 3));
+        let mut pos = 0;
+        let mut ac_lengths = Vec::new();
+        let mut endpoints = Vec::new();
+        while pos < c.len() {
+            let n = c[pos] as usize;
+            if c[pos + 1] == 0x24 && pos < 130 {
+                ac_lengths.push(n);
+            }
+            if c[pos + 1] == 5 {
+                endpoints.push(c[pos + 2]);
+            }
+            pos += n;
+        }
+        assert_eq!(ac_lengths, [10, 12, 20, 19, 20, 19]);
+        assert_eq!(endpoints, [0x01, 0x82]);
+        // The playback-only clock function is unchanged.
+        let mut playback = Device::new(Mode::FullUac3Clock);
+        let p = playback.control(req(0x80, 6, 0x202, 0, 512), &[]).unwrap();
+        assert_eq!(p[4], 2);
+        d.control(req(0, 9, 3, 0, 0), &[]).unwrap();
+        let get = req(0xa1, 1, 0x100, 0x900, 4);
+        let set = req(0x21, 1, 0x100, 0x900, 4);
+        assert_eq!(d.control(get, &[]).unwrap(), 48_000u32.to_le_bytes());
+        d.control(set, &96_000u32.to_le_bytes()).unwrap();
+        assert_eq!(d.shared.lock().unwrap().rate_sets, [96_000]);
+        d.control(req(1, 11, 1, 2, 0), &[]).unwrap();
+        assert_eq!(d.control(req(0x81, 10, 0, 2, 1), &[]).unwrap(), [1]);
+        assert_eq!(d.control(get, &[]).unwrap(), 96_000u32.to_le_bytes());
     }
     #[test]
     fn duplex_descriptor_and_independent_controls() {
