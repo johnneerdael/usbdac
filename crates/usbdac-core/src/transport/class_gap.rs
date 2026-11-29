@@ -156,6 +156,7 @@ impl ClassGap {
     }
 
     /// When the next class request may go out, if a gap is running.
+    #[cfg(test)]
     pub(super) fn next(&self) -> Option<Instant> {
         self.lock().next
     }
