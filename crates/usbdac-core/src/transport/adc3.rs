@@ -1338,17 +1338,45 @@ fn domains(
             string_id: 0,
         }]);
     }
+    // CAP-U3: Linux looks a terminal's domain up per entity and takes the
+    // first valid Power Domain descriptor that lists it; an invalid one is
+    // skipped (`references/linux/sound/usb/power.c:28-46`,
+    // snd_usb_find_power_domain). ADC3 says domains never overlap
+    // (uac3_audio30.txt:4252), but a broken or overlapping domain elsewhere in
+    // the function does not stop Linux from streaming, so it does not here:
+    // an invalid descriptor is skipped, and an entity already in an earlier
+    // domain stays with that one.
     let mut result = Vec::new();
     let mut members = HashSet::new();
     let mut ids = HashSet::new();
     for d in
         DescriptorIter::new(extra).filter(|d| d.get(1) == Some(&0x24) && d.get(2) == Some(&0x10))
     {
-        let domain = wire::parse_power_domain(d).map_err(|e| e.to_string())?;
-        if !ids.insert(domain.id) || domain.entities.iter().any(|id| !members.insert(*id)) {
-            return Err("ADC3 power domains overlap or repeat".into());
+        let mut domain = match wire::parse_power_domain(d) {
+            Ok(domain) => domain,
+            Err(error) => {
+                log::warn!("[USB] ADC3 power domain descriptor skipped: {error}");
+                continue;
+            }
+        };
+        if !ids.insert(domain.id) {
+            log::warn!(
+                "[USB] ADC3 power domain {} repeats an earlier domain ID; skipped",
+                domain.id
+            );
+            continue;
         }
-        result.push(domain);
+        let listed = domain.entities.len();
+        domain.entities.retain(|id| members.insert(*id));
+        if domain.entities.len() != listed {
+            log::warn!(
+                "[USB] ADC3 power domain {} overlaps an earlier domain; its shared entities stay with the earlier one",
+                domain.id
+            );
+        }
+        if !domain.entities.is_empty() {
+            result.push(domain);
+        }
     }
     Ok(result)
 }
@@ -5502,6 +5530,27 @@ mod tests {
         assert_eq!(playback[0].id, 10);
         assert_eq!(capture[0].recovery_d1_micros(), 30_000);
         assert_eq!(capture[0].recovery_d2_micros(), 300_000);
+    }
+
+    // CAP-U3: power.c:28-46 skips an invalid Power Domain and takes the first
+    // domain that lists an entity; neither stops a full-ADC3 stream.
+    #[test]
+    fn invalid_or_overlapping_power_domains_do_not_refuse_the_function() {
+        let first = [13, 0x24, 0x10, 10, 0x58, 2, 0x70, 0x17, 2, 1, 3, 0, 0];
+        // Lists entity 3 again, and entity 5.
+        let overlapping = [13, 0x24, 0x10, 11, 1, 0, 1, 0, 2, 3, 5, 0, 0];
+        // A duplicate member makes this one invalid.
+        let invalid = [13, 0x24, 0x10, 12, 1, 0, 1, 0, 2, 7, 7, 0, 0];
+        let repeated = [12, 0x24, 0x10, 10, 1, 0, 1, 0, 1, 9, 0, 0];
+        let extra = [&first[..], &overlapping, &invalid, &repeated].concat();
+        let found = domains(wire::FunctionProfile::Full, &extra, false).unwrap();
+        assert_eq!(
+            found
+                .iter()
+                .map(|d| (d.id, d.entities.clone()))
+                .collect::<Vec<_>>(),
+            vec![(10, vec![1, 3]), (11, vec![5])]
+        );
     }
 
     #[test]

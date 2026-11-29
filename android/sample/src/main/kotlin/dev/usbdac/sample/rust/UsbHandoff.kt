@@ -51,6 +51,7 @@ class UsbHandoff private constructor(
     private val connection: UsbDeviceConnection,
     private val interfaces: List<UsbInterface>,
     private val claimed: MutableList<UsbInterface>,
+    private val driverOf: (fd: Int, number: Int) -> String?,
 ) : Closeable {
     /** The usbfs file descriptor. Rust duplicates it, so this one stays ours. */
     val fileDescriptor: Int get() = connection.fileDescriptor
@@ -65,9 +66,25 @@ class UsbHandoff private constructor(
             connection.claimInterface(iface, true).also { if (it) claimed += iface }
         }.toIntArray()
 
-    /** Gives the interfaces back, which lets Android's audio driver bind again, and closes the connection. */
+    /**
+     * Gives the interfaces back, which lets Android's audio driver bind again, and closes the connection.
+     * Claiming AudioControl made Android's driver drop the whole device, microphone and MIDI included,
+     * and leave their interfaces bound to the dropped card. Take and release those too before
+     * AudioControl, which goes last, or Android re-creates the device without them until a replug.
+     * [driverOf] is your JNI binding to `usbdac_core::usbfs_interface_driver(fd, number)`, returning
+     * the driver's name or null. Take only what `snd-usb-audio` holds: a force claim would also
+     * unbind another app's `usbfs` claim.
+     */
     override fun close() {
-        claimed.forEach { connection.releaseInterface(it) }
+        val (control, streaming) = claimed.reversed().partition { it.isAudio(SUBCLASS_CONTROL) }
+        streaming.forEach { connection.releaseInterface(it) }
+        val claimedIds = claimed.map { it.id }.toSet()
+        interfaces.filter { it.alternateSetting == 0 && it.id !in claimedIds && it.interfaceClass == UsbConstants.USB_CLASS_AUDIO }
+            .filter { driverOf(fileDescriptor, it.id) == "snd-usb-audio" }
+            .filter { connection.claimInterface(it, true) }
+            .sortedBy { it.isAudio(SUBCLASS_CONTROL) }
+            .forEach { connection.releaseInterface(it) }
+        control.forEach { connection.releaseInterface(it) }
         claimed.clear()
         connection.close()
     }
@@ -76,10 +93,11 @@ class UsbHandoff private constructor(
         /**
          * Opens [device] (which needs USB permission) and claims what a playback DAC needs: every
          * AudioControl interface and every AudioStreaming interface with an isochronous OUT endpoint.
-         * Capture-only interfaces stay with Android. Returns null when the device has no such pair.
+         * Capture-only and MIDI interfaces are not claimed, but Android cannot use them until [close].
+         * Returns null when the device has no such pair.
          * Blocks: call it off the main thread.
          */
-        fun open(manager: UsbManager, device: UsbDevice): UsbHandoff? {
+        fun open(manager: UsbManager, device: UsbDevice, driverOf: (fd: Int, number: Int) -> String?): UsbHandoff? {
             val connection = manager.openDevice(device) ?: return null
             val interfaces = activeInterfaces(device, connection)
             val control = interfaces.filter { it.isAudio(SUBCLASS_CONTROL) }
@@ -98,7 +116,7 @@ class UsbHandoff private constructor(
                 }
                 claimed += iface
             }
-            return UsbHandoff(connection, interfaces, claimed)
+            return UsbHandoff(connection, interfaces, claimed, driverOf)
         }
 
         private const val SUBCLASS_CONTROL = 1

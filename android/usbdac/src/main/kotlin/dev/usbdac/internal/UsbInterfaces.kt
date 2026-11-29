@@ -29,8 +29,16 @@ internal data class InterfaceInfo(
         get() = interfaceClass == UsbConstants.USB_CLASS_AUDIO && interfaceSubclass == SUBCLASS_AUDIO_STREAMING
 }
 
-/** Which interface numbers the library needs claimed: AudioControl and playback AudioStreaming. */
-internal data class ClaimPlan(val controlIds: List<Int>, val streamingIds: List<Int>) {
+/**
+ * Which interface numbers the library needs claimed: AudioControl and playback AudioStreaming.
+ * [vendorPrimaryIds] are the vendor PCM interfaces among them that snd-usb-audio's quirks table
+ * binds as a card primary, so the hand-back treats them as it treats AudioControl ([planHandBack]).
+ */
+internal data class ClaimPlan(
+    val controlIds: List<Int>,
+    val streamingIds: List<Int>,
+    val vendorPrimaryIds: Set<Int> = emptySet(),
+) {
     /** Control first, then streaming, without repeats: the order they are claimed in. */
     val allIds: List<Int> get() = (controlIds + streamingIds).distinct()
 }
@@ -48,7 +56,7 @@ private fun isPioneerController(vendorId: Int, productId: Int): Boolean =
 
 private fun isProgrammedPioneerMixer(vendorId: Int, productId: Int): Boolean =
     (vendorId == 0x2b73 && productId in listOf(0x000a, 0x0034, 0x0013)) ||
-        (vendorId == 0x08e4 && productId in listOf(0x017f, 0x0163))
+        (vendorId == 0x08e4 && productId in listOf(0x017f, 0x0163, 0x0191)) // 0x0191: DDJ-SZ (CAP-V2)
 
 private fun vendorPcmInterfaceIds(vendorId: Int, productId: Int): List<Int>? = when {
     vendorId == 0x2b73 && productId in listOf(0x0017, 0x001b) || isPioneerController(vendorId, productId) || isProgrammedPioneerMixer(vendorId, productId) -> listOf(0)
@@ -74,7 +82,9 @@ internal fun planVendorPcmClaims(
         val input = vendorId != 0x0582 || id == 1
         if (alternates.none { it.alternateSetting == 1 && it.hasIsochronousOut == output && it.hasIsochronousIn == input }) return null
     }
-    return ClaimPlan(emptyList(), expected)
+    // LIFE2-4: each is the interface of a USB_DEVICE_VENDOR_SPEC row of the quirks table
+    // (quirks-table.h:20-26), which usb_audio_probe binds as a card primary (card.c:1303-1304).
+    return ClaimPlan(emptyList(), expected, vendorPrimaryIds = expected.toSet())
 }
 
 /**
@@ -237,6 +247,8 @@ internal class ClaimedInterfaces private constructor(
     /** Every interface (every alternate setting) of the configuration the claims were made in. */
     private val inventory: List<UsbInterface>,
     private val claimed: MutableList<UsbInterface>,
+    /** The claimed vendor PCM interfaces snd-usb-audio bound as a card primary ([ClaimPlan.vendorPrimaryIds]). */
+    private val vendorPrimaries: Set<Int> = emptySet(),
 ) {
     val ids: List<Int> get() = claimed.map { it.id }
 
@@ -285,7 +297,7 @@ internal class ClaimedInterfaces private constructor(
     }
 
     private fun handBackSteps(): List<HandBackStep> =
-        planHandBack(claimed.map { it.toInfo() }, inventory.map { it.toInfo() }) { id ->
+        planHandBack(claimed.map { it.toInfo() }, inventory.map { it.toInfo() }, vendorPrimaries) { id ->
             parseInterfaceDriver(Native.usbInterfaceDriver(connection.fileDescriptor, id))
         }
 
@@ -308,7 +320,7 @@ internal class ClaimedInterfaces private constructor(
             plan: ClaimPlan,
             deviceLabel: String,
         ): ClaimedInterfaces {
-            val claimed = ClaimedInterfaces(connection, interfaces, mutableListOf())
+            val claimed = ClaimedInterfaces(connection, interfaces, mutableListOf(), plan.vendorPrimaryIds)
             try {
                 for (id in plan.allIds) {
                     // Any alternate setting names the interface; alternate 0 is the one to reset to on release.
@@ -418,8 +430,19 @@ private fun InterfaceInfo.isCardSecondary(): Boolean =
  * released, so it is free when the reprobe runs. Another AudioControl interface of the same card
  * is detached as well: while it stays bound to the old instance, the reprobe refuses with "USB
  * device is in the shutdown state" (`card.c:963-968`, `usb_audio_probe`). Interfaces of other
- * classes (HID buttons, for example) are never touched. A session that claimed no AudioControl
- * interface did not tear the card down and gives back only what it claimed.
+ * classes (HID buttons, for example) are never touched.
+ *
+ * A vendor PCM session ([vendorPrimaries], from [planVendorPcmClaims]) claims no AudioControl
+ * interface but tears the card down all the same (LIFE2-4): its vendor interface is matched by a
+ * `USB_DEVICE_VENDOR_SPEC` row of the quirks table (`quirks-table.h:20-26`, included in
+ * `usb_audio_ids` at `card.c:1303-1304`), so `usb_audio_probe` bound it as a card primary, and
+ * the force claim ran `usb_audio_disconnect` on a real chip (`card.c:1132-1141`). Any other
+ * interface probed into that chip (a class AudioControl or MIDI function, another vendor
+ * interface) keeps it in the shutdown state, and the reprobe of the released vendor interface is
+ * refused (`card.c:964-968`). So those sessions run the same detach, over AudioControl, card
+ * secondaries and the other vendor-class interfaces, and their vendor interfaces are reset and
+ * released last, as AudioControl is. A session that claimed neither AudioControl nor a vendor
+ * PCM primary did not tear the card down and gives back only what it claimed.
  *
  * Android's force claim sends `USBDEVFS_DISCONNECT` after `EBUSY` whatever driver holds the
  * interface, another process's usbfs claim included. So an interface is detached only when
@@ -433,14 +456,27 @@ internal fun planHandBack(
     claimed: List<InterfaceInfo>,
     active: List<InterfaceInfo>,
     driverOf: (Int) -> InterfaceDriver,
+): List<HandBackStep> = planHandBack(claimed, active, emptySet(), driverOf)
+
+internal fun planHandBack(
+    claimed: List<InterfaceInfo>,
+    active: List<InterfaceInfo>,
+    vendorPrimaries: Set<Int>,
+    driverOf: (Int) -> InterfaceDriver,
 ): List<HandBackStep> {
-    val (ownControl, ownOther) = claimed.asReversed().partition { it.isAudioControl }
-    val steps = ownOther.flatMapTo(mutableListOf<HandBackStep>()) { info ->
+    fun handBack(info: InterfaceInfo) =
         listOfNotNull(HandBackStep.Reset(info.id).takeIf { info.resetsOnRelease() }, HandBackStep.Release(info.id))
-    }
-    if (ownControl.isNotEmpty()) {
+    val (ownPrimary, ownOther) = claimed.asReversed().partition { it.isAudioControl || it.id in vendorPrimaries }
+    val steps = ownOther.flatMapTo(mutableListOf<HandBackStep>(), ::handBack)
+    if (ownPrimary.isNotEmpty()) {
         val claimedIds = claimed.map { it.id }.toSet()
-        val others = active.filter { it.id !in claimedIds && (it.isAudioControl || it.isCardSecondary()) }
+        // LIFE2-4: a vendor PCM session tore down a quirks-table card, which may hold other
+        // vendor-class interfaces as well (quirks-table.h:20-26 matches on the vendor class).
+        val vendorSession = ownPrimary.any { it.id in vendorPrimaries }
+        val others = active.filter {
+            it.id !in claimedIds &&
+                (it.isAudioControl || it.isCardSecondary() || (vendorSession && it.interfaceClass == 0xff))
+        }
         val taken = mutableSetOf<Int>()
         for (id in others.map { it.id }.distinct()) {
             val skip = when (val driver = runCatching { driverOf(id) }.getOrElse { InterfaceDriver.Unknown(it.toString()) }) {
@@ -453,11 +489,11 @@ internal fun planHandBack(
             steps += skip?.let { HandBackStep.Skip(id, it) } ?: HandBackStep.Detach(id)
         }
         val secondaryIds = others.filter { it.isCardSecondary() }.map { it.id }.distinct()
-        val controlIds = others.filter { it.isAudioControl }.map { it.id }.distinct().filterNot { it in secondaryIds }
+        val primaryIds = others.map { it.id }.distinct().filterNot { it in secondaryIds }
         secondaryIds.filter { it in taken }.mapTo(steps) { HandBackStep.ReleaseDetached(it) }
-        controlIds.filter { it in taken }.mapTo(steps) { HandBackStep.ReleaseDetached(it) }
+        primaryIds.filter { it in taken }.mapTo(steps) { HandBackStep.ReleaseDetached(it) }
     }
-    ownControl.mapTo(steps) { HandBackStep.Release(it.id) }
+    ownPrimary.flatMapTo(steps, ::handBack)
     return steps
 }
 

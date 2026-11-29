@@ -272,8 +272,21 @@ AudioControl interfaces are included because the probe refuses a device
 whose old card is still held by one of them (`card.c:963-968`, "USB device
 is in the shutdown state"). A failed detach is skipped and is not an
 error. A detached interface that cannot be released is reported like any
-other release failure. Interfaces of other classes are never touched, and
-a session that claimed no AudioControl gives back only its own claims.
+other release failure. Interfaces of other classes are never touched.
+
+A vendor PCM session (Pioneer, Roland; fenced in this release) claims no
+AudioControl but tears the card down all the same (LIFE2-4): its vendor
+interface matches a `USB_DEVICE_VENDOR_SPEC` row of the quirks table
+(`quirks-table.h:20-26`, in `usb_audio_ids` at `card.c:1303-1304`), so the
+probe bound it as a card primary, and the force claim ran
+`usb_audio_disconnect` on it (`card.c:1132-1141`). Another interface of the
+same chip would then keep it in the shutdown state and the reprobe of the
+vendor interface would be refused (`card.c:964-968`). Such a session runs
+the same GETDRIVER-gated detach, over AudioControl, card secondaries and
+the other vendor-class interfaces, and releases its vendor interfaces
+last. A session that claimed neither AudioControl nor a vendor PCM
+interface gives back only its own claims. The topology of the affected
+controllers is not verified on hardware.
 
 The kernel side is read in the pinned source. The usbfs and AOSP side is
 not in `references/`. AOSP's `android_hardware_UsbDeviceConnection.cpp`
@@ -818,6 +831,20 @@ The playback volume route of a stream is one Feature Unit per path from its USB 
 Select UAC3 from the interface protocol and the Audio Interface Association profile. Keep explicit protocol dispatch in class parsers and control addressing. BADD is a separate configuration/profile contract with inferred topology and a fixed 48 kHz stream profile. Match the documented endpoint direction, sync and packet capacity before inferring width and channels. Full ADC3 requires parsing its 64-bit format mask and fetching bounded High Capability descriptor bodies by cluster ID through the AudioControl interface. Validate declared lengths and IDs on both reads and derive channel order from cluster segments. Inspect existing mixed-configuration Android ownership before any SET_CONFIGURATION. Recompute claims and capabilities if configuration changes. UAC3 (2019 errata) §3.3 requires the first configuration descriptor (index 0) of a compliant device to contain an ADC 1.0 or 2.0 compliant Audio Interface Association. The Kotlin SDK's fallback to it is opt-in and playback-only: `UsbDac.openPlaybackForRequest` with `PlaybackConfigurationFallback.LEGACY_FIRST_IF_DESCRIPTOR_INCOMPATIBLE` (default `DISABLED`) selects the first configuration only when complete descriptors prove that the active full-UAC3 configuration cannot carry the exact request. It does not fire when the native UAC3 path refuses for any other reason, an explicit configuration ID wins, and a failed fallback keeps its USB resources until the explicit hand-back. [USB-IF ADC3 via IEC 62680-1-5](https://www.iteh.eu/catalog/standards/clc/777313ac-7790-430c-8e99-17c611c46dd2/en-iec-62680-1-5-2019), [USB-IF BADD via IEC 62680-1-6](https://cdn.standards.iteh.ai/samples/102576/dceddfdc0b3e48879b48480be81b1805/IEC-62680-1-6-2019.pdf), [ALSA ADC3 stream parsing](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/stream.c#L872-L1099)
 
 Track the power domain associated with each active entity and reference-count shared domains. Bring a stopped domain to D0, honor specified recovery time, then verify control and streaming state. Keep it awake while a stream or active control holds it. Shut down after the final owner and after retiring transfers, including abort and device hand-back. Preserve UAC1/UAC2 paths through existing CI and verify actual Android configuration and power transitions before stating hardware coverage. [ALSA UAC3 declarations](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/include/linux/usb/audio-v3.h), [ALSA power-domain control](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/power.c)
+
+Optional or off-path ADC3 metadata does not refuse a stream (CAP-U3), as
+it does not on Linux. A Power Domain descriptor that does not parse is
+skipped and an entity listed by two domains stays with the first, as
+`snd_usb_find_power_domain` does (`power.c` 28-46). A cluster needs no End
+segment (an Information segment or the end of the descriptor closes a
+channel block), a reserved segment type is skipped by its `wLength`, and a
+longer Information, Ambisonic or description segment keeps its defined
+fields (`stream.c` 345-365, `convert_chmap_v3`). Reserved or
+contradictory Clock Source `bmAttributes` bits are kept as described,
+since nothing acts on them (`clock.c` 205 reads D1..0 of UAC2 only). What
+the stream itself needs still refuses: a cluster whose channel blocks do
+not add up to `bNrChannels`, a channel block without an identity, or a
+truncated segment.
 
 ### Full ADC3 alternate sample-rate limits
 
@@ -1381,6 +1408,22 @@ policy, since they cannot make a working device fail and the skipped read-back
 leaves the stream rate-unverified. Every other flag still applies only under
 `QuirkPolicy::SourceBacked`. The tier of each flag is decided in
 `AlsaQuirkFlag::applies_under` ([source-backed compatibility](../sdk/source-backed-quirks.md)).
+
+The in-stream status monitor (`transport/audio_status.rs`) keeps the
+`CTL_MSG_DELAY*` gap too (LIFE2-3), but cannot sleep it the way
+`snd_usb_ctl_msg_quirk` does (`quirks.c` 2221-2236): it runs on the USB
+event owner, whose bus queue is 16 ms deep, so a 20 ms sleep would starve
+the isochronous stream. On a delay row it sends at most one class request
+per poll and none before the gap after the previous reply has passed, and
+each request's deadline is the 50 ms verification budget plus one gap per
+request sent before it. A notification is checked over as many polls as it
+has reads and is rearmed when the check finishes; a revalidation spaces its
+reads the same way. Arming an endpoint fault control, before the endpoint's
+first data submission, waits the gap out between reads. The gap is per
+status monitor: a class request sent from another thread (volume, for
+example) sleeps its own gap after its reply but does not hold the monitor
+back. Linux sends no request at all on these notifications, so the monitor
+still sends more than Linux does.
 
 ### Owned ADC3 routing wake
 
