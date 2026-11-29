@@ -2966,12 +2966,18 @@ pub(super) fn select_standalone_adc3_capture(
         }
         claimed.set_alternate_setting(alt.interface_number(), 0)?;
         let frequency = if let Some(clock) = &pair.1.clock {
-            let mut bytes = [0; 4];
-            read_exact(&claimed.handle, pair.1.control, clock.id, 1, 1, &mut bytes)?;
-            let original = u32::from_le_bytes(bytes);
-            if original == 0 {
-                continue;
-            }
+            // C: an unreadable original is admitted only by the host's
+            // opt-outs (`adc3_original_frequency`); otherwise this route is
+            // passed over, as a zero reading always was.
+            let original = match adc3_original_frequency(
+                clock.id,
+                read_adc3_frequency(&claimed.handle, pair.1.control, clock.id),
+                adc3_unknown_original_admitted(&pair.1),
+            ) {
+                Ok(original) => original,
+                Err(Adc3ClockFailure::Frequency(None)) => continue,
+                Err(failure) => return Err(failure.to_string()),
+            };
             Some(FrequencySnapshot {
                 source: clock.id,
                 original,
@@ -3223,7 +3229,7 @@ pub(super) fn verify_adc3_capture_activation(
         .map_err(|error| error.to_string())
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum Adc3ClockFailure {
     Other(String),
     DeviceLost,
@@ -3847,8 +3853,46 @@ impl ClockPlanIo for Adc3LeaseClockIo<'_> {
 #[derive(Clone, Copy)]
 struct FrequencySnapshot {
     source: u8,
-    original: u32,
+    /// The rate before the transaction; `None` when it could not be read and
+    /// the host's opt-outs admitted that ([`adc3_original_frequency`]): there
+    /// is nothing to hand back and no drift to check.
+    original: Option<u32>,
     target: u32,
+}
+
+/// The rate of a UAC3 source before this transaction programs it, for its
+/// hand-back and drift check (whole-Low-wave review, C).
+///
+/// Linux takes UAC3 through UAC2's `set_sample_rate_v2v3`, which only warns
+/// on a failed or zero GET_CUR (references/linux/sound/usb/clock.c:542-546,
+/// 698-720) and goes on to SET the rate (clock.c:654-660). Where `admitted`
+/// (the host's read-back opt-outs, `clock::capture_unverified_rate_admitted`,
+/// as for UAC2 capture since CAP2-2), an unusable reading gives `Ok(None)`:
+/// the transaction runs without an original to hand back or drift-check, and
+/// the gate decides on the read-back after the SET. Without the opt-outs it
+/// is `Err(Frequency(None))`, which each caller refuses as before. A lost
+/// device and other failures pass through.
+fn adc3_original_frequency(
+    source: u8,
+    reading: Result<u32, Adc3ClockFailure>,
+    admitted: bool,
+) -> Result<Option<u32>, Adc3ClockFailure> {
+    match reading {
+        Ok(rate) => Ok(Some(rate)),
+        Err(Adc3ClockFailure::Frequency(None)) if admitted => {
+            log_warn!(
+                "[USB] ADC3 clock source {source} rate cannot be read before programming; continuing without an original to hand back, rate-unverified unless the read-back after the SET is exact"
+            );
+            Ok(None)
+        }
+        Err(failure) => Err(failure),
+    }
+}
+
+/// Whether the host's opt-outs admit running a transaction on `route`'s
+/// source without a readable original (never for a multiplied clock).
+fn adc3_unknown_original_admitted(route: &Adc3Route) -> bool {
+    clock::capture_unverified_rate_admitted(adc3_source_path(route, false).multiplied)
 }
 trait Adc3FrequencyIo {
     fn read_frequency(&mut self, source: u8) -> Result<u32, String>;
@@ -3893,18 +3937,24 @@ fn restore_adc3_frequency(
     io: &mut impl Adc3FrequencyIo,
     saved: FrequencySnapshot,
 ) -> Result<(), String> {
-    if saved.original == saved.target {
+    let Some(original) = saved.original else {
+        // C (as CAP2-2): the original could not be read, so there is nothing
+        // to hand back and no drift to compare; the source keeps the rate the
+        // transaction set, as Linux never restores a rate.
+        return Ok(());
+    };
+    if original == saved.target {
         return Ok(());
     }
     let current = io.read_frequency(saved.source)?;
-    if current == saved.original {
+    if current == original {
         return Ok(());
     }
     if current != saved.target {
         return Err("ADC3 source frequency drifted; preserving external change".into());
     }
-    io.write_frequency(saved.source, saved.original)?;
-    if io.read_frequency(saved.source)? != saved.original {
+    io.write_frequency(saved.source, original)?;
+    if io.read_frequency(saved.source)? != original {
         return Err("ADC3 source frequency rollback did not verify".into());
     }
     Ok(())
@@ -4469,12 +4519,15 @@ pub(super) fn apply_adc3_clock_plan(
         1,
         &mut current,
     )?;
+    // A selector transaction keeps a readable original: it hands back every
+    // affected source, and its context already read each one
+    // (`adc3_clock_context`).
     let frequency = FrequencySnapshot {
         source: plan.source_id,
-        original: u32::from_le_bytes(current),
+        original: Some(u32::from_le_bytes(current)),
         target: route.source_rate(rate)?,
     };
-    if frequency.original == 0 {
+    if frequency.original == Some(0) {
         return Err("ADC3 source frequency snapshot is zero".into());
     }
     verify_adc3_route_ratios(route, |entity, selector, bytes| {
@@ -4679,19 +4732,33 @@ pub(super) fn negotiate_adc3_clock(
         apply_adc3_clock_plan(claimed, &route, rate)?;
         return adc3_live_alternate(claimed, route, candidate.usb_speed, rate);
     }
+    // C: an unreadable original is admitted only by the host's opt-outs
+    // (`adc3_original_frequency`); otherwise the current route fails and the
+    // alternatives are tried, as a zero reading always did.
+    let mut unreadable = false;
     let current_frequency = if let Some(source) = route.clock.as_ref() {
-        let mut bytes = [0; 4];
-        read_exact(&claimed.handle, route.control, source.id, 1, 1, &mut bytes)?;
+        let original = match adc3_original_frequency(
+            source.id,
+            read_adc3_frequency(&claimed.handle, route.control, source.id),
+            adc3_unknown_original_admitted(&route),
+        ) {
+            Ok(original) => original,
+            Err(Adc3ClockFailure::Frequency(None)) => {
+                unreadable = true;
+                None
+            }
+            Err(failure) => return Err(failure.to_string()),
+        };
         Some(FrequencySnapshot {
             source: source.id,
-            original: u32::from_le_bytes(bytes),
+            original,
             target: route.source_rate(rate)?,
         })
     } else {
         None
     };
-    let current_result = if current_frequency.is_some_and(|f| f.original == 0) {
-        Err("ADC3 current source frequency is zero".into())
+    let current_result = if unreadable {
+        Err("ADC3 current source frequency cannot be read; the host has not opted out of a verified read-back".into())
     } else {
         configure_adc3(&claimed.handle, &route, rate)
     };
@@ -4699,7 +4766,7 @@ pub(super) fn negotiate_adc3_clock(
         Ok(()) => {
             let result = adc3_live_alternate(claimed, route.clone(), candidate.usb_speed, rate);
             if let Err(error) = &result {
-                if let Some(frequency) = current_frequency.filter(|f| f.original != 0) {
+                if let Some(frequency) = current_frequency.filter(|f| f.original.is_some()) {
                     if let Err(restore) =
                         verify_adc3_rate_route(&claimed.handle, &route).and_then(|()| {
                             restore_adc3_frequency(
@@ -4723,7 +4790,7 @@ pub(super) fn negotiate_adc3_clock(
         }
         Err(error) => error,
     };
-    if let Some(frequency) = current_frequency.filter(|f| f.original != 0) {
+    if let Some(frequency) = current_frequency.filter(|f| f.original.is_some()) {
         if let Err(error) = verify_adc3_rate_route(&claimed.handle, &route).and_then(|()| {
             restore_adc3_frequency(
                 &mut Adc3LeaseClockIo {
@@ -7297,7 +7364,7 @@ mod alternate_frequency_tests {
     fn snapshot() -> FrequencySnapshot {
         FrequencySnapshot {
             source: 9,
-            original: 48000,
+            original: Some(48000),
             target: 96000,
         }
     }
@@ -7313,6 +7380,42 @@ mod alternate_frequency_tests {
         assert_eq!(io.writes, vec![48000]);
         restore_adc3_frequency(&mut io, snapshot()).unwrap();
         assert_eq!(io.writes, vec![48000]);
+    }
+    // Whole-Low-wave review, C: a UAC3 source whose rate cannot be read
+    // before programming runs, under the host's opt-outs, without an original
+    // (as UAC2 capture does since CAP2-2, `clock::capture_source_original`):
+    // nothing to hand back, no drift to check, the source keeps the rate the
+    // transaction set, as Linux never restores a rate. Without the opt-outs
+    // it refuses.
+    #[test]
+    fn an_unreadable_original_is_admitted_only_by_the_opt_outs_and_never_handed_back() {
+        assert_eq!(
+            adc3_original_frequency(9, Ok(48_000), false),
+            Ok(Some(48_000))
+        );
+        assert_eq!(
+            adc3_original_frequency(9, Err(Adc3ClockFailure::Frequency(None)), true),
+            Ok(None)
+        );
+        assert!(matches!(
+            adc3_original_frequency(9, Err(Adc3ClockFailure::Frequency(None)), false),
+            Err(Adc3ClockFailure::Frequency(None))
+        ));
+        assert!(matches!(
+            adc3_original_frequency(9, Err(Adc3ClockFailure::DeviceLost), true),
+            Err(Adc3ClockFailure::DeviceLost)
+        ));
+        let mut io = Frequency {
+            current: 96000,
+            writes: vec![],
+            failed_readback: false,
+        };
+        let unknown = FrequencySnapshot {
+            original: None,
+            ..snapshot()
+        };
+        restore_adc3_frequency(&mut io, unknown).unwrap();
+        assert!(io.writes.is_empty(), "an unknown original is never written");
     }
     #[test]
     fn external_frequency_drift_is_preserved_and_failed_readback_is_reported() {
@@ -7382,7 +7485,7 @@ mod multi_interface_clock_tests {
     fn frequency() -> FrequencySnapshot {
         FrequencySnapshot {
             source: 9,
-            original: 48_000,
+            original: Some(48_000),
             target: 96_000,
         }
     }
