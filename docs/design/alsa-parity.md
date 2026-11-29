@@ -738,6 +738,20 @@ Select UAC3 from the interface protocol and the Audio Interface Association prof
 
 Track the power domain associated with each active entity and reference-count shared domains. Bring a stopped domain to D0, honor specified recovery time, then verify control and streaming state. Keep it awake while a stream or active control holds it. Shut down after the final owner and after retiring transfers, including abort and device hand-back. Preserve UAC1/UAC2 paths through existing CI and verify actual Android configuration and power transitions before stating hardware coverage. [ALSA UAC3 declarations](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/include/linux/usb/audio-v3.h), [ALSA power-domain control](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/power.c)
 
+Optional or off-path ADC3 metadata does not refuse a stream (CAP-U3), as
+it does not on Linux. A Power Domain descriptor that does not parse is
+skipped and an entity listed by two domains stays with the first, as
+`snd_usb_find_power_domain` does (`power.c` 28-46). A cluster needs no End
+segment (an Information segment or the end of the descriptor closes a
+channel block), a reserved segment type is skipped by its `wLength`, and a
+longer Information, Ambisonic or description segment keeps its defined
+fields (`stream.c` 345-365, `convert_chmap_v3`). Reserved or
+contradictory Clock Source `bmAttributes` bits are kept as described,
+since nothing acts on them (`clock.c` 205 reads D1..0 of UAC2 only). What
+the stream itself needs still refuses: a cluster whose channel blocks do
+not add up to `bNrChannels`, a channel block without an identity, or a
+truncated segment.
+
 ### Full ADC3 alternate sample-rate limits
 
 An AS Valid Frequency Range descriptor limits one streaming alternate

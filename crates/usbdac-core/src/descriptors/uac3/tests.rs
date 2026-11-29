@@ -102,16 +102,38 @@ fn malformed_channel_blocks_fail_without_partial_layout() {
     for segments in [
         vec![0, 0, 0x20],                                              // zero progress
         vec![255, 255, 0x20],                                          // oversized
-        vec![6, 0, 0x20, 1, 1, 0],                                     // no end
         vec![3, 0, 0xff],                                              // identity absent
         vec![6, 0, 0x20, 1, 1, 0, 7, 0, 0x21, 0, 0, 0, 0, 3, 0, 0xff], // two identities
         vec![6, 0, 0x20, 1, 1, 0, 3, 0, 0xff, 5, 0, 0x22, 0, 0], // trailing unterminated block
-        vec![5, 0, 1, 0, 0, 6, 0, 0x20, 1, 1, 0, 3, 0, 0xff],    // unterminated common
+        vec![5, 0, 0x20, 1, 1, 3, 0, 0xff],                      // short information
     ] {
         assert!(decode(&cluster(1, &segments)).is_err(), "{segments:?}");
     }
     assert!(decode(&cluster(2, &[6, 0, 0x20, 1, 1, 0, 3, 0, 0xff])).is_err());
     assert!(decode(&cluster(0, &[3, 0, 0xff])).is_err());
+}
+// CAP-U3: Linux reads a cluster leniently (stream.c:345-361, convert_chmap_v3):
+// no End segment is needed, a reserved segment is skipped and a longer
+// Information segment keeps its defined fields.
+#[test]
+fn sloppy_optional_cluster_segments_keep_the_channels() {
+    let expected = decode(&cluster(1, &[6, 0, 0x20, 1, 1, 0, 3, 0, 0xff])).unwrap();
+    for segments in [
+        vec![6, 0, 0x20, 1, 1, 0],                            // no end
+        vec![5, 0, 1, 0, 0, 6, 0, 0x20, 1, 1, 0, 3, 0, 0xff], // unterminated common
+        vec![6, 0, 0x20, 1, 1, 0, 4, 0, 0x30, 9, 3, 0, 0xff], // reserved segment type
+        vec![4, 0, 0x40, 9, 6, 0, 0x20, 1, 1, 0, 3, 0, 0xff], // reserved before identity
+        vec![8, 0, 0x20, 1, 1, 0, 7, 7, 3, 0, 0xff],          // longer information
+    ] {
+        assert_eq!(
+            decode(&cluster(1, &segments)),
+            Ok(expected.clone()),
+            "{segments:?}"
+        );
+    }
+    // Two channels without End segments.
+    let two = decode(&cluster(2, &[6, 0, 0x20, 1, 2, 0, 6, 0, 0x20, 1, 3, 0])).unwrap();
+    assert_eq!(two.channels.len(), 2);
 }
 #[test]
 fn adc3_entities_keep_control_and_string_widths_and_clock_semantics() {
@@ -144,7 +166,13 @@ fn adc3_entities_keep_control_and_string_widths_and_clock_semantics() {
         (10, 0x8000_0005, 0x1234)
     );
     assert!(parse_clock_selector(&[11, 0x24, 0x0c, 10, 0, 0, 0, 0, 0, 0, 0]).is_err());
-    assert!(parse_clock_source(&[12, 0x24, 0x0b, 9, 2, 7, 0, 0, 0, 0, 0, 0]).is_err());
+    // CAP-U3: reserved or contradictory bmAttributes do not refuse the source.
+    for attributes in [2, 0xfd] {
+        let source =
+            parse_clock_source(&[12, 0x24, 0x0b, 9, attributes, 7, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(source.attributes, attributes);
+    }
+    assert!(parse_clock_source(&[12, 0x24, 0x0b, 0, 1, 7, 0, 0, 0, 0, 0, 0]).is_err());
 }
 #[test]
 fn power_domain_members_and_recovery_are_bounded() {
