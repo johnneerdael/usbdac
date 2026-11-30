@@ -15,7 +15,10 @@ The shared USB Audio implementation now includes UAC3 and BADD, PCM capture
 and duplex, channel layouts, verified clock selection and restoration, and
 standard routing controls. Native DSD uses standard UAC3 packing or a
 resolved legacy layout; DoP capability reports
-a feasible PCM carrier. See the [implementation ledger](https://github.com/johnneerdael/android-usbdac/blob/main/docs/design/alsa-parity.md),
+a feasible PCM carrier. The UAC3 path, BADD profile synthesis and implicit
+feedback are described together in [UAC3, BADD and implicit feedback](passage-dac-uac3.md),
+including the Apple USB-C adapter case and how to test without a UAC3 device.
+See the [implementation ledger](https://github.com/johnneerdael/android-usbdac/blob/main/docs/design/alsa-parity.md),
 [release validation scope](evidence.md#release-validation-scope) and
 [device compatibility candidates](https://github.com/johnneerdael/android-usbdac/blob/main/docs/design/device-compatibility-candidates.md).
 For support captures, use the [USB playback report guide](support-diagnostics.md).
@@ -29,6 +32,7 @@ For support captures, use the [USB playback report guide](support-diagnostics.md
 | Add bit-perfect USB output to a player | [The integration guide](integration.md), then [getting started](getting-started.md) |
 | Apply AutoEq headphone correction or a user profile | [Passage Profiles](passage-profiles.md) |
 | Understand why it behaves as it does, and what the other open-source drivers do differently | [Design decisions](decisions.md), [the drivers studied](drivers.md) |
+| Understand the UAC3, BADD and implicit-feedback paths, or test them without a UAC3 device | [UAC3, BADD and implicit feedback](passage-dac-uac3.md) |
 | See what is proven and what is not | [Hardware validation](hardware.md), [evidence and status](evidence.md) |
 | Test a DAC yourself | [DAC Validator](validator.md) |
 | Learn how the code is organised | [Architecture](architecture.md), and [USB audio in a page](usb-audio-primer.md) if the terms are new |
