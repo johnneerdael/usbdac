@@ -36,15 +36,18 @@ pub enum BitPerfectBlocker {
     /// An asynchronous endpoint without a feedback endpoint, streamed at the
     /// nominal rate because `DacConfig::allow_unsynchronized_async` is on.
     UnsynchronizedAsync,
-    /// The wire payload audit has not seen real audio (yet), or lost it.
+    /// Explicit feedback has not locked yet, or stopped delivering valid rate
+    /// reports. The stream keeps playing at the last valid rate (nominal
+    /// before the first report) and locks again when reports return.
     FeedbackUnlocked,
+    /// The wire payload audit has not seen real audio (yet), or lost it.
     PayloadUnverified,
 }
 
 impl BitPerfectBlocker {
     /// Stable identifier: `no_stream`, `lost_frames`, `format_changed`,
     /// `clock_unverified`, `software_gain`, `unsynchronized_async`,
-    /// `payload_unverified`.
+    /// `feedback_unlocked`, `payload_unverified`.
     pub fn code(self) -> &'static str {
         match self {
             Self::NoStream => "no_stream",
@@ -68,7 +71,9 @@ impl BitPerfectBlocker {
             Self::UnsynchronizedAsync => {
                 "asynchronous endpoint without feedback, host-paced at the nominal rate"
             }
-            Self::FeedbackUnlocked => "feedback pacing has not locked",
+            Self::FeedbackUnlocked => {
+                "feedback pacing not locked: no recent valid rate report from the DAC"
+            }
             Self::PayloadUnverified => "wire payload audit failed",
         }
     }

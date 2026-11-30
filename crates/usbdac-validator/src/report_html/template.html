@@ -408,7 +408,7 @@
         <section id="playback">
           <div class="section-head">
             <h2>Playback checks</h2>
-            <span>Exact delivery, admission and converted playback</span>
+            <span>Exact delivery, admission, converted playback and Passage Profiles</span>
           </div>
           <div class="tools">
             <label class="sr" for="case-search">Search playback checks</label
@@ -421,6 +421,7 @@
               <option value="all">All checks</option>
               <option value="pass">Passed</option>
               <option value="fail">Failed or incomplete</option>
+              <option value="profiles">Passage Profiles</option>
             </select>
           </div>
           <div id="cases" class="card rows"></div>
@@ -431,6 +432,20 @@
             <span>Per-playback transport evidence</span>
           </div>
           <div id="clock-rows" class="card rows"></div>
+        </section>
+        <section id="probes">
+          <div class="section-head">
+            <h2>Device probes after failures</h2>
+            <span>What the DAC answered when asked directly</span>
+          </div>
+          <div id="probe-rows" class="card rows"></div>
+        </section>
+        <section id="recoveries">
+          <div class="section-head">
+            <h2>Device recoveries</h2>
+            <span>When the DAC stopped responding and how the run got it back</span>
+          </div>
+          <div id="recovery-rows" class="card rows"></div>
         </section>
         <section id="cleanup">
           <div class="section-head">
@@ -738,6 +753,56 @@
           id: "fallback-" + i,
         }),
       );
+      const profileNames = {
+        eq_apply: "Passage Profiles · EQ applied",
+        live_change: "Passage Profiles · profile changes while playing",
+        bypass: "Passage Profiles · switched off returns bit-perfect",
+        all: "Passage Profiles",
+      };
+      function profileSummary(v) {
+        const dsp = obj(v.dsp), parts = [];
+        if (v.status === "not_applicable") return "Not applicable · " + (v.reason || "");
+        if (v.error) parts.push(v.error);
+        if (v.case === "eq_apply") {
+          const g = obj(v.gain_at_tone_db);
+          if (typeof g.measured === "number" && typeof g.designed === "number")
+            parts.push("tone " + g.measured.toFixed(3) + " dB, design " + g.designed.toFixed(3) + " dB");
+        }
+        if (v.case === "live_change") {
+          if (typeof v.handovers === "number") parts.push(v.handovers + " hand-overs, " + v.bands + " bands");
+          if (typeof v.worst_excess_db === "number")
+            parts.push("worst " + v.worst_excess_db.toFixed(1) + " dB above settled, above 2 kHz");
+          const handover = arr(v.handover_chunk_us);
+          if (handover.length) parts.push("slowest hand-over chunk " + Math.max(...handover) + " µs");
+        }
+        if (v.case === "bypass" && typeof v.bit_exact_frames_after_fade === "number")
+          parts.push(v.bit_exact_frames_after_fade + " frames bit-exact after the fade");
+        if (typeof dsp.load === "number") parts.push("DSP load " + (dsp.load * 100).toFixed(1) + "%");
+        const failed = Object.entries(obj(v.checks)).filter(([, ok]) => ok !== true).map(([k]) => k);
+        if (failed.length) parts.push("failed: " + failed.join(", "));
+        return parts.join(" · ");
+      }
+      arr(report.profile_results)
+        .map(obj)
+        .forEach((v, i) =>
+          items.push({
+            kind: "profiles",
+            title: (profileNames[v.case] || "Passage Profiles") + (v.request ? " · " + requestLabel(v.request) : ""),
+            search: "passage profiles " + String(v.case || "") + " " + String(v.request || ""),
+            sub: profileSummary(v),
+            v,
+            verdict: v.status === "passed_usb" ? "PASS" : v.status === "not_applicable" ? "N/A" : "FAIL",
+            id: "profiles-" + i,
+          }),
+        );
+      for (const item of items) {
+        const first = obj(item.kind === "exact" || item.kind === "admission"
+          ? obj(item.v.evidence).first_attempt
+          : item.v.first_attempt);
+        if (Object.keys(first).length)
+          item.sub += " · retried after the DAC stopped responding (first attempt " +
+            (first.status || "failed") + ")";
+      }
       let unmatched = 0;
       for (const item of items.filter(
         (x) => x.kind === "admission" && x.verdict === "PASS",
@@ -788,7 +853,8 @@
           }),
         );
       const pass = items.filter((x) => x.verdict === "PASS").length,
-        incomplete = items.length - pass;
+        notApplicable = items.filter((x) => x.verdict === "N/A").length,
+        incomplete = items.length - pass - notApplicable;
       const timeline = arr(data.timeline)
           .map((v) => ({ source: "timeline", v }))
           .concat(
@@ -871,6 +937,7 @@
         unmatched === 0 &&
         report.cancelled !== true &&
         !report.termination_reason &&
+        arr(report.recoveries).length === 0 &&
         !report.error &&
         data.warnings.length === 0;
       $("overall").textContent = complete ? "PASS" : "FAIL";
@@ -1207,6 +1274,59 @@
         $("cleanup-rows").append(
           el("div", "No teardown record was captured.", "empty"),
         );
+      function probePart(label, value, show) {
+        const v = obj(value);
+        if (!Object.keys(v).length) return null;
+        const time = typeof v.elapsed_us === "number" ? " in " + (v.elapsed_us / 1000).toFixed(1) + " ms" : "";
+        return "error" in v ? label + " failed" + time + " (" + v.error + ")" : label + " " + show(v.ok) + time;
+      }
+      const failureProbes = arr(report.failure_probes).map(obj);
+      for (const p of failureProbes) {
+        const pr = obj(p.probe);
+        const parts = pr.probe_error
+          ? ["probe refused: " + pr.probe_error]
+          : [
+              probePart("USB status", pr.device_status, (s) => "0x" + Number(s).toString(16)),
+              probePart("descriptor", pr.device_descriptor_hex, () => "read"),
+              probePart("clock", pr.clock_sample_rate_hz, (r) => r + " Hz"),
+              probePart("clock valid", pr.clock_valid, (b) => (b ? "yes" : "no")),
+            ].filter(Boolean);
+        row(
+          $("probe-rows"),
+          "After " + (p.phase || "a failure") + " · " + requestLabel(p.request || ""),
+          parts.join(" · "),
+          p,
+          null,
+        );
+      }
+      if (!failureProbes.length)
+        $("probe-rows").append(el("div", "No failure needed a device probe.", "empty"));
+      const recoveryText = {
+        recovered_in_place: "answered again after waiting",
+        reconnected: "reconnected after a replug",
+        device_unresponsive: "did not recover; the run stopped",
+      };
+      const recoveries = arr(report.recoveries).map(obj);
+      for (const r of recoveries) {
+        const parts = [
+          recoveryText[r.outcome] || String(r.outcome || "unknown"),
+          r.close_failed ? "the stream did not close" : null,
+          typeof r.retirement_wait_ms === "number"
+            ? "retirement " + (r.retired ? "finished" : "not finished") + " after " +
+              (r.retirement_wait_ms / 1000).toFixed(1) + " s"
+            : null,
+          arr(r.probes).length + " device probe" + (arr(r.probes).length === 1 ? "" : "s"),
+        ].filter(Boolean);
+        row(
+          $("recovery-rows"),
+          "After " + (r.phase || "a case") + " · " + requestLabel(r.request || ""),
+          parts.join(" · "),
+          r,
+          r.outcome === "device_unresponsive" ? "FAIL" : "RECOVERED",
+        );
+      }
+      if (!recoveries.length)
+        $("recovery-rows").append(el("div", "The DAC kept responding; no recovery was needed.", "empty"));
       let limit = 100;
       function renderLogs() {
         const q = $("log-search").value.toLowerCase(),

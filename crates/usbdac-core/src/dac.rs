@@ -676,6 +676,26 @@ impl Dac {
         Some(stats.feedback_trace.as_ref()?.snapshot(format, explicit))
     }
 
+    /// Asks the device directly, for a support report after a failure:
+    /// whether it answers USB at all (GET_STATUS and its device descriptor)
+    /// and, given the format that was playing, its clock's current rate and
+    /// validity. Every request has a short timeout and is timed, so a device
+    /// that stopped answering shows up as timeouts rather than a hang. It
+    /// changes nothing on the device. Without `format`, the last stream with a
+    /// feedback trace (see [`Self::feedback_trace`]) is used, if any. Fails with
+    /// [`Error::InvalidState`] while a stream is open.
+    pub fn probe(&self, format: Option<&StreamFormat>) -> Result<crate::DeviceProbe> {
+        let _scope = self.shared.enter()?;
+        let last = self
+            .shared
+            .last_feedback_stream
+            .lock()
+            .as_ref()
+            .map(|(format, _)| format.clone());
+        let _control = self.shared.control_guard.lock();
+        transport::api::probe(format.or(last.as_ref()))
+    }
+
     /// What the DAC offers, from the descriptors scanned at open.
     pub fn capabilities(&self) -> Result<Capabilities> {
         let _scope = self.shared.enter()?;

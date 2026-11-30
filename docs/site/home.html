@@ -31,6 +31,31 @@
   </section>
 
   <div class="section-head">
+    <div><p class="eyebrow">The hard half</p><h2>Most Android USB stacks stop at UAC2. This one does not.</h2></div>
+    <p>A consumer dongle is the easy case. A UAC3 function, a BADD headset or an interface with no feedback endpoint is where most userspace drivers refuse the device.</p>
+  </div>
+  <div class="cards">
+    <a class="card" href="passage-dac-uac3.html">
+      <p class="eyebrow">UAC3 and BADD</p>
+      <h3>Open the device, not just the descriptor.</h3>
+      <p>BADD profile synthesis for 0x20&ndash;0x26, Cluster Descriptors over High Capability requests, 32-bit controls and D0/D1/D2 power domains with wake and hand-back.</p>
+      <div class="foot"><span class="links"><span>How the UAC3 path works</span></span><span class="arrow" aria-hidden="true">&rarr;</span></div>
+    </a>
+    <a class="card" href="passage-dac-uac3.html#implicit-feedback">
+      <p class="eyebrow">Implicit feedback</p>
+      <h3>Pace from the input stream.</h3>
+      <p>When an asynchronous device has no feedback endpoint, usbdac derives playback timing from a shared-clock UAC2 or UAC3 IN stream and reports a typed fault when timing cannot be trusted.</p>
+      <div class="foot"><span class="links"><span>Clock and pacing</span></span><span class="arrow" aria-hidden="true">&rarr;</span></div>
+    </a>
+    <a class="card" href="passage-dac-uac3.html#apple-dongle">
+      <p class="eyebrow">The Apple dongle</p>
+      <h3>Cheap, good, and quiet on Android.</h3>
+      <p>Its hardware volume defaults to &minus;20&nbsp;dB and Android never raises it. usbdac drives the DAC's own volume and reads the full UAC3 function instead of leaving it at a quarter of its output.</p>
+      <div class="foot"><span class="links"><span>Why it is quiet, and the fix</span></span><span class="arrow" aria-hidden="true">&rarr;</span></div>
+    </a>
+  </div>
+
+  <div class="section-head">
     <div><p class="eyebrow">On-device evidence</p><h2>See the measurements. Run them yourself.</h2></div>
     <p>Every row comes from a validator run on one physical DAC, with the device, the exact format and the transfer counters kept together.</p>
   </div>

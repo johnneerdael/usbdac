@@ -341,3 +341,10 @@
      if (pay_load_length > 0) {
        if (usac_ext_element_payload_frag)
          ixheaacd_read_bits_buf(it_bit_buff, 2);
+--- a/decoder/armv7/ixheaacd_cos_sin_mod.s
++++ b/decoder/armv7/ixheaacd_cos_sin_mod.s
+@@ -38,3 +38,4 @@
+     .global ixheaacd_cos_sin_mod
++    .type ixheaacd_cos_sin_mod, %function
+ ixheaacd_cos_sin_mod:
+     STMFD           SP!, {R4-R12, R14}

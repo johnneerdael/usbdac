@@ -2,7 +2,7 @@
   "version": 1,
   "upstream_commit": "2fbadd57bca46693b7a077bcf1513131106d960c",
   "patch": "patches/framed-drc-v1.patch",
-  "patch_sha256": "7644c82a5b8605a800724f48ac14a17449b6c6068234f020ff77a70282641eea",
+  "patch_sha256": "2c0f1bfd8e8b5a60da5cc82f5e7c445a47b0bb9ae082ea4e09aff7d1ebb04508",
   "compile_definitions": [
     "USBDAC_DRC_FRAMED_INPUT",
     "LOUDNESS_LEVELING_SUPPORT"
@@ -43,6 +43,10 @@
     "decoder/ixheaacd_process.c": {
       "before": "f5010bdbe81c810c3223a852504fc16a6854a4ed6f63d61ad016ffaec6f89a8d",
       "after": "c3ea26734befe082ea66500ba3506e9f58dd81f95e8586d6fc88b420f9a8becc"
+    },
+    "decoder/armv7/ixheaacd_cos_sin_mod.s": {
+      "before": "2ece8b6a9d4f2887cd9d1d1f8ac9e153f92df56b7b33fb2fbfe3b61ddc23f15d",
+      "after": "7d5740b2ec8d94055f44da7f6c13f261685b43be8781a41a3435d59646e8ab97"
     }
   },
   "shim": {

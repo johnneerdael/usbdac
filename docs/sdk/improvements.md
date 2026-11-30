@@ -43,8 +43,10 @@ each completed poll. A later empty or malformed packet leaves the valid report
 usable. The driver checks that the largest packet the rate calls for fits the
 playback endpoint, and it works out the report's units for DACs that use a
 different timebase than the standard one. If valid reports stop, it can
-briefly hold the last good rate. Stale feedback clears bit-perfect
-verification and a persistent outage ends the stream with a transfer error.
+hold the last good rate. Stale feedback clears bit-perfect verification.
+Feedback that stops plays on at the last good rate and locks again when
+reports return; reports that keep arriving outside the plausible window end
+the stream with a transfer error.
 SuperSpeed devices that report in the USB 3 format are decoded too.
 
 **Implicit feedback.** On compatible UAC2 and UAC3 devices, the driver checks
@@ -67,7 +69,7 @@ See [clock and pacing](decisions-clock.md#feedback).
 
 The driver reads UAC 3.0 devices (including the fixed BADD profile) as well as 1.0 and 2.0. It converts the rate exactly through a clock multiplier, can select another clock input when the current one cannot run the rate, checks the alternate setting and the clock again once the stream is switched on, and, when the DAC has a status endpoint, watches its notifications while the stream plays. Native DSD in the standard UAC3 format is supported, and the Hidizs AP80 Pro-X's native DSD alternate has its own profile. SuperSpeed (USB 3) endpoints get their real packet capacity from the endpoint companion descriptor.
 
-**In plain terms:** more DACs open at the rate you asked for, and if a DAC with a status endpoint reports a change of its clock or its alternate setting during playback, and the driver's read-back disagrees with what it set, the driver stops with an error instead of playing at the wrong speed. These paths have tests that replay descriptors and control traffic. None has run on a DAC.
+**In plain terms:** more DACs open at the rate you asked for, and if a DAC with a status endpoint reports a change of its clock or its alternate setting during playback, and the driver's read-back disagrees with what it set, the driver stops with an error instead of playing at the wrong speed. These paths have tests that replay descriptors and control traffic. None has run on a DAC. [UAC3, BADD and implicit feedback](passage-dac-uac3.md) covers the UAC3 clusters, BADD profiles, power domains and the synthetic fixture in detail.
 
 ### Recording, and playing and recording together
 

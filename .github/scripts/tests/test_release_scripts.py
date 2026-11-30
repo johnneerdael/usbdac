@@ -228,6 +228,14 @@ class VersionFilesTests(unittest.TestCase):
             for member in members:
                 with self.subTest(member=member):
                     self.assertRegex(lock, rf'(?m)^name = "{re.escape(member)}"\nversion = "9\.8\.7"$')
+            # The macOS worker's own lockfile holds every workspace crate it
+            # links through usbdac-validator; each must move too.
+            worker_lock = (root / 'macos/validator/worker/Cargo.lock').read_text()
+            linked = re.findall(r'(?m)^name = "(usbdac-[^"]+)"\nversion = "[^"]+"\n(?!source)', worker_lock)
+            self.assertIn('usbdac-validator-worker', linked)
+            for member in linked:
+                with self.subTest(worker_member=member):
+                    self.assertRegex(worker_lock, rf'(?m)^name = "{re.escape(member)}"\nversion = "9\.8\.7"$')
 
     def test_lockfile_count_follows_the_crates_present(self):
         # Older release sources have no usbdac-profiles crate; their lockfiles

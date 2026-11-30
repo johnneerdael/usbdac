@@ -8,7 +8,7 @@ The [release validation scope](sdk/evidence.md#release-validation-scope) disting
 software coverage, QEMU enumeration and physical streaming evidence.
 
 Add [`usbdac-core` from crates.io](https://crates.io/crates/usbdac-core) to use
-the USB driver from Rust on Android or Linux. Run `cargo add usbdac-core@0.2.2`,
+the USB driver from Rust on Android or Linux. Run `cargo add usbdac-core@0.2.5`,
 then follow the lifecycle below to open the device and stream decoded audio.
 The [Rust API reference](https://docs.rs/usbdac-core)
 covers individual types and methods.
@@ -109,6 +109,7 @@ dac.close(self) -> Result<()>                      // also on drop
 dac.close_with(self, CloseVolume) -> Result<()>    // decide the volume hand-back at close
 dac.set_dsd_overrides(Option<bool>, Option<u8>) -> Result<()>   // native DSD byte order, subslot
 dac.feedback_trace() -> Option<FeedbackTrace>      // the last stream's support capture
+dac.probe(Option<&StreamFormat>) -> Result<DeviceProbe> // ask the device directly after a failure
 Dac::feedback_preflight(fd, &DeviceInfo) -> Result<(u8, Vec<u8>)>   // see section 2
 Dac::await_usb_retirement(Duration) -> bool        // after a close that timed out
 dac.negotiate_candidates(&[StreamRequest]) -> Result<StreamFormat>  // one to eight exact PCM formats, in order
@@ -699,6 +700,14 @@ illustrates the alternate units.
 poll geometry, libusb status counts, accepted report count and the latest
 sample per outcome. Without opt-in, the snapshot excludes raw packet bytes.
 
+`Dac::probe(format)` asks the device directly, for a support report after a
+failure: standard GET_STATUS and the 18-byte device descriptor (does it still
+answer USB at all, and as what), and for the given format, or the last traced
+stream's, the clock's current sampling frequency and, on UAC2/UAC3, its
+CLOCK_VALID control. Every request has a 300 ms to 1 s limit and is timed in
+`ProbeOutcome::elapsed_us`; it changes nothing on the device and is refused
+while a stream is open.
+
 Enable `DacConfig::capture_feedback_trace` before opening a session.
 `Dac::feedback_trace()` returns the last stream's format, explicit summary,
 timestamped observations and terminal failure, even after that stream is
@@ -916,7 +925,7 @@ Closures `Fn(DacEvent) + Send + Sync` are listeners.
 | `LostFrames { frames }` | The DAC did not take queued audio (timed-out or short transfer). It cannot be re-sent. |
 | `BitPerfectChanged(bool)` | `is_bit_perfect()` changed. |
 | `VolumeChanged(VolumeState)` | The hardware volume or mute was changed through this library. |
-| `FeedbackStale` | The feedback source stopped supplying usable timing. The bit-perfect verdict clears. Explicit pacing can recover during a bounded hold of the last good rate. Persistent failure ends the stream. |
+| `FeedbackStale` | The feedback source stopped supplying usable timing. The bit-perfect verdict clears. Explicit pacing holds the last good rate and locks again when valid reports return. Feedback that goes silent never ends the stream; reports that keep arriving outside the plausible rate window end it with a `TRANSFER` failure after the terminal deadline. |
 | `Error(Error)` | The stream failed. Followed by `StateChanged(Failed)`. |
 | `DeviceLost` | The device is gone. Also delivered as `Error(DeviceLost)` for a stream. |
 

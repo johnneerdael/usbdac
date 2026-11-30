@@ -746,6 +746,7 @@ pub(super) fn run_fallback(
         evidence["error"] = json!({"stage":stage, "code":code, "message":message});
     }
     let close = stream.close();
+    crate::mark_stream_closed();
     evidence["close"] = json!(format!("{close:?}"));
     if let Err(error) = close {
         if is_device_lost(&error) {

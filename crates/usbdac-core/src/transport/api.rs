@@ -799,6 +799,75 @@ pub(crate) fn retained_usb_handle_identity() -> Option<usize> {
         .map(|lock| lock.handle.as_raw() as usize)
 }
 
+/// Asks the device directly whether it still answers, and how its clock
+/// stands, with short timeouts (see [`crate::DeviceProbe`]). Refused while a
+/// stream is open: the stream owns the interfaces then.
+pub(crate) fn probe(format: Option<&StreamFormat>) -> Result<crate::DeviceProbe, Error> {
+    use crate::ProbeOutcome;
+    let _session_gate = USB_SESSION_GATE.lock();
+    if is_usb_session_active() {
+        return Err(Error::InvalidState(
+            "a stream is open; close it before probing the device".to_string(),
+        ));
+    }
+    let device = {
+        let guard = SESSION_STATE.lock();
+        let Some(state) = guard.as_ref() else {
+            return Err(Error::InvalidState("no DAC is open".to_string()));
+        };
+        state.device.clone()
+    };
+    let lock_requested = current_lock_requested_for_fd(device.fd);
+    let claimed = open_claimed_usb_handle(&device).map_err(Error::Claim)?;
+    let handle = &claimed.handle;
+    let timeout = Duration::from_millis(300);
+    let device_status = ProbeOutcome::time(|| {
+        let mut data = [0u8; 2];
+        match handle.read_control(0x80, 0x00, 0, 0, &mut data, timeout) {
+            Ok(2) => Ok(u16::from_le_bytes(data)),
+            Ok(count) => Err(format!("GET_STATUS returned {count} bytes, expected 2")),
+            Err(error) => Err(error.to_string()),
+        }
+    });
+    let device_descriptor = ProbeOutcome::time(|| {
+        let mut data = [0u8; 18];
+        match handle.read_control(0x80, 0x06, 0x0100, 0, &mut data, timeout) {
+            Ok(count) => Ok(data[..count].to_vec()),
+            Err(error) => Err(error.to_string()),
+        }
+    });
+    let (sample_rate_hz, clock_valid) = match format {
+        Some(format) => match &format.clock {
+            Some(clock) => (
+                Some(ProbeOutcome::time(|| {
+                    clock::get_sampling_frequency(handle, clock.control_interface, clock.source_id)
+                })),
+                Some(ProbeOutcome::time(|| {
+                    clock::get_clock_validity(handle, clock.control_interface, clock.source_id)
+                })),
+            ),
+            None => (
+                Some(ProbeOutcome::time(|| {
+                    clock::get_uac1_sampling_frequency(
+                        handle,
+                        format.interface_number,
+                        format.endpoint_address,
+                    )
+                })),
+                None,
+            ),
+        },
+        None => (None, None),
+    };
+    let _ = cleanup_claimed_handle(claimed, None, lock_requested);
+    Ok(crate::DeviceProbe {
+        device_status,
+        device_descriptor,
+        sample_rate_hz,
+        clock_valid,
+    })
+}
+
 /// The DAC's capabilities, from the descriptor scan done at open.
 pub(crate) fn capabilities() -> Result<Capabilities, Error> {
     let guard = SESSION_STATE.lock();

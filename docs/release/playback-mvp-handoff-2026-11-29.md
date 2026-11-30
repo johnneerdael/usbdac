@@ -56,6 +56,14 @@ A fresh empty-cache acquisition downloaded all five pinned inputs over verified 
 
 The new provisioner joins the release implementation hash pin. Historical pin layouts remain usable only for source commits proven to lack the helper, with the oldest layout still driver-only. This build stage does not satisfy or bypass the separate formal Standard release input/closure gates. No native source archive, font bytes, validation fixture or runner was replaced. The earlier Player-core source-admission/IEC failures remain retained backlog; their separate suite was not removed or changed to green the hosted build.
 
+## Current merge and CI checkpoint — 30 November 2026
+
+The feature branch now integrates `origin/main` **2fcba99bde5a6588d9a6fb08cdc3976497117540**, including release **0.2.5**, the newer device-health/recovery APIs and Validator Profiles checks. This supersedes the earlier source-version statements above; the historical MVP ZIP remains unchanged. The four conflict files were reconciled by retaining both constrained-layout and device-probe exports, all reviewed release-adapter histories, Player/Profiles lockfile coverage and the regenerated status inventory. All workspace/worker versions are aligned at0.2.5. Existing driver APIs and optional/default-off profile and IEC behavior remain.
+
+CI run137 (`46318308939`) passed every job except Android, where 32-bit ARM libxaac failed to link: Thumb C code calls `ixheaacd_cos_sin_mod`, whose ARM assembly label was `STT_NOTYPE`. The private patch now adds only `.type ixheaacd_cos_sin_mod, %function`, with exact pristine/postimage and patch SHA-256 entries retained in the existing receipt. Decoder instructions, source archives, SIMD groups and validation fixtures are unchanged. NDK28.2/CMake3.22.1 successfully linked the affected `armeabi-v7a` decoder/session/JNI target locally; `llvm-readelf` confirms ARM mapping and `FUNC GLOBAL`. Log: `/tmp/usbdac-xaac-armv7-link-20261130.log`. An initial broad Gradle dependency build was stopped before compilation; the focused standalone USAC target supplied the link evidence.
+
+The merged Rust1.91.1 formatter, strict workspace Clippy, workspace tests, Android workspace check, capability/evidence and descriptor checks passed. Logs: `/Users/jneerdael/.codex/artifacts/android-usbdac/merge-v025-20261130/`. Release-script tests passed in both required working directories, the release pin matches, upstream0.2.5 still matches its historical reviewed pin, and guide snippet checks pass. Hosted all-ABI CI on the pushed merge remains the final acceptance gate for this repair. No physical-device qualification or unfinished Player feature work was added.
+
 ## Immediate restart order on 6 December
 
 1. Read this handoff and root's final appended results, inspect current git status/source snapshot and confirm the full goal has been resumed before implementation. Preserve newer user changes and the exact preview artifacts.
