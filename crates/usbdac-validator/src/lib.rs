@@ -644,14 +644,7 @@ impl Capture {
                 self.record(finished, leg_summary(&result, plan.identity));
                 result
             },
-            |result| {
-                (matches!(result.status.as_str(), "failed" | "unverified")
-                    && result.termination_reason.is_none())
-                .then(|| Failure {
-                    close_failed: result.close_outcome["status"] == "failed",
-                    error: result.error.clone().unwrap_or_default(),
-                })
-            },
+            leg_failure,
             |result| {
                 json!({"status": result.status, "error": result.error,
                        "error_stage": result.error_stage, "close_outcome": result.close_outcome})
@@ -1358,6 +1351,21 @@ impl Capture {
         result
     }
 }
+/// Whether a leg failed in a way that may have wedged the device. An
+/// admission check whose negotiation the DAC stopped answering comes back
+/// `inconclusive` (`admission_error`), so that counts too; a typed refusal
+/// (`unsupported`) or a stop (`device_lost`, `cancelled`) does not.
+fn leg_failure(result: &LegResult) -> Option<Failure> {
+    (matches!(
+        result.status.as_str(),
+        "failed" | "unverified" | "inconclusive"
+    ) && result.termination_reason.is_none())
+    .then(|| Failure {
+        close_failed: result.close_outcome["status"] == "failed",
+        error: result.error.clone().unwrap_or_default(),
+    })
+}
+
 /// A case's error for a recovery record: its error, or else what its close
 /// reported, never the JSON text `null`.
 fn error_text(error: &Value, close: &Value) -> String {
@@ -1929,6 +1937,44 @@ fn modulate(integrator: &mut f64, input: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn inconclusive_admissions_get_the_device_health_check() {
+        use serde_json::json;
+        let leg = |status: &str, termination: Option<&str>, close: &str| super::LegResult {
+            request: String::new(),
+            advertised_alt: String::new(),
+            negotiated: None,
+            status: status.into(),
+            admission: None,
+            error: Some("error".into()),
+            termination_reason: termination.map(str::to_owned),
+            error_stage: None,
+            error_code: None,
+            close_outcome: json!({"status": close}),
+            payload_sha256: None,
+            payload_bytes: 0,
+            evidence: json!({}),
+        };
+        for status in ["failed", "unverified", "inconclusive"] {
+            assert!(
+                super::leg_failure(&leg(status, None, "closed")).is_some(),
+                "{status}"
+            );
+        }
+        for status in ["passed_usb", "unsupported"] {
+            assert!(
+                super::leg_failure(&leg(status, None, "closed")).is_none(),
+                "{status}"
+            );
+        }
+        assert!(super::leg_failure(&leg("device_lost", Some("device_lost"), "closed")).is_none());
+        assert!(
+            super::leg_failure(&leg("failed", None, "failed"))
+                .unwrap()
+                .close_failed
+        );
+    }
+
     #[test]
     fn recovery_errors_are_text_never_json_null() {
         use serde_json::json;
