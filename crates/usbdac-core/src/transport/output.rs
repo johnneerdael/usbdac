@@ -1346,6 +1346,7 @@ pub(super) fn run_usb_output_loop(
                 health
             }
         });
+    feedback_counters.refusal_window = feedback_health.map(|health| health.warning);
     let mut feedback_route = feedback_endpoint
         .filter(|_| {
             feedback_health.is_some()

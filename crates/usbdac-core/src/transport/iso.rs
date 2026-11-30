@@ -1384,10 +1384,17 @@ pub(super) struct FeedbackCounters {
     /// the unverified-clock window). Feedback that keeps arriving refused is
     /// evidence of a wrong clock, unlike feedback that has gone silent.
     pub(super) last_refused_at: Option<Instant>,
-    /// Consecutive completed transfers whose reports were all refused. Any
-    /// other completed transfer (empty, alive or adopted) resets it, so one
-    /// corrupt packet amid silence never counts as a wrong clock.
+    /// Refused reports in a row, each within `refusal_window` of the one
+    /// before. Empty polls between reports neither count nor reset it (a
+    /// UAC1 endpoint with a long bRefresh reports far less often than it is
+    /// polled); an alive or adopted report resets it, and a refusal after a
+    /// longer gap starts it again at one, so one corrupt packet amid silence
+    /// never counts as a wrong clock.
     pub(super) refused_streak: u32,
+    /// Longest gap between two refused reports that still counts as
+    /// continuing: the endpoint's stale window. `None` uses
+    /// `USB_FEEDBACK_STALE_WARN_MS`.
+    pub(super) refusal_window: Option<Duration>,
     /// Set by the intake when the transfer just inspected held a refused
     /// report; it counts toward `last_refused_at` only when no report of the
     /// same completion proved the pipe alive.
@@ -2228,13 +2235,23 @@ fn record_completed_feedback(
         // The rate stays at the last valid report or nominal, lock and
         // bit-perfect stay withheld, and FeedbackStale still fires.
         if counters.refused_report && !counters.alive_report {
+            let window = counters
+                .refusal_window
+                .unwrap_or(Duration::from_millis(USB_FEEDBACK_STALE_WARN_MS));
+            let continuing = counters
+                .last_refused_at
+                .is_some_and(|last| completed_at.saturating_duration_since(last) < window);
+            counters.refused_streak = if continuing {
+                counters.refused_streak.saturating_add(1)
+            } else {
+                1
+            };
             counters.last_refused_at = Some(
                 counters
                     .last_refused_at
                     .map_or(completed_at, |last| last.max(completed_at)),
             );
-            counters.refused_streak = counters.refused_streak.saturating_add(1);
-        } else {
+        } else if counters.alive_report {
             counters.refused_streak = 0;
         }
         if counters.alive_report {
@@ -2339,9 +2356,9 @@ impl ExplicitFeedbackHealth {
     /// Whether an expired terminal deadline ends the stream: only while
     /// refused reports are still arriving, which is evidence of a wrong clock
     /// rather than of a feedback pipe that stopped. That takes at least
-    /// [`REFUSED_STREAK_TO_FAIL`] consecutive completions with only refused
-    /// reports, the newest within the stale window. An isolated corrupt
-    /// report, before or after silence, never qualifies.
+    /// [`REFUSED_STREAK_TO_FAIL`] refused reports in a row, each within the
+    /// stale window of the last, the newest within the stale window of now.
+    /// An isolated corrupt report, before or after silence, never qualifies.
     pub(super) fn ends_stream(
         &self,
         terminal_expired: bool,
@@ -4818,9 +4835,9 @@ mod explicit_feedback_tests {
         assert!(!health.ends_stream(terminal, lost, &counters));
     }
 
-    /// An isolated corrupt report amid silence is not a wrong clock: empty
-    /// polls reset the refused streak, and a single refusal, even just before
-    /// the deadline after a long silence, never ends the stream.
+    /// An isolated corrupt report amid silence is not a wrong clock: it goes
+    /// stale, and a single refusal after a long silence, even right at the
+    /// deadline, starts the count again at one.
     #[test]
     fn an_isolated_corrupt_report_amid_silence_does_not_end_the_stream() {
         let start = Instant::now();
@@ -4831,9 +4848,15 @@ mod explicit_feedback_tests {
         run_feedback_completions(&q16(1000.0), 4, 1..=1, &mut scheduler, &mut counters, start);
         run_feedback_completions(&[0u8; 4], 0, 2..=130, &mut scheduler, &mut counters, start);
         let at = start + Duration::from_millis(8 * 130);
-        assert_eq!(counters.refused_streak, 0);
+        assert_eq!(
+            counters.refused_streak, 1,
+            "empty polls neither count nor reset"
+        );
         assert!(health.counters_state(at, start, &counters).2);
-        assert!(!health.ends_stream(true, at, &counters));
+        assert!(
+            !health.ends_stream(true, at, &counters),
+            "the refusal is old"
+        );
         // A single corrupt report right at the deadline after the silence.
         run_feedback_completions(
             &q16(1000.0),
@@ -4858,6 +4881,46 @@ mod explicit_feedback_tests {
         let at = start + Duration::from_millis(8 * 140);
         assert!(counters.refused_streak >= REFUSED_STREAK_TO_FAIL);
         assert!(health.ends_stream(true, at, &counters));
+    }
+
+    /// Codex review: a UAC1 endpoint with bRefresh 9 reports every 512 ms
+    /// while its polls complete every few milliseconds. Refused reports
+    /// separated by empty polls still count as continuing, so a DAC whose
+    /// every report shows the wrong rate ends the stream after the deadline.
+    #[test]
+    fn sparse_refused_reports_between_empty_polls_still_end_the_stream() {
+        let start = Instant::now();
+        let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+        let health = ExplicitFeedbackHealth::new(1_000, Some(9));
+        let mut counters = FeedbackCounters {
+            refusal_window: Some(health.warning),
+            ..Default::default()
+        };
+        // 8 ms steps: a refused report every 64 steps (512 ms), empty between.
+        for report in 0..10u64 {
+            let at = report * 64 + 1;
+            run_feedback_completions(
+                &q16(1000.0),
+                4,
+                at..=at,
+                &mut scheduler,
+                &mut counters,
+                start,
+            );
+            run_feedback_completions(
+                &[0u8; 4],
+                0,
+                at + 1..=at + 63,
+                &mut scheduler,
+                &mut counters,
+                start,
+            );
+        }
+        assert_eq!(counters.refused_streak, 10);
+        let now = start + Duration::from_millis(8 * 640);
+        let (_, _, terminal) = health.counters_state(now, start, &counters);
+        assert!(terminal);
+        assert!(health.ends_stream(terminal, now, &counters));
     }
 
     /// ISO-6: on a MaxPacketsOnly endpoint even refused reports past the

@@ -53,6 +53,16 @@ final class ValidatorModel: ObservableObject {
                 catch { warnings.append("\(name) unavailable: \(error)") }
             }
             try output.write(to: staging.appendingPathComponent("worker-output.txt"), atomically: true, encoding: .utf8)
+            // A worker that crashed leaves a macOS crash report; keep the ones
+            // written since this run started.
+            let started = ((try? fm.attributesOfItem(atPath: dir.path))?[.creationDate] as? Date) ?? Date.distantPast
+            let reports = URL(fileURLWithPath: "/Library/Logs/DiagnosticReports", isDirectory: true)
+            for name in (try? fm.contentsOfDirectory(atPath: reports.path)) ?? [] where name.hasPrefix("usbdac-validator-worker") && name.hasSuffix(".ips") {
+                let source = reports.appendingPathComponent(name)
+                guard let modified = (try? fm.attributesOfItem(atPath: source.path))?[.modificationDate] as? Date, modified >= started else { continue }
+                do { try fm.copyItem(at: source, to: staging.appendingPathComponent("worker-crash-" + name)) }
+                catch { warnings.append("crash report \(name) unavailable: \(error)") }
+            }
             let status: [String: Any] = ["partial": true, "reason": reason, "warnings": warnings]
             try JSONSerialization.data(withJSONObject: status, options: [.prettyPrinted, .sortedKeys]).write(to: staging.appendingPathComponent("capture-status.json"), options: .atomic)
             if let executable = Bundle.main.url(forAuxiliaryExecutable: "usbdac-validator-worker") {
@@ -205,7 +215,7 @@ final class ValidatorModel: ObservableObject {
             let exited = !process.isRunning
             let scriptOutput = exited ? (String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "") : "Authorization broker did not exit promptly."
             let complete = finished && archiveEnded && exited && process.terminationStatus == 0
-            let reason = self.isCancelled() ? "Cancelled during authorization or worker startup." : (scriptOutput.contains("-128") ? "Administrator approval was denied or cancelled." : (Date() >= deadline && client < 0 ? "Administrator approval timed out." : "Administrator approval or worker failed. Recovered diagnostics may be incomplete."))
+            let reason = self.isCancelled() ? "Cancelled during authorization or worker startup." : (scriptOutput.contains("-128") ? "Administrator approval was denied or cancelled." : (Date() >= deadline && client < 0 ? "Administrator approval timed out." : (client >= 0 ? "The validator worker stopped unexpectedly. Recovered diagnostics may be incomplete; a crash report is included when macOS wrote one." : "Administrator approval or worker failed. Recovered diagnostics may be incomplete.")))
             let recovered = complete ? nil : self.recover(dir, reason: reason, output: workerOutput + scriptOutput)
             let wasCancelled = self.isCancelled()
             DispatchQueue.main.async {

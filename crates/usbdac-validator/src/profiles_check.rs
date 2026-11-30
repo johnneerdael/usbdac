@@ -55,9 +55,13 @@ Filter  5: ON  HP Fc 20 Hz Q 0.707\n";
 const TONE_HZ: f64 = 997.0;
 const AMPLITUDE: f64 = 0.01;
 const CHUNK_FRAMES: usize = 256;
+/// The lowest rate the cases run at: headphone correction needs 32 kHz
+/// (`ProfileProcessor::new`), and the 32-band EQ reaches 12 kHz.
+const MIN_RATE_HZ: u32 = 32_000;
 
-/// The formats the cases run on, from exact legs that passed: one per rate
-/// with the most valid bits, then the subslot, lowest rate first. Each leg's
+/// The formats the cases run on, from exact legs that passed at 32 kHz or
+/// more (`MIN_RATE_HZ`): one per rate with the most valid bits, then the
+/// subslot, lowest rate first. Each leg's
 /// recorded format (`format_json`) is used as it was verified; nothing is
 /// negotiated again, so a device that stopped responding shows up as failed
 /// cases with its real error rather than as "no format".
@@ -79,7 +83,7 @@ pub(crate) fn candidates(passed: &[(StreamRequest, &Value)]) -> Vec<StreamReques
         ) else {
             continue;
         };
-        if PcmFormat::new(rate, channels, bits, subslot, encoding).is_err() {
+        if rate < MIN_RATE_HZ || PcmFormat::new(rate, channels, bits, subslot, encoding).is_err() {
             continue;
         }
         let depth = (bits, subslot);
@@ -538,14 +542,20 @@ pub(crate) fn eq_apply(
     let settled = &output[output.len().min(pcm.sample_rate_hz as usize / 10)..];
     let measured = rms_db(settled, AMPLITUDE);
     let designed = eq.effective_preamp_db() + eq.response_db(TONE_HZ);
-    // 16-bit quantisation of a -40 dBFS tone limits the measurement.
-    let tolerance = if pcm.valid_bits <= 16 && pcm.encoding != SampleEncoding::Float32 {
-        0.1
+    // 16-bit quantisation of a -40 dBFS tone limits the measurement. At 8
+    // bits the tone spans about one quantisation step, so rounding, not the
+    // EQ, decides the level: the gain check does not apply there.
+    let tolerance = if pcm.valid_bits <= 8 && pcm.encoding != SampleEncoding::Float32 {
+        None
+    } else if pcm.valid_bits <= 16 && pcm.encoding != SampleEncoding::Float32 {
+        Some(0.1)
     } else {
-        0.02
+        Some(0.02)
     };
     value["gain_at_tone_db"] = json!({
-        "tone_hz": TONE_HZ, "measured": measured, "designed": designed, "tolerance": tolerance,
+        "tone_hz": TONE_HZ, "measured": measured, "designed": designed,
+        "tolerance": tolerance,
+        "check": if tolerance.is_some() { "applied" } else { "not_applicable_at_8_bits" },
     });
     value["stages"] = json!(eq
         .stages()
@@ -556,13 +566,13 @@ pub(crate) fn eq_apply(
     value["effective_preamp_db"] = json!(eq.effective_preamp_db());
     value["clipped_samples"] = json!(eq.clipped_samples());
     value["dsp"] = dsp_load(&played, output.len(), pcm.sample_rate_hz);
-    let gain_ok = !settled.is_empty() && (measured - designed).abs() <= tolerance;
     let clip_ok = eq.clipped_samples() == 0 && eq.invalid_samples() == 0;
-    finish(
-        value,
-        vec![("gain_matches_design", gain_ok), ("no_clipping", clip_ok)],
-        &played,
-    )
+    let mut checks = vec![("no_clipping", clip_ok)];
+    if let Some(tolerance) = tolerance {
+        let gain_ok = !settled.is_empty() && (measured - designed).abs() <= tolerance;
+        checks.insert(0, ("gain_matches_design", gain_ok));
+    }
+    finish(value, checks, &played)
 }
 
 /// The signal above 2 kHz (4th-order Butterworth high-pass), run over the
@@ -907,6 +917,23 @@ mod tests {
         }
     }
 
+    /// Codex review: at 8 bits the -40 dBFS tone spans about one step, so
+    /// the gain check cannot pass on correct DSP. It is recorded as not
+    /// applicable; delivery and clipping are still checked.
+    #[test]
+    fn eq_apply_at_8_bits_skips_only_the_gain_check() {
+        let mut transport = simulated(48_000, 8, 1, SampleEncoding::Unsigned8);
+        let result = eq_apply(&mut transport, &request(48_000), 1_000);
+        assert_eq!(result["status"], "passed_usb", "{result:#}");
+        assert_eq!(
+            result["gain_at_tone_db"]["check"],
+            "not_applicable_at_8_bits"
+        );
+        assert!(result["checks"].get("gain_matches_design").is_none());
+        assert_eq!(result["checks"]["no_clipping"], true);
+        assert_eq!(result["checks"]["usb_delivery_clean"], true);
+    }
+
     #[test]
     fn live_change_hands_over_without_a_click() {
         for rate in [48_000, 192_000] {
@@ -972,6 +999,8 @@ mod tests {
             (request(44_100), format("Pcm", 44_100, 2, 24, 3)),
             (request(96_000), format("DoP", 96_000, 2, 24, 3)),
             (request(192_000), format("Pcm", 192_000, 8, 24, 3)),
+            // Below 32 kHz: headphone correction refuses it (Codex review).
+            (request(24_000), format("Pcm", 24_000, 2, 24, 3)),
         ];
         let passed: Vec<(StreamRequest, &Value)> = rows.iter().map(|(r, f)| (*r, f)).collect();
         let chosen = candidates(&passed);
