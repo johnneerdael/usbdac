@@ -225,6 +225,7 @@ fn main() {
         "macos-ioreg-end.txt",
         "/usr/sbin/ioreg",
         &["-p", "IOUSB", "-l", "-w0"],
+        &cancel,
     );
     if let Some(start) = log_start {
         host_snapshot(
@@ -240,6 +241,7 @@ fn main() {
                 "--predicate",
                 USB_LOG_PREDICATE,
             ],
+            &cancel,
         );
     }
     capture.record("terminal", json!({"scope": if result.is_ok() {"run"} else {"host_or_driver"}, "result":match &result { Ok(()) => "completed".to_string(), Err(e) => e.clone() }, "cancelled":cancel.load(Ordering::Relaxed), "termination_reason":if device_lost.load(Ordering::Acquire) { Some("device_lost") } else if cancel.load(Ordering::Relaxed) { Some("cancelled") } else { None }}));
@@ -287,7 +289,14 @@ fn local_time() -> Option<String> {
 
 /// Runs a macOS diagnostic command for at most 60 s and adds its output to
 /// the capture's attachments. Failures are recorded, never fatal.
-fn host_snapshot(c: &Capture, name: &str, program: &str, args: &[&str]) {
+/// Longest a host diagnostic command may run.
+const SNAPSHOT_LIMIT: Duration = Duration::from_secs(60);
+/// Longest once the run is cancelled: the app stops listening 15 s after a
+/// cancel, and the archive still has to be written and sent after both
+/// end-of-run snapshots.
+const CANCELLED_SNAPSHOT_LIMIT: Duration = Duration::from_secs(3);
+
+fn host_snapshot(c: &Capture, name: &str, program: &str, args: &[&str], cancel: &AtomicBool) {
     let started = Instant::now();
     let child = Command::new(program)
         .args(args)
@@ -312,11 +321,17 @@ fn host_snapshot(c: &Capture, name: &str, program: &str, args: &[&str]) {
         }
         bytes
     });
-    let deadline = started + Duration::from_secs(60);
+    let limit = || {
+        if cancel.load(Ordering::Relaxed) {
+            CANCELLED_SNAPSHOT_LIMIT
+        } else {
+            SNAPSHOT_LIMIT
+        }
+    };
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(100)),
+            Ok(None) if started.elapsed() < limit() => thread::sleep(Duration::from_millis(50)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -330,7 +345,8 @@ fn host_snapshot(c: &Capture, name: &str, program: &str, args: &[&str]) {
         "host_snapshot",
         json!({"name": name, "program": program, "bytes": bytes.len(),
                "elapsed_ms": started.elapsed().as_millis() as u64,
-               "exit": status.map(|s| s.code()), "timed_out": status.is_none()}),
+               "exit": status.map(|s| s.code()), "timed_out": status.is_none(),
+               "cut_short_by_cancel": status.is_none() && cancel.load(Ordering::Relaxed)}),
     );
 }
 
@@ -526,6 +542,7 @@ fn run(
         "macos-ioreg-start.txt",
         "/usr/sbin/ioreg",
         &["-p", "IOUSB", "-l", "-w0"],
+        cancel,
     );
     emit(json!({"type":"status", "message":"Reading USB descriptors"}));
     for record in darwin_discovery::descriptor_evidence(&attachment) {

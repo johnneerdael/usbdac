@@ -690,7 +690,7 @@ impl Capture {
                     && !matches!(terminal, Some("device_lost" | "cancelled")))
                 .then(|| Failure {
                     close_failed: terminal == Some("retirement_failed"),
-                    error: fallback["error"].to_string(),
+                    error: error_text(&fallback["error"], &fallback["close"]),
                 })
             },
             |fallback| {
@@ -729,7 +729,7 @@ impl Capture {
             report
                 .profile_results
                 .push(json!({"case": "all", "status": "not_applicable",
-                "reason": "no verified mono or stereo PCM format at 8, 16, 24 or 32 bits"}));
+                "reason": "no verified mono or stereo PCM format at 8, 16, 24 or 32 bits and 32 kHz or more"}));
             self.save(report);
             return;
         }
@@ -779,7 +779,7 @@ impl Capture {
                 |result| {
                     (result["status"] == "failed").then(|| Failure {
                         close_failed: result["close"]["status"] == "failed",
-                        error: result["error"].to_string(),
+                        error: error_text(&result["error"], &result["close"]["message"]),
                     })
                 },
                 |result| {
@@ -1358,6 +1358,17 @@ impl Capture {
         result
     }
 }
+/// A case's error for a recovery record: its error, or else what its close
+/// reported, never the JSON text `null`.
+fn error_text(error: &Value, close: &Value) -> String {
+    match (error, close) {
+        (Value::String(text), _) => text.clone(),
+        (Value::Null, Value::String(text)) => text.clone(),
+        (Value::Null, Value::Null) => String::new(),
+        (Value::Null, other) => other.to_string(),
+        (other, _) => other.to_string(),
+    }
+}
 fn iso_submit_evidence(dac: &Dac, leg_origin: Instant) -> Option<Value> {
     let trace = dac.feedback_trace()?;
     // The retained trace can still be from the previous leg if open failed.
@@ -1918,6 +1929,22 @@ fn modulate(integrator: &mut f64, input: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recovery_errors_are_text_never_json_null() {
+        use serde_json::json;
+        let close = json!("Err(Transfer(\"USB output is still retiring cancelled transfers\"))");
+        assert_eq!(
+            super::error_text(&json!(null), &close),
+            close.as_str().unwrap()
+        );
+        assert_eq!(super::error_text(&json!("boom"), &close), "boom");
+        assert_eq!(
+            super::error_text(&json!({"code": "x"}), &close),
+            r#"{"code":"x"}"#
+        );
+        assert_eq!(super::error_text(&json!(null), &json!(null)), "");
+    }
+
     #[test]
     fn an_unverified_leg_names_the_blocker_and_lost_feedback() {
         use usbdac_core::BitPerfectBlocker;

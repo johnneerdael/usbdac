@@ -92,14 +92,14 @@ acceptance rules are in the [validator design](https://github.com/johnneerdael/u
 ## Passage Profiles checks {#profiles}
 
 Right after the exact matrix, before the admission and fallback phases, the
-validator runs [Passage Profiles](passage-profiles.md) on the device: on the PCM formats the matrix verified (mono or stereo, 8, 16, 24
-or 32 bits), with the processor where `ProfileOutput` puts it, in front of the
+validator runs [Passage Profiles](passage-profiles.md) on the device: on the PCM formats the matrix verified at 32 kHz or more (mono or stereo, 8, 16, 24
+or 32 bits; headphone correction needs 32 kHz), with the processor where `ProfileOutput` puts it, in front of the
 stream. The driver's transport checks then cover exactly the processed bytes.
 The signal stays at the validator's -40 dBFS, and nothing needs listening.
 
 | Case | Runs on | Passes when |
 |---|---|---|
-| `eq_apply` | Each verified rate, deepest format | A catalogue headphone correction plus an imported Room EQ Wizard file play with clean USB delivery, the test tone's measured gain matches the designed response on this host (within 0.02 dB, 0.1 dB at 16 bits), and nothing clips |
+| `eq_apply` | Each verified rate, deepest format | A catalogue headphone correction plus an imported Room EQ Wizard file play with clean USB delivery, the test tone's measured gain matches the designed response on this host (within 0.02 dB, 0.1 dB at 16 bits; at 8 bits the tone spans about one quantisation step, so the gain check is recorded as not applicable), and nothing clips |
 | `live_change` | The highest verified rate | Two 32-band EQs swapped every 250 ms, each built on another thread, play with clean USB delivery; every hand-over is made; around each one, the signal above 2 kHz stays within 6 dB of settled playback (no click) |
 | `bypass` | The lowest verified rate | An EQ switched off during playback: after the 20 ms crossfade, the bytes sent equal the input bit for bit |
 
