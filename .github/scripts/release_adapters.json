@@ -154,5 +154,23 @@
     },
     "gate_identity": "usbdac-release-gates/v1",
     "schema": 3
+  },
+  {
+    "files": {
+      ".github/scripts/playback_build_inputs.py": "3b346afe7983a12f4643789cd014115d506f4640de753c575eb4c247b59a8f6c",
+      ".github/scripts/prepare_release.py": "2b78a0b008c9d752f7638b751e169074b72fba7447a0eade8ec5cf999c114fe9",
+      ".github/scripts/provision_playback_inputs.py": "7f43518ad96558271afee9b3694da0542d0b1fbfaacd2a7ca2ceafa85610e959",
+      ".github/scripts/publish_release.py": "72fd4976c9e404b5d45c918bd53cc1b2ff4df73cda86866bedf6606e3b2f2801",
+      ".github/scripts/recover_release.py": "a83f24d21516c3826d85cd6795f2aa24416ce739f0121c39ea83dfd453d79a4a",
+      ".github/scripts/release_artifact.py": "d991efe253bccbb1da1ea59b1e238f0c80938aee8f2bde620a96e4ffb1752037",
+      ".github/scripts/release_inventory.json": "dc94c21a2c4866734e83336755b36eda298b353a8a5be54b6f7496a2b302a1ae",
+      ".github/scripts/release_inventory.py": "bfcba8bb53bdfb612fd69c22934684dafacbd621ff3f605967efdee10bdd913f",
+      ".github/scripts/release_notes.py": "ccf0b6c06217cd597df5e8d75a1685aa525bb6cb1448d9373b18a7a19f5f791e",
+      ".github/scripts/standard_release.py": "c4df6b2f399be167814156cce075ff9212764b1a9c4d0f0a66096888a262d6cf",
+      ".github/workflows/ci.yml": "534faa6d4a5f361cfb5737a61afb12b75e296d2eaa6cb4ba0b645f9533b7f544",
+      ".github/workflows/release.yml": "1a175fc48e8fe46acaa44be66cc5dfdeb40b35898f7f84ae68d082f7da930333"
+    },
+    "gate_identity": "usbdac-release-gates/v1",
+    "schema": 3
   }
 ]
