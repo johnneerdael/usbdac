@@ -1,0 +1,96 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -65,6 +65,9 @@
+ set ( LIB_VERSION_REVISION 3 )
+ set ( LIB_VERSION_INFO
+       "${LIB_VERSION_CURRENT}.${LIB_VERSION_AGE}.${LIB_VERSION_REVISION}" )
++
++# Private host proof: the caller installs exactly one scoped callback loader.
++option ( USBDAC_PRIVATE_RENDER_ONLY "omit path-based default SF loader" off )
+ 
+ # Options disabled by default
+ option ( enable-coverage "enable gcov code coverage" off )
+--- a/src/config.cmake
++++ b/src/config.cmake
+@@ -1,5 +1,7 @@
+ #ifndef CONFIG_H
+ #define CONFIG_H
++
++#cmakedefine01 USBDAC_PRIVATE_RENDER_ONLY
+ 
+ /* Define to enable ALSA driver */
+ #cmakedefine ALSA_SUPPORT @ALSA_SUPPORT@
+--- a/src/synth/fluid_synth.c
++++ b/src/synth/fluid_synth.c
+@@ -713,7 +713,9 @@
+ new_fluid_synth(fluid_settings_t *settings)
+ {
+     fluid_synth_t *synth;
++#if !USBDAC_PRIVATE_RENDER_ONLY || defined(ENABLE_NATIVE_DLS)
+     fluid_sfloader_t *loader;
++#endif
+     char *important_channels;
+     int i, prio_level = 0;
+     int with_ladspa = 0;
+@@ -1066,6 +1068,7 @@
+     }
+ #endif
+ 
++#if !USBDAC_PRIVATE_RENDER_ONLY
+     /* allocate and add the default sfont loader */
+     loader = new_fluid_defsfloader(settings);
+ 
+@@ -1077,6 +1080,8 @@
+     {
+         fluid_synth_add_sfloader(synth, loader);
+     }
++
++#endif
+ 
+     /* allocate all channel objects */
+     synth->channel = FLUID_ARRAY(fluid_channel_t *, synth->midi_channels);
+--- a/src/sfloader/fluid_samplecache.c
++++ b/src/sfloader/fluid_samplecache.c
+@@ -64,7 +64,9 @@
+         unsigned int sample_end, int sample_type, time_t mtime);
+ static void delete_samplecache_entry(fluid_samplecache_entry_t *entry);
+ 
++#if !USBDAC_PRIVATE_RENDER_ONLY
+ static int fluid_get_file_modification_time(char *filename, time_t *modification_time);
++#endif
+ 
+ 
+ /* PUBLIC INTERFACE */
+@@ -79,10 +81,16 @@
+ 
+     fluid_mutex_lock(samplecache_mutex);
+ 
++#if USBDAC_PRIVATE_RENDER_ONLY
++    /* The callback host supplies a unique content + lease generation key. */
++    mtime = 0;
++#else
+     if(fluid_get_file_modification_time(sf->fname, &mtime) == FLUID_FAILED)
+     {
+         mtime = 0;
+     }
++
++#endif
+ 
+     entry = get_samplecache_entry(sf, sample_start, sample_end, sample_type, mtime);
+ 
+@@ -279,6 +287,7 @@
+     return NULL;
+ }
+ 
++#if !USBDAC_PRIVATE_RENDER_ONLY
+ static int fluid_get_file_modification_time(char *filename, time_t *modification_time)
+ {
+     fluid_stat_buf_t buf;
+@@ -292,6 +301,7 @@
+     return FLUID_OK;
+ }
+ 
++#endif
+ 
+ /* Only used for tests */
+ int fluid_samplecache_count_entries(void)

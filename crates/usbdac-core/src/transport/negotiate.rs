@@ -1,5 +1,17 @@
 use super::*;
 
+// The same gate is used by the real first setter and the ordered transaction probe.
+fn guarded_layout_mutation<T>(
+    strict: bool,
+    check: impl FnOnce() -> Result<(), crate::Error>,
+    mutate: impl FnOnce() -> Result<T, crate::Error>,
+) -> Result<T, crate::Error> {
+    if strict {
+        check()?;
+    }
+    mutate()
+}
+
 // A read made before a clock write cannot establish the clock after that write.
 fn negotiation_reported_rate(
     attempted: bool,
@@ -635,19 +647,36 @@ pub(super) fn negotiate_playback_format(
     requested_format: PlaybackFormat,
     rate_policy: crate::RatePolicy,
     mut retry: Option<&mut RetryBaseline>,
+    constraint: Option<&crate::pcm_layout::PcmChannelConstraint>,
 ) -> Result<(PlaybackFormat, Option<ClockChoice>), crate::Error> {
     use crate::Error;
-    clear_adc3_negotiation();
+    if constraint.is_none() {
+        clear_adc3_negotiation();
+        if let Some(state) = SESSION_STATE.lock().as_mut() {
+            state.negotiated_uac2_alternate = None;
+        }
+    }
     let device = {
-        let mut guard = SESSION_STATE.lock();
-        let Some(state) = guard.as_mut() else {
-            return Ok((requested_format, None));
+        let guard = SESSION_STATE.lock();
+        let Some(state) = guard.as_ref() else {
+            return if constraint.is_some() {
+                Err(Error::InvalidState(
+                    "constrained PCM owner is unavailable".into(),
+                ))
+            } else {
+                Ok((requested_format, None))
+            };
         };
-        state.negotiated_uac2_alternate = None;
         state.device.clone()
     };
 
-    let claimed_handle = open_claimed_usb_handle(&device).map_err(Error::Claim)?;
+    let claimed_handle = if constraint.is_some() {
+        take_retained_usb_handle(&device, None)
+    } else {
+        open_claimed_usb_handle(&device)
+    }
+    .map_err(Error::Claim)?;
+    let strict_owner = constraint.map(|_| Arc::clone(&claimed_handle.handle));
     let lock_requested = current_lock_requested_for_fd(device.fd);
     let mut cleanup_interface: Option<u8> = None;
     let mut clock_choice: Option<ClockChoice> = None;
@@ -655,10 +684,44 @@ pub(super) fn negotiate_playback_format(
     let mut snapshot = None;
     let mut clean_descriptor = false;
     let mut clean_clock = None;
+    let mut prior_cleanup_started = false;
+    let mut strict_candidate = None;
+    let mut strict_map = None;
+    let mut strict_dsd_raw = None;
     if let Some(batch) = retry.as_deref_mut() {
         batch.clean = false;
     }
     let negotiated = (|| {
+        let usb_device = claimed_handle.handle.device();
+        let speed = resolve_device_speed(&usb_device);
+        // Do not disturb a previous route when the present configuration has
+        // no eligible named layout. Recheck after prior-route restoration.
+        let preview = constraint
+            .map(|constraint| {
+                scan::preview_named_layout(&claimed_handle, requested_format, speed, constraint)
+            })
+            .transpose()?;
+        if constraint.is_some() {
+            let mut guard = SESSION_STATE.lock();
+            let state = guard
+                .as_mut()
+                .ok_or_else(|| Error::InvalidState("no DAC is open".into()))?;
+            state.requested_playback_format = Some(requested_format);
+            state.playback_format = Some(requested_format);
+            state.clock_status = None;
+            state.clock_control_attempted = false;
+            state.clock_control_succeeded = false;
+            state.clock_verification_passed = false;
+            state.dac_mode = DacMode::FullControl;
+            state.direct_mode_refusal_reason = None;
+        }
+        prior_cleanup_started = true;
+        if constraint.is_some() {
+            clear_adc3_negotiation();
+            if let Some(state) = SESSION_STATE.lock().as_mut() {
+                state.negotiated_uac2_alternate = None;
+            }
+        }
         // SessionGuard excludes transfers; restore the preceding negotiation's
         // selector state before discovering this request's candidates.
         restore_requested_clock_route(&claimed_handle).map_err(Error::Transfer)?;
@@ -674,8 +737,6 @@ pub(super) fn negotiate_playback_format(
                 }
             }
         }
-        let usb_device = claimed_handle.handle.device();
-        let speed = resolve_device_speed(&usb_device);
         if snapshot.is_some()
             && rate_policy == crate::RatePolicy::Exact
             && descriptor_shape_absent(&claimed_handle, requested_format, speed)
@@ -691,16 +752,34 @@ pub(super) fn negotiate_playback_format(
                 offered: offered_alt_settings(),
             });
         }
-        let capability_model = build_usb_capability_model(
-            &usb_device,
-            &claimed_handle.handle,
-            speed,
-            &claimed_handle.claimed_interfaces,
-        )
-        .ok();
-        set_capability_model(capability_model.clone());
+        let capability_model = if constraint.is_some() {
+            None
+        } else {
+            let model = build_usb_capability_model(
+                &usb_device,
+                &claimed_handle.handle,
+                speed,
+                &claimed_handle.claimed_interfaces,
+            )
+            .ok();
+            set_capability_model(model.clone());
+            model
+        };
 
-        let (candidate, requested_format) =
+        let (candidate, requested_format) = if let Some(constraint) = constraint {
+            let prior = &preview.as_ref().expect("strict preview")[0];
+            let fresh =
+                scan::preview_named_layout(&claimed_handle, requested_format, speed, constraint)?;
+            let selected = &fresh[0];
+            if !uac2_live_alternate::same_strict_transport(&prior.0, &selected.0)
+                || prior.1 != selected.1
+            {
+                return Err(Error::InvalidState(
+                    "layout changed after prior-route cleanup".into(),
+                ));
+            }
+            (selected.0.clone(), requested_format)
+        } else {
             match select_owned_stream_candidate(&claimed_handle, requested_format, speed) {
                 Ok(candidate) => (candidate, requested_format),
                 Err(first) => {
@@ -735,7 +814,23 @@ pub(super) fn negotiate_playback_format(
                     }
                     replacement.ok_or_else(|| first.into_error(offered_alt_settings()))?
                 }
-            };
+            }
+        };
+        if constraint.is_some() {
+            strict_candidate = Some(candidate.clone());
+            strict_map = Some(preview.as_ref().expect("strict preview")[0].1.clone());
+            if requested_format.dsd_transport == DsdTransportMode::Native {
+                strict_dsd_raw = Some(
+                    playback_map::strict_native_dsd_maps(
+                        &usb_device,
+                        &claimed_handle.handle,
+                        &candidate,
+                    )
+                    .map_err(Error::Control)?
+                    .1,
+                );
+            }
+        }
 
         // Vendor pairs have no AudioControl clock. Negotiation stays read-only;
         // programmable DJM rates await stream setup and observed IN cadence.
@@ -812,21 +907,54 @@ pub(super) fn negotiate_playback_format(
             return Err(Error::Claim(error));
         }
 
-        if let Err(error) = claimed_handle.set_alternate_setting(candidate.interface_number, 0) {
-            let msg = format!(
-                "Failed to reset USB interface {} to alt 0 before negotiation: {}",
-                candidate.interface_number, error
-            );
-            set_last_error(Some(msg.clone()));
-            set_direct_mode_refusal_reason(Some(msg.clone()));
-            return Err(Error::Transfer(msg));
-        }
+        guarded_layout_mutation(
+            constraint.is_some(),
+            || {
+                let constraint = constraint.expect("strict constraint");
+                let fresh = scan::preview_named_layout(
+                    &claimed_handle,
+                    requested_format,
+                    speed,
+                    constraint,
+                )?;
+                let prior = &preview.as_ref().expect("strict preview")[0];
+                if strict_dsd_raw.as_ref().is_some_and(|raw| {
+                    playback_map::strict_native_dsd_maps(
+                        &usb_device,
+                        &claimed_handle.handle,
+                        &candidate,
+                    )
+                    .map_or(true, |(_, current)| &current != raw)
+                }) || !fresh.iter().any(|(next, map, _)| {
+                    uac2_live_alternate::same_strict_transport(next, &candidate) && *map == prior.1
+                }) {
+                    return Err(Error::InvalidState(
+                        "layout changed before clock mutation".into(),
+                    ));
+                }
+                Ok(())
+            },
+            || {
+                claimed_handle
+                    .set_alternate_setting(candidate.interface_number, 0)
+                    .map_err(|error| {
+                        let msg = format!(
+                            "Failed to reset USB interface {} to alt 0 before negotiation: {}",
+                            candidate.interface_number, error
+                        );
+                        set_last_error(Some(msg.clone()));
+                        set_direct_mode_refusal_reason(Some(msg.clone()));
+                        Error::Transfer(msg)
+                    })
+            },
+        )?;
         cleanup_interface = Some(candidate.interface_number);
         thread::sleep(Duration::from_millis(100));
         apply_itf_mode(&claimed_handle, &candidate, requested_format.dsd_transport)
             .map_err(Error::Transfer)?;
 
-        if !candidate.is_uac1
+        if constraint.is_none()
+            && !candidate.is_uac1
             && adc3_route_for_candidate(&usb_device, &claimed_handle.handle, &candidate)
                 .map_err(Error::Transfer)?
                 .is_some()
@@ -1021,7 +1149,7 @@ pub(super) fn negotiate_playback_format(
                 {
                     return Err(refusal);
                 }
-                if allow_unverified {
+                if allow_unverified && constraint.is_none() {
                     dac_mode = DacMode::FullControl;
                     set_effective_playback_format(requested_format);
                     set_dac_mode(dac_mode);
@@ -1045,6 +1173,7 @@ pub(super) fn negotiate_playback_format(
                                 &candidate,
                                 requested_format,
                                 choice,
+                                constraint,
                             ) {
                                 Ok(alternate) => alternate,
                                 Err(error) => {
@@ -1135,6 +1264,12 @@ pub(super) fn negotiate_playback_format(
                     offered: offered_alt_settings(),
                 });
             }
+            if constraint.is_some() {
+                return Err(Error::ClockUnverified {
+                    requested_hz: requested_format.sample_rate,
+                    reported_hz: reported_rate,
+                });
+            }
             let adaptive_rate = if has_multiplier(clock_choice.as_ref()) {
                 // A multiplied route can fall back only to its proven current
                 // wire cadence; RANGE alone does not establish a running rate.
@@ -1208,6 +1343,11 @@ pub(super) fn negotiate_playback_format(
                 "UAC 1.0 device: endpoint 0x{:02x} rate evidence awaits streaming alternate activation",
                 candidate.endpoint_address,
             ));
+        } else if constraint.is_some() {
+            return Err(Error::ClockUnverified {
+                requested_hz: requested_format.sample_rate,
+                reported_hz: None,
+            });
         } else if let Some(actual_rate) = choose_adaptive_sample_rate(
             requested_format.sample_rate,
             None,
@@ -1257,14 +1397,24 @@ pub(super) fn negotiate_playback_format(
             {
                 return Err(Error::ImplicitFeedbackUnsupported);
             }
-            let selected = select_stream_candidate(
-                &usb_device,
-                &claimed_handle.handle,
-                effective_format,
-                speed,
-                &claimed_handle.claimed_interfaces,
-            )
-            .map_err(|e| e.into_error(offered_alt_settings()))?;
+            let selected = if let Some(constraint) = constraint {
+                scan::preview_named_layout(&claimed_handle, effective_format, speed, constraint)?
+                    .into_iter()
+                    .map(|(candidate, _, _)| candidate)
+                    .find(|next| uac2_live_alternate::same_strict_transport(next, &candidate))
+                    .ok_or_else(|| {
+                        Error::InvalidState("implicit layout candidate changed".into())
+                    })?
+            } else {
+                select_stream_candidate(
+                    &usb_device,
+                    &claimed_handle.handle,
+                    effective_format,
+                    speed,
+                    &claimed_handle.claimed_interfaces,
+                )
+                .map_err(|e| e.into_error(offered_alt_settings()))?
+            };
             if selected.implicit_feedback != candidate.implicit_feedback {
                 return Err(Error::ImplicitFeedbackUnsupported);
             }
@@ -1283,13 +1433,68 @@ pub(super) fn negotiate_playback_format(
         Ok(effective_format)
     })();
 
-    let restoration_error = if negotiated.is_err() {
+    let negotiated = if negotiated.is_ok() && constraint.is_some() {
+        let final_candidate = uac2_alternate
+            .as_ref()
+            .map(|alt| &alt.candidate)
+            .or(strict_candidate.as_ref());
+        match (final_candidate, constraint) {
+            (Some(pin), Some(constraint)) => {
+                match scan::preview_named_layout(
+                    &claimed_handle,
+                    requested_format,
+                    resolve_device_speed(&claimed_handle.handle.device()),
+                    constraint,
+                )
+                .and_then(|candidates| {
+                    candidates
+                        .into_iter()
+                        .find(|(candidate, _, _)| {
+                            uac2_live_alternate::same_strict_transport(candidate, pin)
+                        })
+                        .map(|(_, map, _)| map)
+                        .ok_or_else(|| Error::InvalidState("final layout candidate changed".into()))
+                }) {
+                    Ok(map)
+                        if strict_dsd_raw.as_ref().map_or(true, |raw| {
+                            playback_map::strict_native_dsd_maps(
+                                &claimed_handle.handle.device(),
+                                &claimed_handle.handle,
+                                pin,
+                            )
+                            .is_ok_and(|(_, current)| &current == raw)
+                        }) && uac2_alternate
+                            .as_ref()
+                            .and_then(|alt| alt.layout_map.as_ref())
+                            .or(strict_map.as_ref())
+                            == Some(&map) =>
+                    {
+                        strict_map = Some(map);
+                        negotiated
+                    }
+                    Ok(_) => Err(Error::InvalidState("final layout map changed".into())),
+                    Err(error) => Err(error),
+                }
+            }
+            _ => Err(Error::InvalidState("final layout candidate missing".into())),
+        }
+    } else {
+        negotiated
+    };
+    let restoration_error = if negotiated.is_err() && prior_cleanup_started {
         restore_requested_clock_route(&claimed_handle).err()
     } else {
         None
     };
-    let cleanup_ok = cleanup_claimed_handle(claimed_handle, cleanup_interface, lock_requested);
-    if !cleanup_ok || negotiated.is_err() {
+    let cleanup_ok = if constraint.is_some() && !prior_cleanup_started {
+        // Preview did not acquire mutable leases. Return the exact owner as-is;
+        // even an old active-interface record must not trigger a new reset.
+        *IDLE_LOCK.lock() = Some(claimed_handle.into_idle_lock());
+        true
+    } else {
+        cleanup_claimed_handle(claimed_handle, cleanup_interface, lock_requested)
+    };
+    if !cleanup_ok || (negotiated.is_err() && prior_cleanup_started) {
         clear_adc3_negotiation();
         if let Some(state) = SESSION_STATE.lock().as_mut() {
             state.requested_playback_format = None;
@@ -1299,6 +1504,10 @@ pub(super) fn negotiate_playback_format(
             state.clock_control_succeeded = false;
             state.clock_verification_passed = false;
             state.negotiated_uac2_alternate = None;
+            state.negotiated_layout_candidate = None;
+            state.negotiated_layout_map = None;
+            state.negotiated_dsd_raw_map = None;
+            state.negotiated_layout_owner = None;
         }
     }
     if negotiated.is_err() && restoration_error.is_none() && cleanup_ok {
@@ -1357,6 +1566,13 @@ pub(super) fn negotiate_playback_format(
     }
     if negotiated.is_ok() {
         if let Some(state) = SESSION_STATE.lock().as_mut() {
+            state.negotiated_layout_candidate = uac2_alternate
+                .as_ref()
+                .map(|alt| alt.candidate.clone())
+                .or(strict_candidate);
+            state.negotiated_layout_map = strict_map;
+            state.negotiated_dsd_raw_map = strict_dsd_raw;
+            state.negotiated_layout_owner = strict_owner;
             state.negotiated_uac2_alternate = uac2_alternate;
         }
     }
@@ -1952,6 +2168,39 @@ mod evidence_tests {
         negotiation_reported_rate, rank_sample_rates, rates_for_format, test_model_alt,
     };
     use crate::transport::types::SamplingFrequencySubrange;
+
+    #[test]
+    fn strict_first_setter_requires_current_plan() {
+        use std::cell::RefCell;
+        let trace = RefCell::new(Vec::new());
+        let result = super::guarded_layout_mutation(
+            true,
+            || {
+                trace.borrow_mut().push("revalidate");
+                Err(crate::Error::InvalidState("changed map".into()))
+            },
+            || {
+                trace.borrow_mut().push("set_alt_zero");
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(crate::Error::InvalidState(_))));
+        assert_eq!(*trace.borrow(), ["revalidate"]);
+        trace.borrow_mut().clear();
+        super::guarded_layout_mutation(
+            true,
+            || {
+                trace.borrow_mut().push("revalidate");
+                Ok(())
+            },
+            || {
+                trace.borrow_mut().push("set_alt_zero");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(*trace.borrow(), ["revalidate", "set_alt_zero"]);
+    }
 
     #[test]
     fn uac1_clean_exclusion_requires_complete_standard_rate_and_encoding() {

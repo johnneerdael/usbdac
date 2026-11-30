@@ -46,7 +46,7 @@ Every claim that rests on a hardware run says so and names the device. A claim t
 ## What usbdac took, and what it did not
 
 - **From Flick:** the code, under the MIT licence, as recorded in `NOTICE`. This is the only project whose code is in usbdac.
-- **From Mornye and BitChord:** nothing in code. Their behaviour was studied, and several usbdac decisions were made after seeing what they do and why. Mornye is LGPL-3.0 and BitChord GPL-3.0; usbdac is MIT. `NOTICE` says: "No code from any other project was copied into this repository." The test suites, the data structures and the names are usbdac's own.
+- **From Mornye and BitChord:** nothing in code. Their behaviour was studied, and several usbdac decisions were made after seeing what they do and why. Mornye is LGPL-3.0 and BitChord GPL-3.0; usbdac is GPL-3.0-only, with Flick's original MIT notice preserved in `NOTICE`. `NOTICE` says: "No code from any other project was copied into this repository." The test suites, the data structures and the names are usbdac's own.
 - **Not a fork.** usbdac is a library with a public API, a Kotlin SDK, three output paths and an output selector. It started from Flick's driver and has been substantially reworked; it is not Flick's library and is not maintained as a branch of Flick.
 
 ## Revisions studied

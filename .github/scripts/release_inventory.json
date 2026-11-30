@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "maven": [
+    "usbdac",
+    "usbdac-media3",
+    "usbdac-player-core",
+    "usbdac-source-io",
+    "usbdac-formats-essential",
+    "usbdac-formats-archive",
+    "usbdac-soundfont-musescore",
+    "usbdac-formats-specialist-openmpt",
+    "usbdac-formats-specialist-fluidsynth",
+    "usbdac-formats-specialist-gme",
+    "usbdac-formats-specialist-sid",
+    "usbdac-formats-specialist-vgmstream",
+    "usbdac-player-digital",
+    "usbdac-output-iec",
+    "usbdac-player",
+    "usbdac-player-android-runtime"
+  ],
+  "crates": [
+    "usbdac-core",
+    "usbdac-player"
+  ]
+}

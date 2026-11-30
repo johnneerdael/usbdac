@@ -23,6 +23,7 @@ android {
 
     defaultConfig {
         minSdk = 26
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // R8 must keep the JNI surface of libusbdac.so: the native code looks
         // these classes and methods up by name.
         consumerProguardFiles("consumer-rules.pro")
@@ -57,9 +58,14 @@ kotlin {
 }
 
 dependencies {
+    compileOnly("androidx.annotation:annotation:1.9.1")
     // StateFlow, SharedFlow and Flow are part of the public API.
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
 
+    androidTestImplementation(project(":usbdac-player-core"))
+    androidTestImplementation(project(":usbdac-formats-essential"))
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     // The JVM has no org.json; Android supplies it at runtime.
@@ -149,7 +155,7 @@ dokka {
         val site = rootProject.projectDir.resolve("../docs/site/dokka")
         customStyleSheets.from(site.resolve("usbdac-dokka.css"))
         customAssets.from(site.resolve("logo-icon.svg"), rootProject.projectDir.resolve("../branding/fonts/Manrope.woff"))
-        footerMessage.set("usbdac · Direct USB audio. Clear evidence. · MIT licensed")
+        footerMessage.set("usbdac · Direct USB audio. Clear evidence. · GPLv3 licensed")
     }
     dokkaSourceSets.configureEach {
         includes.from("Module.md")
@@ -187,8 +193,8 @@ publishing {
                 }
                 licenses {
                     license {
-                        name.set("MIT License")
-                        url.set("https://opensource.org/licenses/MIT")
+                        name.set("GNU General Public License, version 3 only")
+                        url.set("https://www.gnu.org/licenses/gpl-3.0.html")
                         distribution.set("repo")
                     }
                 }

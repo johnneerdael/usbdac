@@ -1,0 +1,13 @@
+-keep class dev.usbdac.formats.archive.WavPackNativeInput { native <methods>; }
+-keepclassmembers class dev.usbdac.formats.archive.WavPackNativeIo { *; }
+-keep class dev.usbdac.formats.archive.WavPackException { <init>(java.lang.String); }
+
+-keep class dev.usbdac.formats.archive.dsf.DsfNativeInput { native <methods>; }
+-keepclassmembers class dev.usbdac.formats.archive.dsf.DsfNativeIo { *; }
+-keep class dev.usbdac.formats.archive.dsf.DsfException { <init>(java.lang.String); }
+-keep class dev.usbdac.formats.archive.dsd.DstNativeDecoder { native <methods>; }
+-keep class dev.usbdac.formats.archive.dsd.DsdNativeException { <init>(java.lang.String); }
+-keep class dev.usbdac.formats.archive.dsd.SacdNativeInput { native <methods>; }
+-keep class dev.usbdac.formats.archive.ArchiveSourceAdmissionAdapter { public <init>(); }
+-keepnames class dev.usbdac.formats.archive.ArchiveBoundExtension
+-keepnames class dev.usbdac.formats.archive.ArchiveDsdExtension

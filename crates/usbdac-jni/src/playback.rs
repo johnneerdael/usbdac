@@ -68,6 +68,7 @@ pub fn playback_resolve<'l>(
             conversion_options: options,
         };
         let entry = registry::dac(dac)?;
+        let [format_id] = registry::reserve_ids()?;
         let decision = entry.dac.resolve_playback(&request, &policy)?;
         let transform = match &decision.transform {
             PlaybackTransform::Direct => "direct",
@@ -102,7 +103,7 @@ pub fn playback_resolve<'l>(
             _ => None,
         };
         let format = decision.format;
-        let format_id = entry.remember_format(format.clone());
+        let format_id = entry.remember_format(format_id, format.clone())?;
         java_string(
             env,
             &json!({"format": json::stream_format(format_id, &format), "transform": transform, "fidelity": fidelity,

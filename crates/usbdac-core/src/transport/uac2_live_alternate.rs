@@ -6,6 +6,7 @@ pub(super) struct Uac2LiveAlternate {
     pub(super) candidate: IsoStreamCandidate,
     pub(super) format: PlaybackFormat,
     pub(super) clock: ClockChoice,
+    pub(super) layout_map: Option<crate::ChannelMap>,
     implicit_clock: Option<ClockChoice>,
 }
 
@@ -35,6 +36,7 @@ pub(super) fn select_uac2_live_alternate(
     original: &IsoStreamCandidate,
     format: PlaybackFormat,
     clock: &ClockChoice,
+    constraint: Option<&crate::pcm_layout::PcmChannelConstraint>,
 ) -> Result<Option<Uac2LiveAlternate>, LiveAlternateError> {
     // Unsupported protocols keep their existing activation path. Never turn a
     // descriptor/control error into permission to try a different transport.
@@ -46,35 +48,63 @@ pub(super) fn select_uac2_live_alternate(
     }
     verify_standard_descriptor(claimed, original)?;
     verify_clock(claimed, original, clock, Some(format.sample_rate))?;
-    let candidates = scan::select_stream_candidates(
-        &claimed.handle.device(),
-        &claimed.handle,
-        format,
-        original.usb_speed,
-        &claimed.claimed_interfaces,
-        true,
-    )
-    .map_err(|error| error.message().to_owned())?;
-    for candidate in candidates {
-        if !compatible(original, &candidate, format) {
-            continue;
+    let candidates: Vec<(IsoStreamCandidate, Option<crate::ChannelMap>)> =
+        if let Some(constraint) = constraint {
+            scan::preview_named_pcm(claimed, format, original.usb_speed, constraint)
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .map(|(candidate, map, _)| (candidate, Some(map)))
+                .collect()
+        } else {
+            scan::select_stream_candidates(
+                &claimed.handle.device(),
+                &claimed.handle,
+                format,
+                original.usb_speed,
+                &claimed.claimed_interfaces,
+                true,
+            )
+            .map_err(|error| error.message().to_owned())?
+            .into_iter()
+            .map(|candidate| (candidate, None))
+            .collect()
+        };
+    let selected = select_first_live(candidates, |candidate| {
+        if !compatible(original, candidate, format) {
+            return Ok(None);
         }
-        verify_standard_descriptor(claimed, &candidate)?;
-        verify_clock(claimed, &candidate, clock, Some(format.sample_rate))?;
-        if !live_available(claimed, &candidate)? {
-            continue;
+        verify_standard_descriptor(claimed, candidate)?;
+        verify_clock(claimed, candidate, clock, Some(format.sample_rate))?;
+        if !live_available(claimed, candidate)? {
+            return Ok(None);
         }
         // A bitmap read must not hide selector, raw multiplier or rate drift.
-        let implicit_clock = verify_clock(claimed, &candidate, clock, Some(format.sample_rate))?;
+        let implicit_clock = verify_clock(claimed, candidate, clock, Some(format.sample_rate))?;
         verify_clock(claimed, original, clock, Some(format.sample_rate))?;
+        Ok(Some(implicit_clock))
+    })?;
+    if let Some((candidate, layout_map, implicit_clock)) = selected {
         return Ok(Some(Uac2LiveAlternate {
             candidate,
             format,
             clock: clock.clone(),
+            layout_map,
             implicit_clock,
         }));
     }
     Err(LiveAlternateError::Unavailable)
+}
+
+fn select_first_live<T>(
+    candidates: Vec<(IsoStreamCandidate, Option<crate::ChannelMap>)>,
+    mut probe: impl FnMut(&IsoStreamCandidate) -> Result<Option<T>, LiveAlternateError>,
+) -> Result<Option<(IsoStreamCandidate, Option<crate::ChannelMap>, T)>, LiveAlternateError> {
+    for (candidate, map) in candidates {
+        if let Some(evidence) = probe(&candidate)? {
+            return Ok(Some((candidate, map, evidence)));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn rebuild_uac2_live_alternate(
@@ -83,21 +113,55 @@ pub(super) fn rebuild_uac2_live_alternate(
     speed: Speed,
     pin: &Uac2LiveAlternate,
 ) -> Result<IsoStreamCandidate, SelectError> {
+    rebuild_uac2_live_alternate_inner(claimed, format, speed, pin, None)
+}
+
+pub(super) fn rebuild_uac2_live_alternate_strict(
+    claimed: &ClaimedHandle,
+    format: PlaybackFormat,
+    speed: Speed,
+    pin: &Uac2LiveAlternate,
+    constraint: &crate::pcm_layout::PcmChannelConstraint,
+) -> Result<IsoStreamCandidate, SelectError> {
+    rebuild_uac2_live_alternate_inner(claimed, format, speed, pin, Some(constraint))
+}
+
+fn rebuild_uac2_live_alternate_inner(
+    claimed: &ClaimedHandle,
+    format: PlaybackFormat,
+    speed: Speed,
+    pin: &Uac2LiveAlternate,
+    constraint: Option<&crate::pcm_layout::PcmChannelConstraint>,
+) -> Result<IsoStreamCandidate, SelectError> {
     let refusal = |message: String| SelectError::NoMatch(message);
     if pin.format != format || pin.candidate.usb_speed != speed {
         return Err(refusal("Pinned UAC2 format or USB speed changed".into()));
     }
-    let candidates = scan::select_stream_candidates(
-        &claimed.handle.device(),
-        &claimed.handle,
-        format,
-        speed,
-        &claimed.claimed_interfaces,
-        true,
-    )?;
+    let candidates = if let Some(constraint) = constraint {
+        scan::preview_named_pcm(claimed, format, speed, constraint)
+            .map_err(|error| SelectError::NoMatch(error.to_string()))?
+            .into_iter()
+            .map(|(candidate, _, _)| candidate)
+            .collect()
+    } else {
+        scan::select_stream_candidates(
+            &claimed.handle.device(),
+            &claimed.handle,
+            format,
+            speed,
+            &claimed.claimed_interfaces,
+            true,
+        )?
+    };
     let candidate = candidates
         .into_iter()
-        .find(|candidate| same_transport(candidate, &pin.candidate))
+        .find(|candidate| {
+            if constraint.is_some() {
+                same_strict_transport(candidate, &pin.candidate)
+            } else {
+                same_transport(candidate, &pin.candidate)
+            }
+        })
         .ok_or_else(|| refusal("Pinned UAC2 transport evidence changed or disappeared".into()))?;
     verify_standard_descriptor(claimed, &candidate).map_err(refusal)?;
     // Reopening may need to reprogram the rate; the route and raw clock factors
@@ -337,7 +401,7 @@ fn same_feedback(a: Option<FeedbackEndpoint>, b: Option<FeedbackEndpoint>) -> bo
     }
 }
 
-fn same_transport(a: &IsoStreamCandidate, b: &IsoStreamCandidate) -> bool {
+pub(super) fn same_transport(a: &IsoStreamCandidate, b: &IsoStreamCandidate) -> bool {
     a.configuration_number == b.configuration_number
         && a.interface_number == b.interface_number
         && a.alt_setting == b.alt_setting
@@ -360,6 +424,10 @@ fn same_transport(a: &IsoStreamCandidate, b: &IsoStreamCandidate) -> bool {
         && a.implicit_feedback == b.implicit_feedback
         && a.terminal_link == b.terminal_link
         && a.is_uac1 == b.is_uac1
+}
+
+pub(super) fn same_strict_transport(a: &IsoStreamCandidate, b: &IsoStreamCandidate) -> bool {
+    same_transport(a, b) && a.sample_rates == b.sample_rates
 }
 
 #[cfg(test)]
@@ -477,5 +545,36 @@ mod tests {
         changed = original.clone();
         changed.sample_rates.push(48_000);
         assert!(same_transport(&original, &changed));
+        assert!(!same_strict_transport(&original, &changed));
+    }
+
+    #[test]
+    fn managed_alternative_filters_layout_before_live_bitmap_probe() {
+        use crate::{ChannelMap, ChannelPosition::*, PcmChannelConstraint, PcmLayoutPolicy};
+        let original = candidate();
+        let mut wrong = original.clone();
+        wrong.alt_setting = 2;
+        let mut good = original.clone();
+        good.alt_setting = 3;
+        let constraint =
+            PcmChannelConstraint::new(vec![FrontLeft, FrontRight], PcmLayoutPolicy::Permutation)
+                .unwrap();
+        let back = ChannelMap::from_positions(vec![BackLeft, BackRight]).unwrap();
+        let front = ChannelMap::from_positions(vec![FrontRight, FrontLeft]).unwrap();
+        let ranked =
+            scan::filter_named_candidates(vec![(wrong, back), (good, front.clone())], &constraint)
+                .into_iter()
+                .map(|(candidate, map, _)| (candidate, Some(map)))
+                .collect();
+        let mut probes = Vec::new();
+        let selected = select_first_live(ranked, |candidate| {
+            probes.push(candidate.alt_setting);
+            Ok(Some(()))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(probes, vec![3]);
+        assert_eq!(selected.0.alt_setting, 3);
+        assert_eq!(selected.1, Some(front));
     }
 }

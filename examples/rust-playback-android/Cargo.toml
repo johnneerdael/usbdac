@@ -1,0 +1,14 @@
+[package]
+name = "rust-playback-android-example"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+android-activity = { version = "=0.6.0", features = ["native-activity"] }
+jni = "=0.22.4"
+usbdac-player = "=0.0.0"

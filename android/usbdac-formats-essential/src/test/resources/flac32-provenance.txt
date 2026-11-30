@@ -1,0 +1,10 @@
+Analytical independent PCM vector: repeated 128 times, stereo equal channels, 48000 Hz.
+Each cycle uses signed32 LE sample values: -2147483648, -16777218, -16777217, -1, 0, 1, 16777217, 16777218, 2147483647.
+Input WAV: d86b8f8db77babda7aab72a8f3d0b407b775b31709d4366d955c048620edfc90
+Reference PCM: 324ed638ff281e7b0c0498ec4a6e4f5260f11c11a820cd0754a5c1e0f66b1d0d
+FLAC32: 0c1d4910f180d112f4d3c2b34e361116225975f1a14f749ee824b3ed27f2215f
+Generated with Xiph.Org FLAC 1.5.0: flac --best flac32-input.wav; metaflac reports 32 bits, 48000 Hz, 2 channels, 1152 frames.
+Independently decoded with FLAC 1.5.0 --decode --force-raw-format --endian=little --sign=signed and compared byte-for-byte with analytical reference.
+FFmpeg 9.0.2 local encoder was rejected because it emitted 24-bit FLAC despite a 32-bit request; its output is not used.
+No-seek-table variant: generated from FLAC32 above by metaflac 1.5.0 --dont-use-padding --remove --block-type=SEEKTABLE; 32-bit/1152 frames and decoded PCM rechecked against the same reference.
+SHA-256 d6d526ede89f31a352c6780721147d33933b9d1f8418a8dfc1fc0dc2d87332c6

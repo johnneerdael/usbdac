@@ -2,6 +2,10 @@ package dev.usbdac.internal
 
 import dev.usbdac.AAudioConfig
 import dev.usbdac.AAudioGrant
+import dev.usbdac.ConstrainedDsdFormat
+import dev.usbdac.DsdChannelConstraint
+import dev.usbdac.ConstrainedPcmFormat
+import dev.usbdac.PcmChannelConstraint
 import dev.usbdac.ConversionOptions
 import dev.usbdac.ConversionPlan
 import dev.usbdac.DacCapabilities
@@ -51,6 +55,20 @@ internal interface DirectLink : Closeable {
     /** An implementation without a native clean-refusal coordinator attempts only the first request. */
     fun negotiateCandidates(requests: List<StreamRequest>): StreamFormat = negotiate(requests.first())
 
+    /** Link-owned single-use named-layout authority. */
+    fun negotiateLayout(request: StreamRequest, constraint: PcmChannelConstraint): ConstrainedPcmFormat =
+        throw UnsupportedOperationException("named layouts unavailable")
+    fun negotiateLayoutCandidates(requests: List<StreamRequest>, constraint: PcmChannelConstraint): ConstrainedPcmFormat =
+        negotiateLayout(requests.first(), constraint)
+    fun openLayout(receipt: ConstrainedPcmFormat): PcmOutput =
+        throw UnsupportedOperationException("named layouts unavailable")
+
+    /** Separate native DSD proof; implementations without it must refuse. */
+    fun negotiateDsdLayout(request: StreamRequest, constraint: DsdChannelConstraint): ConstrainedDsdFormat =
+        throw dev.usbdac.DacException(dev.usbdac.DacErrorCode.UNSUPPORTED, "named native DSD unavailable")
+    fun openDsdLayout(receipt: ConstrainedDsdFormat): PcmOutput =
+        throw dev.usbdac.DacException(dev.usbdac.DacErrorCode.UNSUPPORTED, "named native DSD unavailable")
+
     /** Opens the stream in a format [negotiate] returned. */
     fun openStream(format: StreamFormat): PcmOutput
 
@@ -90,6 +108,8 @@ internal interface OutputPlatform {
 
     /** Opens a session on [dac]; the failures of `UsbDac.open`. */
     fun openDac(dac: DacDeviceInfo, config: DacConfig): DirectLink
+    fun supportsPlayerOriginalControls(): Boolean = false
+    fun openPlayerDac(dac: DacDeviceInfo, config: DacConfig, attachmentGeneration: Long, ownerId: Long, claimSnapshot: Long): DirectLink = openDac(dac, config)
 
     /** Host test platforms can order synthetic rates without loading Android JNI. */
     fun rankRates(requested: Int, rates: List<Int>): List<Int> {
@@ -134,6 +154,8 @@ internal interface OutputPlatform {
     fun plan(source: StreamRequest, target: StreamFormat): ConversionPlan
     fun plan(source: StreamRequest, target: StreamFormat, options: ConversionOptions): ConversionPlan = plan(source, target)
     fun converting(target: PcmOutput, plan: ConversionPlan): PcmOutput
+    fun convertingTracked(target: PcmOutput, plan: ConversionPlan): dev.usbdac.ConvertingOutput =
+        throw UnsupportedOperationException("tracked conversion unavailable")
 
     // ---- changes ----
 

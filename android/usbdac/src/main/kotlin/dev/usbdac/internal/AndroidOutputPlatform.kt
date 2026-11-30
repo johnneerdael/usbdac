@@ -52,6 +52,9 @@ internal class AndroidOutputPlatform(context: Context) : OutputPlatform {
     override fun hasPermission(dac: DacDeviceInfo): Boolean = UsbDac.hasPermission(app, dac)
 
     override fun openDac(dac: DacDeviceInfo, config: DacConfig): DirectLink = SessionLink(UsbDac.open(app, dac, config))
+    override fun supportsPlayerOriginalControls(): Boolean = true
+    override fun openPlayerDac(dac: DacDeviceInfo, config: DacConfig, attachmentGeneration: Long, ownerId: Long, claimSnapshot: Long): DirectLink =
+        SessionLink(UsbDac.openPlayer(app, dac, config, attachmentGeneration, ownerId, claimSnapshot))
 
     override fun activeRoute(): List<OutputRoute> {
         val manager = audioManager
@@ -123,6 +126,9 @@ internal class AndroidOutputPlatform(context: Context) : OutputPlatform {
     override fun converting(target: PcmOutput, plan: ConversionPlan): PcmOutput =
         ConvertingOutput(target, PcmConverter.create(plan))
 
+    override fun convertingTracked(target: PcmOutput, plan: ConversionPlan): ConvertingOutput =
+        ConvertingOutput(target, PcmConverter.create(plan), true)
+
     override fun hotplug(): Flow<DacHotplugEvent> = UsbDac.hotplug(app)
 
     override fun routeChanges(): Flow<OutputChange.RouteChanged> = callbackFlow {
@@ -169,6 +175,20 @@ internal class SessionLink(override val session: DacSession) : DirectLink {
     override fun negotiate(request: StreamRequest): StreamFormat = session.negotiate(request)
 
     override fun negotiateCandidates(requests: List<StreamRequest>): StreamFormat = session.negotiateCandidates(requests)
+
+    override fun negotiateLayout(request: StreamRequest, constraint: dev.usbdac.PcmChannelConstraint): dev.usbdac.ConstrainedPcmFormat =
+        session.negotiatePcmLayout(request, constraint)
+
+    override fun negotiateLayoutCandidates(requests: List<StreamRequest>, constraint: dev.usbdac.PcmChannelConstraint): dev.usbdac.ConstrainedPcmFormat =
+        session.negotiatePcmLayoutCandidates(requests, constraint)
+
+    override fun openLayout(receipt: dev.usbdac.ConstrainedPcmFormat): PcmOutput =
+        session.openPcmLayout(receipt).also { stream = it }
+
+    override fun negotiateDsdLayout(request: StreamRequest, constraint: dev.usbdac.DsdChannelConstraint): dev.usbdac.ConstrainedDsdFormat =
+        session.negotiateDsdLayout(request, constraint)
+    override fun openDsdLayout(receipt: dev.usbdac.ConstrainedDsdFormat): PcmOutput =
+        session.openDsdLayout(receipt).also { stream = it }
 
     override fun openStream(format: StreamFormat): PcmOutput = session.openStream(format).also { stream = it }
 

@@ -216,10 +216,11 @@ pub fn scarlett_mux_read<'l>(
 ) -> JString<'l> {
     run(&mut env, |env| {
         let entry = registry::dac(dac)?;
+        let [id] = registry::reserve_ids()?;
         let result = match entry.dac.scarlett_mux_read() {
             Ok(snapshot) => {
                 let mut v = mux_state(&snapshot);
-                v["snapshot_id"] = json!(entry.remember_scarlett_mux(snapshot)?);
+                v["snapshot_id"] = json!(entry.remember_scarlett_mux(id, snapshot)?);
                 json!({"value":v})
             }
             Err(e) => failure(e),
@@ -245,11 +246,12 @@ pub fn scarlett_mux_apply<'l>(
         )?;
         let entry = registry::dac(dac)?;
         let expected = entry.scarlett_mux(snapshot)?;
+        let [id] = registry::reserve_ids()?;
         let result = match entry.dac.scarlett_mux_apply(&MuxEdit { expected, routes }) {
             Ok(report) => {
                 let original = mux_state(&report.original);
                 let mut verified = mux_state(&report.verified);
-                verified["snapshot_id"] = json!(entry.remember_scarlett_mux(report.verified)?);
+                verified["snapshot_id"] = json!(entry.remember_scarlett_mux(id, report.verified)?);
                 json!({"value":{"original":original,"verified":verified}})
             }
             Err(e) => failure(e),
@@ -300,11 +302,17 @@ pub fn scarlett_read<'l>(mut env: EnvUnowned<'l>, _class: JObject<'l>, dac: i64)
 }
 fn fcp_read_value(dac: i64, remember: bool) -> Outcome<Value> {
     let entry = registry::dac(dac)?;
+    let id = if remember {
+        let [id] = registry::reserve_ids()?;
+        Some(id)
+    } else {
+        None
+    };
     Ok(match entry.dac.fcp_routing_read() {
         Ok(v) => {
             let mut value = fcp_readback(&v);
             if remember {
-                value["snapshot_id"] = json!(entry.remember_fcp(v)?);
+                value["snapshot_id"] = json!(entry.remember_fcp(id.expect("reserved"), v)?);
             }
             json!({"value":value})
         }
@@ -403,11 +411,17 @@ fn parse_gen1_edits(v: &Value) -> Outcome<Vec<Gen1Edit>> {
 }
 fn gen1_read_value(dac: i64, remember: bool) -> Outcome<Value> {
     let entry = registry::dac(dac)?;
+    let id = if remember {
+        let [id] = registry::reserve_ids()?;
+        Some(id)
+    } else {
+        None
+    };
     Ok(match entry.dac.scarlett_gen1_read() {
         Ok(v) => {
             let mut value = gen1_readback(&v);
             if remember {
-                value["snapshot_id"] = json!(entry.remember_gen1(v)?);
+                value["snapshot_id"] = json!(entry.remember_gen1(id.expect("reserved"), v)?);
             }
             json!({"value":value})
         }
@@ -454,11 +468,12 @@ pub fn scarlett_gen1_apply<'l>(
         )?;
         let entry = registry::dac(dac)?;
         let expected = entry.gen1(snapshot)?;
+        let [id] = registry::reserve_ids()?;
         let result = match entry.dac.scarlett_gen1_apply(&expected, &edits) {
             Ok(report) => {
                 let original = gen1_readback(&report.original);
                 let mut verified = gen1_readback(&report.verified);
-                verified["snapshot_id"] = json!(entry.remember_gen1(report.verified)?);
+                verified["snapshot_id"] = json!(entry.remember_gen1(id, report.verified)?);
                 json!({"value":{"original":original,"verified":verified}})
             }
             Err(e) => failure(e),
@@ -561,11 +576,12 @@ pub fn fcp_apply<'l>(
         )?;
         let entry = registry::dac(dac)?;
         let expected = entry.fcp(snapshot)?;
+        let [id] = registry::reserve_ids()?;
         let result = match entry.dac.fcp_routing_apply(&expected, &routes, &mixes) {
             Ok(report) => {
                 let original = fcp_readback(&report.original);
                 let mut verified = fcp_readback(&report.verified);
-                verified["snapshot_id"] = json!(entry.remember_fcp(report.verified)?);
+                verified["snapshot_id"] = json!(entry.remember_fcp(id, report.verified)?);
                 json!({"value":{"original":original,"verified":verified}})
             }
             Err(e) => failure(e),

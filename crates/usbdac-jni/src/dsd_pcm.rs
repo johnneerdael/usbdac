@@ -90,13 +90,14 @@ pub fn create<'l>(
         if seed >= 0 {
             options.dither_seed = seed as u64;
         }
+        let [id] = crate::registry::reserve_ids()?;
         let c = DsdPcmConverter::with_options(
             rate,
             channels,
             PcmFormat::new(target_rate, target_channels, sample),
             &options,
         )?;
-        let id = crate::registry::next_id();
+        let id = id.value();
         CONVERTERS.lock().insert(id, Arc::new(Mutex::new(c)));
         Ok(id as i64)
     })

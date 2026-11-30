@@ -1,0 +1,181 @@
+{
+  "build_receipt": {
+    "build_configuration": "\n  configuration:\n    --cc=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang\n    --ar=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ar\n    --ranlib=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ranlib\n    --sysroot=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk\n    --host-cflags='-isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk'\n    --host-ldflags='-isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk'\n    --prefix=/tmp/usbdac-iec-3b-OnZfWOss/ffmpeg-hostflags/install\n    --disable-everything\n    --disable-autodetect\n    --disable-network\n    --disable-doc\n    --disable-debug\n    --disable-shared\n    --enable-static\n    --disable-x86asm\n    --enable-ffmpeg\n    --disable-ffprobe\n    --enable-avcodec\n    --enable-avformat\n    --enable-avutil\n    --enable-avfilter\n    --enable-swresample\n    --enable-protocol=file\n    --enable-demuxer='pcm_s16le,ac3,eac3'\n    --enable-muxer='ac3,eac3,spdif'\n    --enable-encoder='ac3,eac3'\n    --enable-decoder=pcm_s16le\n    --enable-parser=ac3\n    --enable-filter='aresample,aformat,anull'\n\nExiting with exit code 0\n",
+    "capabilities": {
+      "-decoders": [
+        "pcm_s16le"
+      ],
+      "-demuxers": [
+        "s16le",
+        "ac3",
+        "eac3"
+      ],
+      "-encoders": [
+        "ac3",
+        "eac3"
+      ],
+      "-muxers": [
+        "spdif"
+      ]
+    },
+    "config_mak_sha256": "f0422494ce0ec6e4a92bdb37bca44aa8d04ff42c5ffab11ced7fcce114cdf665",
+    "ffmpeg_executable": "/private/tmp/usbdac-iec-3b-OnZfWOss/ffmpeg-hostflags/build/ffmpeg_g",
+    "ffmpeg_sha256": "bbde04dd2e3f30a42db8a2a71aade564407f97e56c05d0aa98e142dc88063c99",
+    "limitation": "Receipt binds observed signed source, selected build files and executable; it is not a hermetic build attestation.",
+    "schema": 1,
+    "source_archive_sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
+    "source_release": "9.1",
+    "verified_signing_fingerprint": "FCF986EA15E6E293A5644F10B4322F04D67658D8",
+    "verified_source_files": {
+      "configure": "cef6d8a2bbe34a2752665187ac6853a33eb2981c4d253909af16c0fb0372ee63",
+      "libavcodec/ac3enc.c": "03f6f2b0adf88166205fe9ebd3e825ca8509e402f7f057fb14b58b7439f49591",
+      "libavcodec/eac3enc.c": "9121ee74cdbaf8c713f47d077120e37a33947f17c1913b2bca02baff3dee8baf",
+      "libavformat/spdifenc.c": "ef40f67ffc004a7e4174159afa22f8686165db4c1601c32cb44ab87514f0509b"
+    },
+    "version": "ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers\nbuilt with Apple clang version 21.0.0 (clang-2100.4.1.1)\nconfiguration: --cc=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang --ar=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ar --ranlib=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ranlib --sysroot=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk --host-cflags='-isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk' --host-ldflags='-isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk' --prefix=/tmp/usbdac-iec-3b-OnZfWOss/ffmpeg-hostflags/install --disable-everything --disable-autodetect --disable-network --disable-doc --disable-debug --disable-shared --enable-static --disable-x86asm --enable-ffmpeg --disable-ffprobe --enable-avcodec --enable-avformat --enable-avutil --enable-avfilter --enable-swresample --enable-protocol=file --enable-demuxer='pcm_s16le,ac3,eac3' --enable-muxer='ac3,eac3,spdif' --enable-encoder='ac3,eac3' --enable-decoder=pcm_s16le --enable-parser=ac3 --enable-filter='aresample,aformat,anull'\nlibavutil      61. 19.100 / 61. 19.100\nlibavcodec     63. 24.100 / 63. 24.100\nlibavformat    63. 16.100 / 63. 16.100\nlibavdevice    63.  5.100 / 63.  5.100\nlibavfilter    12.  8.100 / 12.  8.100\nlibswscale     10.  5.100 / 10.  5.100\nlibswresample   7.  6.100 /  7.  6.100\n\nExiting with exit code 0\n"
+  },
+  "build_receipt_sha256": "b511a178a2f69f0abafa764db1bbd4be63e4f208cab6437bc6f1da880ea294e9",
+  "commands": [
+    [
+      "/private/tmp/usbdac-iec-3b-OnZfWOss/ffmpeg-hostflags/build/ffmpeg_g",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "s16le",
+      "-ar",
+      "48000",
+      "-ac",
+      "2",
+      "-i",
+      "/private/tmp/usbdac-iec-3b-OnZfWOss/reference-candidate/analytical-48k-stereo-s16le.pcm",
+      "-map",
+      "0:a:0",
+      "-threads",
+      "1",
+      "-flags",
+      "+bitexact",
+      "-c:a",
+      "ac3",
+      "-b:a",
+      "192k",
+      "-frames:a",
+      "3",
+      "-f",
+      "ac3",
+      "/private/tmp/usbdac-iec-3b-OnZfWOss/reference-candidate/ac3-encoded-stream.bin"
+    ],
+    [
+      "/private/tmp/usbdac-iec-3b-OnZfWOss/ffmpeg-hostflags/build/ffmpeg_g",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "ac3",
+      "-i",
+      "/private/tmp/usbdac-iec-3b-OnZfWOss/reference-candidate/ac3-encoded-stream.bin",
+      "-map",
+      "0:a:0",
+      "-frames:a",
+      "1",
+      "-c:a",
+      "copy",
+      "-f",
+      "spdif",
+      "/private/tmp/usbdac-iec-3b-OnZfWOss/reference-candidate/ac3-ffmpeg-spdif.bin"
+    ],
+    [
+      "/private/tmp/usbdac-iec-3b-OnZfWOss/ffmpeg-hostflags/build/ffmpeg_g",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "s16le",
+      "-ar",
+      "48000",
+      "-ac",
+      "2",
+      "-i",
+      "/private/tmp/usbdac-iec-3b-OnZfWOss/reference-candidate/analytical-48k-stereo-s16le.pcm",
+      "-map",
+      "0:a:0",
+      "-threads",
+      "1",
+      "-flags",
+      "+bitexact",
+      "-c:a",
+      "eac3",
+      "-b:a",
+      "192k",
+      "-frames:a",
+      "3",
+      "-f",
+      "eac3",
+      "/private/tmp/usbdac-iec-3b-OnZfWOss/reference-candidate/eac3-encoded-stream.bin"
+    ],
+    [
+      "/private/tmp/usbdac-iec-3b-OnZfWOss/ffmpeg-hostflags/build/ffmpeg_g",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "eac3",
+      "-i",
+      "/private/tmp/usbdac-iec-3b-OnZfWOss/reference-candidate/eac3-encoded-stream.bin",
+      "-map",
+      "0:a:0",
+      "-frames:a",
+      "1",
+      "-c:a",
+      "copy",
+      "-f",
+      "spdif",
+      "/private/tmp/usbdac-iec-3b-OnZfWOss/reference-candidate/eac3-ffmpeg-spdif.bin"
+    ]
+  ],
+  "eac3_signaling_basis": "Pinned FFmpeg eac3enc.c writes addbsie=0; generated encoder output is base, not an arbitrary EAC3 profile.",
+  "ffmpeg_binary_sha256": "bbde04dd2e3f30a42db8a2a71aade564407f97e56c05d0aa98e142dc88063c99",
+  "ffmpeg_source_archive_sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
+  "ffmpeg_version": "ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers\nbuilt with Apple clang version 21.0.0 (clang-2100.4.1.1)\nconfiguration: --cc=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang --ar=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ar --ranlib=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ranlib --sysroot=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk --host-cflags='-isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk' --host-ldflags='-isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk' --prefix=/tmp/usbdac-iec-3b-OnZfWOss/ffmpeg-hostflags/install --disable-everything --disable-autodetect --disable-network --disable-doc --disable-debug --disable-shared --enable-static --disable-x86asm --enable-ffmpeg --disable-ffprobe --enable-avcodec --enable-avformat --enable-avutil --enable-avfilter --enable-swresample --enable-protocol=file --enable-demuxer='pcm_s16le,ac3,eac3' --enable-muxer='ac3,eac3,spdif' --enable-encoder='ac3,eac3' --enable-decoder=pcm_s16le --enable-parser=ac3 --enable-filter='aresample,aformat,anull'\nlibavutil      61. 19.100 / 61. 19.100\nlibavcodec     63. 24.100 / 63. 24.100\nlibavformat    63. 16.100 / 63. 16.100\nlibavdevice    63.  5.100 / 63.  5.100\nlibavfilter    12.  8.100 / 12.  8.100\nlibswscale     10.  5.100 / 10.  5.100\nlibswresample   7.  6.100 /  7.  6.100\n\nExiting with exit code 0\n",
+  "files": [
+    {
+      "bytes": 6144,
+      "path": "ac3-ffmpeg-spdif.bin",
+      "sha256": "b6b2b62a41b223c229cc36b874652d026809187791f0d179866b421880c4dced"
+    },
+    {
+      "bytes": 768,
+      "path": "ac3-first-au.bin",
+      "sha256": "af7d2158774ca9cea65f2f4281165cacb7c8f3d1e0042d4e7c6d39d81e4a4ee1"
+    },
+    {
+      "bytes": 32768,
+      "path": "analytical-48k-stereo-s16le.pcm",
+      "sha256": "2814c137f3c564edd0d112c8dd9dc3e2a5f9a0e9d096ce9e581365399d15171d"
+    },
+    {
+      "bytes": 24576,
+      "path": "eac3-ffmpeg-spdif.bin",
+      "sha256": "1b0533f986892160005f5a47f3e39098c87a6c4ece5e32870a0fcb30e6d4599e"
+    },
+    {
+      "bytes": 768,
+      "path": "eac3-first-au.bin",
+      "sha256": "6aeda100f8f3aa8c529334507efcf46c1fede0bede57a3517bc033e88ac96129"
+    }
+  ],
+  "license": "CC0-1.0",
+  "oracle": "FFmpeg 9.1 libavformat/spdifenc.c; independent of Kodi/Nuvio packer",
+  "pcm_algorithm": "stereo 8192 frames: L=((i*73)%1023)-511, R=((i*127+19)%1023)-511, signed16le 48000Hz",
+  "schema": 1,
+  "unqualified": [
+    "1/2/3 block EAC3",
+    "dependent substreams",
+    "JOC",
+    "other sample rates"
+  ]
+}

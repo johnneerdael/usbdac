@@ -155,10 +155,10 @@ fn ranked_attempt_available(attempts: usize, elapsed: Duration) -> bool {
 pub(crate) fn negotiate(request: &StreamRequest) -> Result<StreamFormat, Error> {
     let requested = playback_format_from_request(request)?;
     if request.rate_policy != RatePolicy::NearestSupported || request.encoding != Encoding::Pcm {
-        return negotiate_impl(request, None, false);
+        return negotiate_impl(request, None, false, None);
     }
     let Some(owner) = retained_usb_handle_identity() else {
-        return negotiate_impl(request, None, false);
+        return negotiate_impl(request, None, false, None);
     };
     let _reservation = reserve_candidates()?;
     let model = SESSION_STATE
@@ -166,7 +166,7 @@ pub(crate) fn negotiate(request: &StreamRequest) -> Result<StreamFormat, Error> 
         .as_ref()
         .and_then(|state| state.capability_model.clone());
     let Some(model) = model else {
-        return negotiate_impl(request, None, true);
+        return negotiate_impl(request, None, true, None);
     };
     let rates = negotiate::rates_for_format(&model, requested);
     let mut batch = negotiate::RetryBaseline::new(owner);
@@ -337,7 +337,7 @@ fn negotiate_candidate_batch(
                 skipped.first().cloned(),
             ));
         };
-        return negotiate_impl(request, None, false)
+        return negotiate_impl(request, None, false, None)
             .map(|format| (format, skipped.len() + 1, skipped.first().cloned(), skipped));
     };
     let _reservation = reserve_candidates()?;
@@ -463,7 +463,7 @@ pub(crate) fn negotiate_attempt(
     batch: &mut negotiate::RetryBaseline,
     owner: usize,
 ) -> Result<StreamFormat, AttemptFailure> {
-    let result = negotiate_impl(request, Some(batch), true);
+    let result = negotiate_impl(request, Some(batch), true, None);
     result.map_err(|error| AttemptFailure {
         clean: batch.take_clean().then_some(CleanIdle { owner }),
         error,
@@ -474,6 +474,7 @@ fn negotiate_impl(
     request: &StreamRequest,
     retry: Option<&mut negotiate::RetryBaseline>,
     reserved: bool,
+    constraint: Option<&crate::pcm_layout::PcmChannelConstraint>,
 ) -> Result<StreamFormat, Error> {
     let requested = playback_format_from_request(request)?;
     let session_gate = USB_SESSION_GATE.lock();
@@ -490,6 +491,16 @@ fn negotiate_impl(
         let Some(state) = guard.as_mut() else {
             return Err(Error::InvalidState("no DAC is open".to_string()));
         };
+        state.device.clone()
+    };
+    let _session = (!reserved).then(SessionGuard::start_locked);
+    drop(session_gate);
+
+    if constraint.is_none() {
+        let mut guard = SESSION_STATE.lock();
+        let state = guard
+            .as_mut()
+            .ok_or_else(|| Error::InvalidState("no DAC is open".into()))?;
         state.requested_playback_format = Some(requested);
         state.playback_format = Some(requested);
         state.clock_status = None;
@@ -498,12 +509,10 @@ fn negotiate_impl(
         state.clock_verification_passed = false;
         state.dac_mode = DacMode::FullControl;
         state.direct_mode_refusal_reason = None;
-        state.device.clone()
-    };
-    let _session = (!reserved).then(SessionGuard::start_locked);
-    drop(session_gate);
+    }
 
-    let (effective, clock) = negotiate_playback_format(requested, request.rate_policy, retry)?;
+    let (effective, clock) =
+        negotiate_playback_format(requested, request.rate_policy, retry, constraint)?;
     let effective = SESSION_STATE
         .lock()
         .as_ref()
@@ -524,17 +533,76 @@ fn negotiate_impl(
     }
 
     let lock_requested = current_lock_requested_for_fd(device.fd);
-    let handle = open_claimed_usb_handle(&device).map_err(Error::Claim)?;
+    let owner = SESSION_STATE
+        .lock()
+        .as_ref()
+        .and_then(|state| state.negotiated_layout_owner.clone());
+    let handle = if constraint.is_some() {
+        take_retained_usb_handle(
+            &device,
+            Some(
+                owner
+                    .as_ref()
+                    .ok_or_else(|| Error::InvalidState("constrained PCM owner missing".into()))?,
+            ),
+        )
+    } else {
+        open_claimed_usb_handle(&device)
+    }
+    .map_err(Error::Claim)?;
     let usb_device = handle.handle.device();
     let speed = resolve_device_speed(&usb_device);
     // Keep any selectively woken ADC3 domain owned until its HC map is read.
-    let selected = select_owned_stream_candidate(&handle, effective, speed)
-        .map_err(|error| error.into_error(offered_alt_settings()))
-        .and_then(|candidate| {
-            let map = playback_map::for_candidate(&usb_device, &handle.handle, &candidate)
-                .map_err(Error::Control)?;
-            Ok((candidate, map))
-        });
+    let selected = if let Some(constraint) = constraint {
+        scan::preview_named_layout(&handle, effective, speed, constraint).and_then(|candidates| {
+            let (pin, expected_map) = SESSION_STATE
+                .lock()
+                .as_ref()
+                .and_then(|s| {
+                    Some((
+                        s.negotiated_layout_candidate.clone()?,
+                        s.negotiated_layout_map.clone()?,
+                    ))
+                })
+                .ok_or_else(|| {
+                    Error::InvalidState("negotiated layout candidate or map missing".into())
+                })?;
+            candidates
+                .into_iter()
+                .find(|(candidate, map, _)| {
+                    uac2_live_alternate::same_strict_transport(candidate, &pin)
+                        && *map == expected_map
+                })
+                .map(|(candidate, map, _)| (candidate, map))
+                .ok_or_else(|| {
+                    Error::InvalidState("negotiated layout candidate disappeared".into())
+                })
+        })
+    } else {
+        select_owned_stream_candidate(&handle, effective, speed)
+            .map_err(|error| error.into_error(offered_alt_settings()))
+            .and_then(|candidate| {
+                let map = playback_map::for_candidate(&usb_device, &handle.handle, &candidate)
+                    .map_err(Error::Control)?;
+                Ok((candidate, map))
+            })
+    };
+    let selected = selected.and_then(|(candidate, map)| {
+        if constraint.is_some() && effective.dsd_transport == DsdTransportMode::Native {
+            let (_, raw) =
+                playback_map::strict_native_dsd_maps(&usb_device, &handle.handle, &candidate)
+                    .map_err(Error::Control)?;
+            if SESSION_STATE
+                .lock()
+                .as_ref()
+                .and_then(|state| state.negotiated_dsd_raw_map.as_ref())
+                .map_or(true, |pinned| *pinned != raw)
+            {
+                return Err(Error::InvalidState("native DSD HC cluster changed".into()));
+            }
+        }
+        Ok((candidate, map))
+    });
     let restored = cleanup_claimed_handle(handle, None, lock_requested);
     if !restored {
         return Err(Error::Control(
@@ -582,6 +650,89 @@ fn negotiate_impl(
             None
         },
     })
+}
+
+pub(crate) fn negotiate_pcm_layout(
+    request: &StreamRequest,
+    constraint: &crate::pcm_layout::PcmChannelConstraint,
+) -> Result<StreamFormat, Error> {
+    negotiate_impl(request, None, false, Some(constraint))
+}
+
+pub(crate) fn validate_named_pcm_candidates(
+    requests: &[StreamRequest],
+    constraint: &crate::pcm_layout::PcmChannelConstraint,
+) -> Result<(), Error> {
+    if requests.is_empty() || requests.len() > MAX_RANKED_RATE_ATTEMPTS {
+        return Err(Error::InvalidArgument(
+            "expected one to eight named PCM candidates".into(),
+        ));
+    }
+    let mut seen = Vec::new();
+    for request in requests {
+        constraint.validate_request(request)?;
+        playback_format_from_request(request)?;
+        if seen.contains(request) {
+            return Err(Error::InvalidArgument(
+                "duplicate named PCM candidate".into(),
+            ));
+        }
+        seen.push(*request);
+    }
+    Ok(())
+}
+
+/// Negotiate a bounded ordered named set under one retained owner and reservation.
+pub(crate) fn negotiate_pcm_layout_candidates(
+    requests: &[StreamRequest],
+    constraint: &crate::pcm_layout::PcmChannelConstraint,
+) -> Result<StreamFormat, Error> {
+    validate_named_pcm_candidates(requests, constraint)?;
+    let owner = retained_usb_handle_identity()
+        .ok_or_else(|| Error::InvalidState("named PCM owner unavailable".into()))?;
+    let _reservation = reserve_candidates()?;
+    let mut batch = negotiate::RetryBaseline::new(owner);
+    let started = Instant::now();
+    let mut first = None;
+    for (attempt, request) in requests.iter().enumerate() {
+        if !ranked_attempt_available(attempt, started.elapsed()) {
+            break;
+        }
+        if retained_usb_handle_identity() != Some(owner) {
+            return Err(Error::InvalidState(
+                "named PCM owner changed between candidates".into(),
+            ));
+        }
+        match negotiate_impl(request, Some(&mut batch), true, Some(constraint)) {
+            Ok(format) => return Ok(format),
+            Err(error) => {
+                let clean = batch.take_clean();
+                if !matches!(&error, Error::Unsupported { .. }) || !clean {
+                    return Err(error);
+                }
+                if first.is_none() {
+                    first = Some(error);
+                }
+            }
+        }
+    }
+    Err(first.unwrap_or_else(|| Error::Unsupported {
+        reason: "no named PCM candidate was available".into(),
+        offered: offered_alt_settings(),
+    }))
+}
+
+pub(crate) fn open_pcm_layout(
+    format: &StreamFormat,
+    constraint: &crate::pcm_layout::PcmChannelConstraint,
+    events: EventSink,
+) -> Result<StreamHandle, Error> {
+    if !negotiation_matches(format) {
+        return Err(Error::InvalidState(
+            "layout negotiation changed; negotiate again".into(),
+        ));
+    }
+    stream_open::start_stream_layout(events, format, constraint)
 }
 
 /// Whether the session already holds the negotiation of `format`.

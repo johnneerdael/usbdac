@@ -1,6 +1,6 @@
 # ALSA parity design and implementation ledger
 
-Baseline `de8010bb427e3cc9184c2acc6cb084dcfc3ee719` (usbdac 0.1.1). Compare USB-IF protocol requirements, upstream ALSA behavior and the userspace limits of Android usbfs. Build independent MIT code and record hardware compatibility as evidence-backed data. Source baseline for Linux comparisons is v7.0, commit `028ef9c96e96197026887c0f092424679298aae8`.
+Baseline `de8010bb427e3cc9184c2acc6cb084dcfc3ee719` (usbdac 0.1.1). Compare USB-IF protocol requirements, upstream ALSA behavior and the userspace limits of Android usbfs. Build independent GPL-3.0-only code and record hardware compatibility as evidence-backed data. Source baseline for Linux comparisons is v7.0, commit `028ef9c96e96197026887c0f092424679298aae8`.
 
 ## Work and acceptance order
 

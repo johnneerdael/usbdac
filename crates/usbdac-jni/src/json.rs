@@ -691,6 +691,195 @@ pub fn parse_request(json: &str) -> Decoded<StreamRequest> {
     Ok(request.with_rate_policy(rate_policy))
 }
 
+pub fn parse_pcm_layout_request(
+    request: &str,
+    constraint: &str,
+) -> Decoded<(StreamRequest, usbdac_core::PcmChannelConstraint)> {
+    if request.len() > 4096 || constraint.len() > 4096 {
+        return Err(BadRequest("PCM layout JSON exceeds 4096 bytes".into()));
+    }
+    let request_value = parse(request, "PCM request")?;
+    let fields = object(&request_value, "PCM request")?;
+    if fields.keys().any(|key| {
+        ![
+            "sample_rate",
+            "channels",
+            "bit_depth",
+            "encoding",
+            "rate_policy",
+        ]
+        .contains(&key.as_str())
+    }) {
+        return Err(BadRequest("unknown PCM request field".into()));
+    }
+    if !matches!(
+        fields.get("encoding").and_then(Value::as_str),
+        Some("pcm" | "pcm_float32")
+    ) || fields.get("rate_policy").and_then(Value::as_str) != Some("exact")
+    {
+        return Err(BadRequest(
+            "strict PCM encoding and exact rate policy are required".into(),
+        ));
+    }
+    let request = parse_request(request)?;
+    let value = parse(constraint, "PCM layout")?;
+    let map = object(&value, "PCM layout")?;
+    if map.len() != 3 || map.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err(BadRequest("invalid PCM layout schema".into()));
+    }
+    let policy = match map.get("policy").and_then(Value::as_str) {
+        Some("exact_order") => usbdac_core::PcmLayoutPolicy::ExactOrder,
+        Some("permutation") => usbdac_core::PcmLayoutPolicy::Permutation,
+        _ => return Err(BadRequest("unknown PCM layout policy".into())),
+    };
+    let positions = map
+        .get("positions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| BadRequest("PCM positions must be an array".into()))?;
+    let positions = positions
+        .iter()
+        .map(|position| {
+            let name = position
+                .as_str()
+                .ok_or_else(|| BadRequest("PCM position must be a string".into()))?;
+            crate::capture_json::POSITIONS
+                .iter()
+                .find(|(label, _)| *label == name)
+                .map(|(_, position)| *position)
+                .ok_or_else(|| BadRequest("unknown PCM position".into()))
+        })
+        .collect::<Decoded<Vec<_>>>()?;
+    let constraint = usbdac_core::PcmChannelConstraint::new(positions, policy)
+        .map_err(|error| BadRequest(error.to_string()))?;
+    if !(request.encoding == Encoding::Pcm
+        || (request.encoding == Encoding::PcmFloat32 && request.bit_depth == 32))
+        || request.rate_policy != RatePolicy::Exact
+        || request.sample_rate == 0
+        || !matches!(request.bit_depth, 16 | 24 | 32)
+        || usize::from(request.channels) != constraint.positions().len()
+    {
+        return Err(BadRequest(
+            "PCM layout requires exact signed PCM16/24/32 and matching channels".into(),
+        ));
+    }
+    Ok((request, constraint))
+}
+
+pub fn parse_pcm_layout_candidates(
+    requests: &str,
+    constraint: &str,
+) -> Decoded<(Vec<StreamRequest>, usbdac_core::PcmChannelConstraint)> {
+    if requests.len() > 32768 {
+        return Err(BadRequest("named PCM candidates exceed limit".into()));
+    }
+    let value = parse(requests, "PCM candidates")?;
+    let values = value
+        .as_array()
+        .ok_or_else(|| BadRequest("PCM candidates must be an array".into()))?;
+    if values.is_empty() || values.len() > 8 {
+        return Err(BadRequest("expected one to eight PCM candidates".into()));
+    }
+    let mut parsed = Vec::with_capacity(values.len());
+    let mut channels = None;
+    for value in values {
+        let (request, current) = parse_pcm_layout_request(&value.to_string(), constraint)?;
+        if parsed.contains(&request) {
+            return Err(BadRequest("duplicate PCM candidate".into()));
+        }
+        parsed.push(request);
+        channels = Some(current);
+    }
+    Ok((parsed, channels.expect("nonempty candidates")))
+}
+
+pub fn pcm_layout_envelope(id: u64, receipt: &usbdac_core::ConstrainedPcmFormat) -> Value {
+    let positions = receipt
+        .constraint()
+        .positions()
+        .iter()
+        .map(|position| {
+            crate::capture_json::POSITIONS
+                .iter()
+                .find(|(_, known)| known == position)
+                .map(|(name, _)| *name)
+                .expect("validated position")
+        })
+        .collect::<Vec<_>>();
+    json!({"version":1, "receipt_id":id, "format":stream_format(0, receipt.format()),
+        "positions":positions, "policy":match receipt.constraint().policy() {usbdac_core::PcmLayoutPolicy::ExactOrder => "exact_order", usbdac_core::PcmLayoutPolicy::Permutation => "permutation"},
+        "wire_to_source":receipt.wire_to_source()})
+}
+
+pub fn parse_dsd_layout_request(
+    request: &str,
+    constraint: &str,
+) -> Decoded<(StreamRequest, usbdac_core::DsdChannelConstraint)> {
+    if request.len() > 4096 || constraint.len() > 4096 {
+        return Err(BadRequest("DSD layout JSON too large".into()));
+    }
+    let value = parse(request, "DSD request")?;
+    let fields = object(&value, "DSD request")?;
+    if fields.keys().any(|k| {
+        ![
+            "sample_rate",
+            "channels",
+            "bit_depth",
+            "encoding",
+            "dsd_bit_rate",
+            "rate_policy",
+        ]
+        .contains(&k.as_str())
+    }) || fields.get("encoding").and_then(Value::as_str) != Some("dsd_native")
+        || fields.get("rate_policy").and_then(Value::as_str) != Some("exact")
+    {
+        return Err(BadRequest("exact native DSD request required".into()));
+    }
+    let request = parse_request(request)?;
+    let value = parse(constraint, "DSD layout")?;
+    let fields = object(&value, "DSD layout")?;
+    if fields.len() != 2 || fields.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err(BadRequest("invalid DSD layout schema".into()));
+    }
+    let list = fields
+        .get("positions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| BadRequest("DSD positions required".into()))?;
+    let positions = list
+        .iter()
+        .map(|v| {
+            let name = v
+                .as_str()
+                .ok_or_else(|| BadRequest("DSD position must be a string".into()))?;
+            crate::capture_json::POSITIONS
+                .iter()
+                .find(|(label, _)| *label == name)
+                .map(|(_, p)| *p)
+                .ok_or_else(|| BadRequest("unknown DSD position".into()))
+        })
+        .collect::<Decoded<Vec<_>>>()?;
+    let constraint =
+        usbdac_core::DsdChannelConstraint::new(positions).map_err(|e| BadRequest(e.to_string()))?;
+    if usize::from(request.channels) != constraint.positions().len() {
+        return Err(BadRequest("DSD channel count mismatch".into()));
+    }
+    Ok((request, constraint))
+}
+pub fn dsd_layout_envelope(id: u64, receipt: &usbdac_core::ConstrainedDsdFormat) -> Value {
+    let positions = receipt
+        .constraint()
+        .positions()
+        .iter()
+        .map(|position| {
+            crate::capture_json::POSITIONS
+                .iter()
+                .find(|(_, known)| known == position)
+                .map(|(name, _)| *name)
+                .expect("validated position")
+        })
+        .collect::<Vec<_>>();
+    json!({"version":1,"receipt_id":id,"format":stream_format(0,receipt.format()),"positions":positions,"wire_to_source":receipt.wire_to_source()})
+}
+
 pub fn parse_device_info(json: &str) -> Decoded<DeviceInfo> {
     let value = parse(json, "device info")?;
     let map = object(&value, "device info")?;
@@ -925,6 +1114,35 @@ pub fn parse_config(json: Option<&str>) -> Decoded<DacConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_layout_codec_rejects_unknown_or_duplicate_positions() {
+        let request = r#"{"sample_rate":48000,"channels":2,"bit_depth":24,"encoding":"pcm","rate_policy":"exact"}"#;
+        let valid =
+            r#"{"version":1,"policy":"permutation","positions":["side_left","side_right"]}"#;
+        let (_, layout) = parse_pcm_layout_request(request, valid).ok().unwrap();
+        assert_eq!(
+            layout.positions(),
+            &[
+                usbdac_core::ChannelPosition::SideLeft,
+                usbdac_core::ChannelPosition::SideRight
+            ]
+        );
+        for bad in [
+            r#"{"version":1,"policy":"permutation","positions":["side_left","side_left"]}"#,
+            r#"{"version":1,"policy":"permutation","positions":["front_left","mystery"]}"#,
+            r#"{"version":1,"positions":["front_left","front_right"]}"#,
+        ] {
+            assert!(parse_pcm_layout_request(request, bad).is_err());
+        }
+        assert!(
+            parse_pcm_layout_request(&request.replace("\"exact\"", "\"nearest\""), valid).is_err()
+        );
+        assert!(parse_pcm_layout_request(request, &"x".repeat(4097)).is_err());
+        let legacy = r#"{"sample_rate":48000,"channels":2,"bit_depth":24}"#;
+        assert!(parse_request(legacy).is_ok());
+        assert!(parse_pcm_layout_request(legacy, valid).is_err());
+    }
 
     #[test]
     fn muted_minimum_is_explicit_negative_infinity_never_null_or_full_scale() {

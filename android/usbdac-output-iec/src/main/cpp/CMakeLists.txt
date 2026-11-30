@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+project(usbdac_iec_android LANGUAGES CXX)
+set(IEC_SOURCE "${CMAKE_CURRENT_LIST_DIR}/../../../../../native/iec")
+add_library(usbdac_iec_android SHARED iec_jni.cpp "${IEC_SOURCE}/src/iec_packer.cpp" "${IEC_SOURCE}/src/iec_internal.cpp")
+target_include_directories(usbdac_iec_android PRIVATE "${IEC_SOURCE}/include" "${IEC_SOURCE}/src")
+target_compile_features(usbdac_iec_android PRIVATE cxx_std_17)
+target_compile_options(usbdac_iec_android PRIVATE -fvisibility=hidden -Wall -Wextra -Werror)
+target_link_options(usbdac_iec_android PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_LIST_DIR}/exports.map" "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")

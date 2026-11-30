@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "source": "https://github.com/johnneerdael/media",
+  "commit": "098655475befda11a1811fc6c0f4502f4b18d5ac",
+  "kodi_revision": "not independently resolved",
+  "files": [
+    {
+      "path": "libraries/exoplayer_kodi_cpp_audiosink/src/main/jni/src/KodiIecPipeline.cpp",
+      "local": "native/iec/upstream/KodiIecPipeline.cpp",
+      "git_blob_sha1": "435a980856f80891db861d2093eeb4393f0f5322",
+      "sha256": "77c3edd9c1096ebf72009c46d63b853efacfacd23c9d40ca1c38d5737424f966",
+      "license": "GPL-3.0-or-later",
+      "copyright": "2026 Nuvio"
+    },
+    {
+      "path": "libraries/exoplayer_kodi_cpp_audiosink/src/main/jni/src/KodiIecPipeline.h",
+      "local": "native/iec/upstream/KodiIecPipeline.h",
+      "git_blob_sha1": "5727bb932ada4051326c8b29a3b7439443fa11a4",
+      "sha256": "82fa5a383d74191e1c6277bd1aa81cdd0e89713b213c4c9e6e840f5ecef111dd",
+      "license": "GPL-3.0-or-later",
+      "copyright": "2026 Nuvio"
+    },
+    {
+      "path": "libraries/cpp_audiosink/kodi/xbmc/cores/AudioEngine/Utils/AEPackIEC61937.cpp",
+      "local": "native/iec/upstream/AEPackIEC61937.cpp",
+      "git_blob_sha1": "43bfbf3c735c8df91b12ddb76d31f771fe811fc8",
+      "sha256": "5f3732e6a2cbc2aea9829556f35cd9618e4f744180e48fd364b18c23a3e27de0",
+      "license": "GPL-2.0-or-later",
+      "copyright": "2010-2018 Team Kodi"
+    },
+    {
+      "path": "libraries/cpp_audiosink/kodi/xbmc/cores/AudioEngine/Utils/AEPackIEC61937.h",
+      "local": "native/iec/upstream/AEPackIEC61937.h",
+      "git_blob_sha1": "7a6e72741c36b22c3972ca581055ce768215f2f0",
+      "sha256": "f51f9745b6798be171144390200c6558314b06e8f3cebcb5ee830ae74cccdb5a",
+      "license": "GPL-2.0-or-later",
+      "copyright": "2010-2018 Team Kodi"
+    },
+    {
+      "path": "libraries/cpp_audiosink/kodi/xbmc/cores/AudioEngine/Utils/AEBitstreamPacker.cpp",
+      "local": "native/iec/upstream/AEBitstreamPacker.cpp",
+      "git_blob_sha1": "eb9bd409309d4ffff3665d34e41cd1cfec4cbb97",
+      "sha256": "3e61bc47abe1d9e0ec61138b9b323fb931679c3e84d7ccc6c4ac5e857212bfaf",
+      "license": "GPL-2.0-or-later",
+      "copyright": "2010-2018 Team Kodi"
+    },
+    {
+      "path": "libraries/cpp_audiosink/kodi/xbmc/cores/AudioEngine/Utils/AEBitstreamPacker.h",
+      "local": "native/iec/upstream/AEBitstreamPacker.h",
+      "git_blob_sha1": "e3f62339567d5e2311a12e4d204050a4d0bbfa83",
+      "sha256": "edffe2f4058801e00ad0d50c6dd65ce2b76a2b6c6faa81d9396c0a7b12ba73ef",
+      "license": "GPL-2.0-or-later",
+      "copyright": "2010-2018 Team Kodi"
+    },
+    {
+      "path": "libraries/cpp_audiosink/kodi/xbmc/cores/AudioEngine/Utils/AEStreamInfo.cpp",
+      "local": "native/iec/upstream/AEStreamInfo.cpp",
+      "git_blob_sha1": "d30cf8e0f0f9dacefb3de381b2392caa3a9fc03c",
+      "sha256": "82d48104dd4a336b6ea2d6c8783ca4758271f21d9b8599e9812315b875a031db",
+      "license": "GPL-2.0-or-later",
+      "copyright": "2010-2018 Team Kodi"
+    },
+    {
+      "path": "libraries/cpp_audiosink/kodi/xbmc/cores/AudioEngine/Utils/AEStreamInfo.h",
+      "local": "native/iec/upstream/AEStreamInfo.h",
+      "git_blob_sha1": "5c9a43ebccedb831efa9ec971ccd246f01438686",
+      "sha256": "8acd12d5b3bdd124ab01bd7127e6bdefba3914ebe6355f5ac49695e5a0136895",
+      "license": "GPL-2.0-or-later",
+      "copyright": "2010-2018 Team Kodi"
+    }
+  ],
+  "adapted_lines": {
+    "AEPackIEC61937.cpp": "19-71: AC3/EAC3 preamble, word swap, zero padding; rewritten checked bounds",
+    "AEBitstreamPacker.cpp": "150-189: EAC3 aggregation, rewritten bounded and block-counted",
+    "AEStreamInfo.cpp": "295-471: AC3/EAC3 header parsing, rewritten bounded with unchecked CRC",
+    "KodiIecPipeline.cpp": "24-137: input/packet lifecycle and timestamps, rewritten ownership"
+  },
+  "modifications": [
+    "fixed bounds and odd input rejection",
+    "bounded RAII and no parser allocation ownership leak",
+    "explicit accumulation reset and overflow failure",
+    "rational PTS, source ownership, acknowledgement and generation",
+    "no FFmpeg runtime, logging, ActiveAE or physical route"
+  ],
+  "qualification": "host only; no output registration; short-block/dependent/JOC unqualified"
+}

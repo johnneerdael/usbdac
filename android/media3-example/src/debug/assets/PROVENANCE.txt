@@ -1,0 +1,6 @@
+Synthetic one-second stereo 48 kHz sine tones generated solely for the debug playback probe.
+FFmpeg 9.0.2, generated 2026-11-28. No external source material.
+MP3: ffmpeg -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=1' -ac 2 -c:a libmp3lame -b:a 128k -map_metadata -1 probe.mp3
+SHA-256 ba7118d0806960fa7b24a8be0688f829e32f1ac94e5e44d8428dd7fdeb40be8d
+AAC: ffmpeg -f lavfi -i 'sine=frequency=660:sample_rate=48000:duration=1' -ac 2 -c:a aac -b:a 128k -map_metadata -1 probe.m4a
+SHA-256 181cfd91765c30f5bd571b9a5e59969ebd7afea4ff078301d135ce44369e1883

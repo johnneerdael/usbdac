@@ -399,6 +399,23 @@ pub(crate) fn start_stream_with_capture(
     expected: &crate::StreamFormat,
     capture: Option<(&crate::capture::CaptureRequest, usize)>,
 ) -> Result<StreamHandle, Error> {
+    start_stream_guarded(events, expected, capture, None)
+}
+
+pub(crate) fn start_stream_layout(
+    events: EventSink,
+    expected: &crate::StreamFormat,
+    constraint: &crate::pcm_layout::PcmChannelConstraint,
+) -> Result<StreamHandle, Error> {
+    start_stream_guarded(events, expected, None, Some(constraint))
+}
+
+fn start_stream_guarded(
+    events: EventSink,
+    expected: &crate::StreamFormat,
+    capture: Option<(&crate::capture::CaptureRequest, usize)>,
+    constraint: Option<&crate::pcm_layout::PcmChannelConstraint>,
+) -> Result<StreamHandle, Error> {
     // Wait briefly for a previous stream's thread to finish its teardown: a
     // stream closed a moment ago may still be releasing the interface.
     for attempt in 0..15 {
@@ -423,7 +440,7 @@ pub(crate) fn start_stream_with_capture(
         }
         Arc::new(SessionGuard::start_locked())
     };
-    start_stream_inner_with_capture(events, &session, expected, capture)
+    start_stream_inner_with_capture(events, &session, expected, capture, constraint)
 }
 
 #[allow(unused_assignments)]
@@ -432,6 +449,7 @@ fn start_stream_inner_with_capture(
     session: &Arc<SessionGuard>,
     expected: &crate::StreamFormat,
     capture: Option<(&crate::capture::CaptureRequest, usize)>,
+    constraint: Option<&crate::pcm_layout::PcmChannelConstraint>,
 ) -> Result<StreamHandle, Error> {
     let config = settings().config.clone();
     let (state, mut playback_format) = {
@@ -449,7 +467,20 @@ fn start_stream_inner_with_capture(
     set_engine_state(EngineState::UsbInit, None);
     let clock_settle_delay_ms = settings().settle_delay_ms();
 
-    let claimed_handle = open_claimed_usb_handle(&state.device).map_err(|error| {
+    let claimed_handle = (if constraint.is_some() {
+        take_retained_usb_handle(
+            &state.device,
+            Some(
+                state
+                    .negotiated_layout_owner
+                    .as_ref()
+                    .ok_or_else(|| Error::InvalidState("constrained PCM owner missing".into()))?,
+            ),
+        )
+    } else {
+        open_claimed_usb_handle(&state.device)
+    })
+    .map_err(|error| {
         set_last_error(Some(error.clone()));
         set_direct_mode_refusal_reason(Some(error.clone()));
         set_engine_state(EngineState::Error, Some(error.clone()));
@@ -460,23 +491,64 @@ fn start_stream_inner_with_capture(
     let device = claimed_handle.handle.device();
     let speed = resolve_device_speed(&device);
     let lock_requested = current_lock_requested_for_fd(state.device.fd);
-    set_capability_model(
-        build_usb_capability_model(
-            &device,
-            &claimed_handle.handle,
-            speed,
-            &claimed_handle.claimed_interfaces,
-        )
-        .ok(),
-    );
-    let candidate = match select_owned_stream_candidate(&claimed_handle, playback_format, speed) {
+    if constraint.is_none() {
+        set_capability_model(
+            build_usb_capability_model(
+                &device,
+                &claimed_handle.handle,
+                speed,
+                &claimed_handle.claimed_interfaces,
+            )
+            .ok(),
+        );
+    }
+    let selected = if let Some(constraint) = constraint {
+        let pin = state
+            .negotiated_layout_candidate
+            .as_ref()
+            .ok_or_else(|| Error::InvalidState("strict candidate missing".into()));
+        pin.and_then(|pin| {
+            scan::preview_named_layout(&claimed_handle, playback_format, speed, constraint)
+                .and_then(|candidates| {
+                    candidates
+                        .into_iter()
+                        .find(|(candidate, _, _)| {
+                            uac2_live_alternate::same_strict_transport(candidate, pin)
+                        })
+                        .map(|(candidate, _, _)| candidate)
+                        .ok_or_else(|| Error::InvalidState("strict candidate changed".into()))
+                })
+        })
+        .and_then(|candidate| {
+            if let Some(alternate) = &state.negotiated_uac2_alternate {
+                let rebuilt = uac2_live_alternate::rebuild_uac2_live_alternate_strict(
+                    &claimed_handle,
+                    playback_format,
+                    speed,
+                    alternate,
+                    constraint,
+                )
+                .map_err(|error| error.into_error(offered_alt_settings()))?;
+                if !uac2_live_alternate::same_strict_transport(&candidate, &rebuilt) {
+                    return Err(Error::InvalidState(
+                        "strict managed alternate changed".into(),
+                    ));
+                }
+            }
+            Ok(candidate)
+        })
+    } else {
+        select_owned_stream_candidate(&claimed_handle, playback_format, speed)
+            .map_err(|error| error.into_error(offered_alt_settings()))
+    };
+    let candidate = match selected {
         Ok(candidate) => candidate,
         Err(error) => {
-            set_last_error(Some(error.message().to_string()));
-            set_direct_mode_refusal_reason(Some(error.message().to_string()));
-            set_engine_state(EngineState::Error, Some(error.message().to_string()));
+            set_last_error(Some(error.to_string()));
+            set_direct_mode_refusal_reason(Some(error.to_string()));
+            set_engine_state(EngineState::Error, Some(error.to_string()));
             cleanup_claimed_handle(claimed_handle, None, lock_requested);
-            return Err(error.into_error(offered_alt_settings()));
+            return Err(error);
         }
     };
     let vendor_profile = match vendor_pcm::for_candidate(&claimed_handle.handle, &candidate) {
@@ -486,8 +558,36 @@ fn start_stream_inner_with_capture(
             return Err(Error::Transfer(error));
         }
     };
-    let channel_map = match playback_map::for_candidate(&device, &claimed_handle.handle, &candidate)
+    let channel_map = match if constraint.is_some()
+        && playback_format.dsd_transport == DsdTransportMode::Native
     {
+        playback_map::strict_native_dsd_maps(&device, &claimed_handle.handle, &candidate).and_then(
+            |(projected, raw)| {
+                if state.negotiated_dsd_raw_map.as_ref() == Some(&raw) {
+                    Ok(projected)
+                } else {
+                    Err("native DSD HC cluster changed since negotiation".into())
+                }
+            },
+        )
+    } else if constraint.is_some() {
+        let config = device.active_config_descriptor().map_err(|e| e.to_string());
+        config
+            .and_then(|config| {
+                read_active_configuration_bytes_checked(&claimed_handle.handle, &config)
+                    .map_err(|e| e.to_string())
+            })
+            .and_then(|raw| {
+                playback_map::from_raw_strict(
+                    &raw,
+                    candidate.interface_number,
+                    candidate.alt_setting,
+                    candidate.channels,
+                )
+            })
+    } else {
+        playback_map::for_candidate(&device, &claimed_handle.handle, &candidate)
+    } {
         Ok(map) => map,
         Err(error) => {
             cleanup_claimed_handle(claimed_handle, None, lock_requested);
@@ -560,7 +660,8 @@ fn start_stream_inner_with_capture(
             current.requested_playback_format = Some(requested_playback_format);
         }
     }
-    let adc3_route = match if vendor_profile.is_some() || candidate.is_uac1 {
+    let adc3_route = match if constraint.is_some() || vendor_profile.is_some() || candidate.is_uac1
+    {
         Ok(None)
     } else {
         adc3_route_for_candidate(&device, &claimed_handle.handle, &candidate)
@@ -780,6 +881,26 @@ fn start_stream_inner_with_capture(
         set_engine_state(EngineState::Error, Some(error.clone()));
         duplex::cleanup_claimed(claimed_handle, attachment.as_ref(), None, lock_requested);
         return Err(Error::Claim(error));
+    }
+
+    if let Some(constraint) = constraint {
+        let check = scan::preview_named_layout(&claimed_handle, playback_format, speed, constraint)
+            .and_then(|candidates| {
+                candidates
+                    .into_iter()
+                    .find(|(next, map, _)| {
+                        uac2_live_alternate::same_strict_transport(next, &candidate)
+                            && constraint.matches_pinned_map(&expected.channel_map, map)
+                    })
+                    .map(|_| ())
+                    .ok_or_else(|| {
+                        Error::InvalidState("layout changed before stream activation".into())
+                    })
+            });
+        if let Err(error) = check {
+            duplex::cleanup_claimed(claimed_handle, attachment.as_ref(), None, lock_requested);
+            return Err(error);
+        }
     }
 
     if let Some(source) = candidate

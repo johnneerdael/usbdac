@@ -1,0 +1,54 @@
+{
+  "name": "FFmpeg",
+  "version": "9.1",
+  "tag": "n9.1",
+  "tag_object": "9d106a4c5a139fac2a62c349817017191217a9d8",
+  "commit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5",
+  "archive": "vendor/ffmpeg-9.1.tar.xz",
+  "archive_sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
+  "signature": "vendor/ffmpeg-9.1.tar.xz.asc",
+  "release_key": "vendor/ffmpeg-devel.asc",
+  "signing_fingerprint": "FCF986EA15E6E293A5644F10B4322F04D67658D8",
+  "tag_comparison": "All tracked tag files match release archive content; 27 git ignore/attributes files are omitted and FF_VERSION is archive-only.",
+  "patches": [
+    {
+      "path": "patches/ffmpeg-9.1-eac3-presentation.patch",
+      "sha256": "713e7eb23e97baa1b252836e5cb24ca126c7124c5bc20cbe2f295961545530cf",
+      "purpose": "Private E-AC-3 presentation decoding with persistent substream state and named replacement assembly."
+    }
+  ],
+  "android_ndk": "28.2.13676358",
+  "android_min_api": 26,
+  "abis": [
+    "arm64-v8a",
+    "armeabi-v7a",
+    "x86_64",
+    "x86"
+  ],
+  "components": "essential-components.txt",
+  "configuration": [
+    "--target-os=android",
+    "--enable-cross-compile",
+    "--enable-static",
+    "--disable-shared",
+    "--enable-pic",
+    "--enable-version3",
+    "--disable-programs",
+    "--disable-doc",
+    "--disable-avdevice",
+    "--disable-avfilter",
+    "--disable-swscale",
+    "--disable-network",
+    "--disable-autodetect",
+    "--disable-everything",
+    "--disable-x86asm",
+    "--enable-avformat",
+    "--enable-avcodec",
+    "--enable-avutil",
+    "--enable-swresample",
+    "--enable-zlib"
+  ],
+  "licensing": "FFmpeg LGPL version 3 or later, as configured; original license texts are retained in the signed source archive. Project bridge is GPL-3.0-only.",
+  "security_review_date": "2026-11-28",
+  "qualification": "Source pin only; no player format/profile or ABI is qualified by this manifest."
+}

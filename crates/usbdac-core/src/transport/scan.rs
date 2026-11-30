@@ -393,8 +393,28 @@ fn implicit_source_inventory(
     let Some(raw) = read_active_configuration_bytes(handle, config) else {
         return Vec::new();
     };
-    let functions = audio_functions(&raw);
+    implicit_source_inventory_from_raw(config, handle, speed, claimed_controls, &raw, false).0
+}
+
+fn implicit_source_inventory_from_raw(
+    config: &ConfigDescriptor,
+    handle: &DeviceHandle<Context>,
+    speed: Speed,
+    claimed_controls: Option<&[u8]>,
+    raw: &[u8],
+    strict: bool,
+) -> (Vec<ImplicitSourceCandidate>, Vec<u8>) {
+    if settings().has(crate::Quirk::SkipImplicitFeedback)
+        || !matches!(
+            speed,
+            Speed::Full | Speed::High | Speed::Super | Speed::SuperPlus
+        )
+    {
+        return (Vec::new(), Vec::new());
+    }
+    let functions = audio_functions(raw);
     let mut result = Vec::new();
+    let mut uncertain_controls = Vec::new();
     for interface in config.interfaces() {
         for alt in interface.descriptors() {
             if alt.class_code() != USB_CLASS_AUDIO
@@ -427,6 +447,16 @@ fn implicit_source_inventory(
             }
             let Some(clock) = strict_implicit_clock(config, handle, *control, format.terminal_link)
             else {
+                if strict
+                    && alt.protocol_code() == 0x20
+                    && alt.endpoint_descriptors().any(|ep| {
+                        ep.direction() == Direction::In
+                            && ep.transfer_type() == TransferType::Isochronous
+                            && ep.sync_type() == SyncType::Asynchronous
+                    })
+                {
+                    uncertain_controls.push(*control);
+                }
                 continue;
             };
             for ep in alt.endpoint_descriptors() {
@@ -465,7 +495,7 @@ fn implicit_source_inventory(
             }
         }
     }
-    result
+    (result, uncertain_controls)
 }
 
 /// Internal implicit-source ranking rules. Device-specific fixed/skip rules
@@ -560,7 +590,9 @@ fn resolve_implicit_source(
         sample_rate,
         standard_sink,
         false,
+        false,
     )
+    .unwrap_or_default()
     .into_iter()
     .next()
 }
@@ -577,9 +609,11 @@ fn resolve_implicit_sources(
     sample_rate: Option<u32>,
     standard_sink: bool,
     retain_alternates: bool,
-) -> Vec<ImplicitFeedbackSource> {
+    strict: bool,
+) -> Result<Vec<ImplicitFeedbackSource>, String> {
     let mut matching = Vec::new();
     let mut standard_sources = Vec::new();
+    let mut uncertain_range = false;
     for (source, rank) in associated_implicit_sources(
         inventory,
         config,
@@ -592,18 +626,25 @@ fn resolve_implicit_sources(
         sample_rate.is_some(),
         standard_sink,
         None,
-    ) {
+        strict,
+    )? {
         if let Some(sample_rate) = sample_rate {
             let rates = if source.rates.is_empty() {
-                get_wire_frequency_ranges(
+                match get_wire_frequency_ranges(
                     handle,
                     AudioControlClock {
                         interface_number: source.control_interface,
                         clock_id: source.clock.source_id,
                     },
                     Some(&source.clock),
-                )
-                .unwrap_or_default()
+                ) {
+                    Ok(ranges) => ranges,
+                    Err(_) if strict => {
+                        uncertain_range = true;
+                        continue;
+                    }
+                    Err(_) => Vec::new(),
+                }
             } else {
                 source.rates.clone()
             };
@@ -624,10 +665,13 @@ fn resolve_implicit_sources(
             standard_sources.push(source.source);
         }
     }
+    if matching.is_empty() && uncertain_range {
+        return Err("implicit feedback RANGE could not be read".into());
+    }
     if !retain_alternates {
-        return choose_implicit_source(matching, out_alt)
+        return Ok(choose_implicit_source(matching, out_alt)
             .into_iter()
-            .collect();
+            .collect());
     }
     let mut sources = ranked_implicit_sources(matching, out_alt, true);
     // Legacy descriptors keep their original selection. Additional live
@@ -640,7 +684,7 @@ fn resolve_implicit_sources(
     } else {
         sources.truncate(1);
     }
-    sources
+    Ok(sources)
 }
 
 /// Share association proof between exact selection and full-grid publication.
@@ -657,9 +701,12 @@ fn associated_implicit_sources<'a>(
     rate_proven: bool,
     standard_sink: bool,
     known_clock: Option<&ClockChoice>,
-) -> Vec<(&'a ImplicitSourceCandidate, u8)> {
-    let Ok(identity) = handle.device().device_descriptor() else {
-        return Vec::new();
+    strict: bool,
+) -> Result<Vec<(&'a ImplicitSourceCandidate, u8)>, String> {
+    let identity = match handle.device().device_descriptor() {
+        Ok(identity) => identity,
+        Err(error) if strict => return Err(format!("implicit feedback identity: {error}")),
+        Err(_) => return Ok(Vec::new()),
     };
     let profile = playback_implicit_profile(identity.vendor_id(), identity.product_id());
     let mut clocks = std::collections::HashMap::new();
@@ -695,11 +742,14 @@ fn associated_implicit_sources<'a>(
                 })
                 .as_ref()
         };
+        if clock.is_none() && strict {
+            return Err("implicit feedback output clock could not be proven".into());
+        }
         if clock.is_some_and(|clock| implicit_clocks_compatible(clock, &source.clock)) {
             matching.push((source, rank));
         }
     }
-    matching
+    Ok(matching)
 }
 
 /// Resolve only the unique IAD-owned OUT clock, never a global terminal-ID lookup.
@@ -756,7 +806,9 @@ fn standard_implicit_routes(
         !ranges.is_empty(),
         true,
         Some(clock),
-    );
+        false,
+    )
+    .unwrap_or_default();
     let matching: Vec<_> = associated
         .into_iter()
         .map(|(candidate, rank)| (candidate.source, rank))
@@ -2058,15 +2110,313 @@ pub(super) fn select_stream_candidates(
     claimed_interfaces: &[u8],
     retain_implicit_alternates: bool,
 ) -> Result<Vec<IsoStreamCandidate>, SelectError> {
-    let config_descriptor = device.active_config_descriptor().map_err(|error| {
-        SelectError::NoMatch(format!(
-            "Failed to read active USB config descriptor: {}",
-            error
-        ))
-    })?;
-    if let Some(profile) =
-        vendor_pcm::discover(handle, &config_descriptor, speed).map_err(SelectError::NoMatch)?
+    select_stream_candidates_inner(
+        device,
+        handle,
+        playback_format,
+        speed,
+        claimed_interfaces,
+        retain_implicit_alternates,
+        None,
+        None,
+    )
+}
+
+/// Enumerate only standard UAC1/UAC2 PCM candidates for the strict layout path.
+pub(super) fn select_standard_pcm_candidates(
+    device: &Device<Context>,
+    handle: &DeviceHandle<Context>,
+    playback_format: PlaybackFormat,
+    speed: Speed,
+    claimed_interfaces: &[u8],
+    raw: &[u8],
+    uncertain: &mut bool,
+) -> Result<Vec<IsoStreamCandidate>, SelectError> {
+    select_stream_candidates_inner(
+        device,
+        handle,
+        playback_format,
+        speed,
+        claimed_interfaces,
+        true,
+        Some(raw),
+        Some(uncertain),
+    )
+}
+
+/// Inspect one configuration snapshot, then retain the existing candidate order.
+pub(super) fn preview_named_pcm(
+    claimed: &ClaimedHandle,
+    format: PlaybackFormat,
+    speed: Speed,
+    constraint: &crate::pcm_layout::PcmChannelConstraint,
+) -> Result<Vec<(IsoStreamCandidate, crate::ChannelMap, Vec<usize>)>, crate::Error> {
+    let device = claimed.handle.device();
+    let config = device
+        .active_config_descriptor()
+        .map_err(|e| crate::Error::Control(e.to_string()))?;
+    if claimed
+        .handle
+        .active_configuration()
+        .map_err(|e| crate::Error::Control(e.to_string()))?
+        != config.number()
     {
+        return Err(crate::Error::InvalidState(
+            "active USB configuration changed".into(),
+        ));
+    }
+    let raw = read_active_configuration_bytes_checked(&claimed.handle, &config)?;
+    let mut uncertain_scan = false;
+    let candidates = select_standard_pcm_candidates(
+        &device,
+        &claimed.handle,
+        format,
+        speed,
+        &claimed.claimed_interfaces,
+        &raw,
+        &mut uncertain_scan,
+    )
+    .map_err(|e| e.into_error(offered_alt_settings()))?;
+    let mut maps: std::collections::HashMap<(u8, u8, u16), crate::ChannelMap> =
+        std::collections::HashMap::new();
+    let mut mapped = Vec::new();
+    let mut uncertain_rate = false;
+    for candidate in candidates {
+        if candidate.configuration_number != config.number()
+            || candidate.bit_resolution != format.bit_depth
+        {
+            continue;
+        }
+        if candidate.sample_rates.is_empty() {
+            if candidate.is_uac1 {
+                uncertain_rate = true;
+                continue;
+            }
+            let current_rate =
+                candidate_audio_control_clock_choice(&device, &claimed.handle, &candidate)
+                    .ok()
+                    .flatten()
+                    .and_then(|(clock, choice)| {
+                        get_wire_frequency(&claimed.handle, clock, Some(&choice)).ok()
+                    });
+            match current_rate {
+                Some(rate) if rate == format.sample_rate => {}
+                Some(_) => {
+                    uncertain_rate = true;
+                    continue;
+                }
+                None => {
+                    uncertain_rate = true;
+                    continue;
+                }
+            }
+        }
+        let key = (
+            candidate.interface_number,
+            candidate.alt_setting,
+            candidate.channels,
+        );
+        let map = if let Some(map) = maps.get(&key) {
+            map.clone()
+        } else {
+            if maps.len() == 64 {
+                return Err(crate::Error::InvalidState(
+                    "layout-profile map limit exceeded".into(),
+                ));
+            }
+            let map = playback_map::from_raw_strict(&raw, key.0, key.1, key.2)
+                .map_err(crate::Error::Control)?;
+            maps.insert(key, map.clone());
+            map
+        };
+        mapped.push((candidate, map));
+    }
+    let eligible = filter_named_candidates(mapped, constraint);
+    if eligible.is_empty() {
+        if uncertain_rate || uncertain_scan {
+            return Err(crate::Error::Control(
+                "PCM candidate, rate, or feedback evidence could not be proven".into(),
+            ));
+        }
+        return Err(crate::Error::Unsupported {
+            reason: "no eligible named PCM layout".into(),
+            offered: offered_alt_settings(),
+        });
+    }
+    Ok(eligible)
+}
+
+/// Shared strict transaction dispatcher; the DSD branch proves its own alternate map.
+pub(super) fn preview_named_layout(
+    claimed: &ClaimedHandle,
+    format: PlaybackFormat,
+    speed: Speed,
+    constraint: &crate::pcm_layout::PcmChannelConstraint,
+) -> Result<Vec<(IsoStreamCandidate, crate::ChannelMap, Vec<usize>)>, crate::Error> {
+    if format.dsd_transport == DsdTransportMode::Native {
+        let dsd = crate::DsdChannelConstraint::new(constraint.positions().to_vec())?;
+        preview_named_native_dsd(claimed, format, speed, &dsd)
+    } else {
+        preview_named_pcm(claimed, format, speed, constraint)
+    }
+}
+
+/// Pre-clock native-DSD candidates with a descriptor-backed map of that very
+/// alternate. Unknown RAW_DATA lanes and DoP carrier-only proof are refused.
+pub(super) fn preview_named_native_dsd(
+    claimed: &ClaimedHandle,
+    format: PlaybackFormat,
+    speed: Speed,
+    constraint: &crate::DsdChannelConstraint,
+) -> Result<Vec<(IsoStreamCandidate, crate::ChannelMap, Vec<usize>)>, crate::Error> {
+    if format.dsd_transport != DsdTransportMode::Native
+        || format.is_dop
+        || usize::from(format.channels) != constraint.positions().len()
+    {
+        return Err(crate::Error::InvalidArgument(
+            "named native DSD request required".into(),
+        ));
+    }
+    let device = claimed.handle.device();
+    let config = device
+        .active_config_descriptor()
+        .map_err(|e| crate::Error::Control(e.to_string()))?;
+    if claimed
+        .handle
+        .active_configuration()
+        .map_err(|e| crate::Error::Control(e.to_string()))?
+        != config.number()
+    {
+        return Err(crate::Error::InvalidState(
+            "active USB configuration changed".into(),
+        ));
+    }
+    // Fail on a malformed or changing descriptor snapshot even for ADC3 profiles.
+    let _raw = read_active_configuration_bytes_checked(&claimed.handle, &config)?;
+    let candidates = select_stream_candidates(
+        &device,
+        &claimed.handle,
+        format,
+        speed,
+        &claimed.claimed_interfaces,
+        true,
+    )
+    .map_err(|e| e.into_error(offered_alt_settings()))?;
+    let mut eligible = Vec::new();
+    for candidate in candidates {
+        if candidate.configuration_number != config.number() || candidate.native_dsd.is_none() {
+            continue;
+        }
+        let (map, _) =
+            match playback_map::strict_native_dsd_maps(&device, &claimed.handle, &candidate) {
+                Ok(maps) => maps,
+                Err(_) => continue,
+            };
+        if let Some(permutation) = constraint.permutation(&map) {
+            eligible.push((candidate, map, permutation));
+            if eligible.len() > 256 {
+                return Err(crate::Error::Control("DSD candidate limit exceeded".into()));
+            }
+        }
+    }
+    if eligible.is_empty() {
+        return Err(crate::Error::Unsupported {
+            reason: "no native DSD alternate proves the requested lane identities".into(),
+            offered: offered_alt_settings(),
+        });
+    }
+    Ok(eligible)
+}
+
+pub(super) fn filter_named_candidates<T>(
+    ranked: Vec<(T, crate::ChannelMap)>,
+    constraint: &crate::pcm_layout::PcmChannelConstraint,
+) -> Vec<(T, crate::ChannelMap, Vec<usize>)> {
+    ranked
+        .into_iter()
+        .filter_map(|(candidate, map)| {
+            constraint
+                .permutation(&map)
+                .map(|permutation| (candidate, map, permutation))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod strict_layout_selection_tests {
+    use super::{filter_named_candidates, uncertain_feedback_affects};
+    use crate::{ChannelMap, ChannelPosition::*, PcmChannelConstraint, PcmLayoutPolicy};
+
+    #[test]
+    fn lower_ranked_eligible_layout_survives_without_side_back_substitution() {
+        let constraint = PcmChannelConstraint::new(
+            vec![FrontLeft, FrontRight, SideLeft, SideRight],
+            PcmLayoutPolicy::Permutation,
+        )
+        .unwrap();
+        let back =
+            ChannelMap::from_positions(vec![FrontLeft, FrontRight, BackLeft, BackRight]).unwrap();
+        let side =
+            ChannelMap::from_positions(vec![SideRight, FrontLeft, SideLeft, FrontRight]).unwrap();
+        let selected =
+            filter_named_candidates(vec![("back", back.clone()), ("side", side)], &constraint);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].0, "side");
+        assert_eq!(selected[0].2, vec![3, 0, 2, 1]);
+        assert!(filter_named_candidates(vec![("back", back)], &constraint).is_empty());
+    }
+
+    #[test]
+    fn uncertain_feedback_is_scoped_to_its_function() {
+        let functions = vec![(1, vec![1, 2, 3]), (4, vec![4, 5, 6])];
+        assert!(uncertain_feedback_affects(&functions, &[1], 2));
+        assert!(!uncertain_feedback_affects(&functions, &[1], 5));
+    }
+}
+
+fn select_stream_candidates_inner(
+    device: &Device<Context>,
+    handle: &DeviceHandle<Context>,
+    playback_format: PlaybackFormat,
+    speed: Speed,
+    claimed_interfaces: &[u8],
+    retain_implicit_alternates: bool,
+    strict_raw: Option<&[u8]>,
+    uncertainty: Option<&mut bool>,
+) -> Result<Vec<IsoStreamCandidate>, SelectError> {
+    let strict_standard = strict_raw.is_some();
+    if strict_standard {
+        device
+            .device_descriptor()
+            .map_err(|error| SelectError::Control(format!("USB identity read: {error}")))?;
+    }
+    let config_descriptor = device.active_config_descriptor().map_err(|error| {
+        let message = format!("Failed to read active USB config descriptor: {}", error);
+        if strict_standard {
+            SelectError::Control(message)
+        } else {
+            SelectError::NoMatch(message)
+        }
+    })?;
+    if strict_standard && settings().source_has(crate::Quirk::TxLengthPrefix) {
+        return Err(SelectError::NoMatch(
+            "vendor framing is outside the constrained layout profile".into(),
+        ));
+    }
+    if let Some(profile) =
+        vendor_pcm::discover(handle, &config_descriptor, speed).map_err(|error| {
+            if strict_standard {
+                SelectError::Control(error)
+            } else {
+                SelectError::NoMatch(error)
+            }
+        })?
+    {
+        if strict_standard {
+            return Err(SelectError::NoMatch(
+                "vendor-managed PCM is outside the constrained layout profile".into(),
+            ));
+        }
         if !profile.claims_match(claimed_interfaces) {
             return Err(SelectError::Claim(
                 "vendor PCM requires exactly its proven interface claims".into(),
@@ -2090,11 +2440,26 @@ pub(super) fn select_stream_candidates(
         }
         return Ok(vec![profile.candidate(config_descriptor.number())]);
     }
-    let implicit_sources =
-        implicit_source_inventory(&config_descriptor, handle, speed, Some(claimed_interfaces));
+    let (implicit_sources, uncertain_controls) = if let Some(raw) = strict_raw {
+        implicit_source_inventory_from_raw(
+            &config_descriptor,
+            handle,
+            speed,
+            Some(claimed_interfaces),
+            raw,
+            true,
+        )
+    } else {
+        (
+            implicit_source_inventory(&config_descriptor, handle, speed, Some(claimed_interfaces)),
+            Vec::new(),
+        )
+    };
     let mut refused_unsynchronized = false;
     let mut refused_claim = None;
     let mut interval_refusal: Option<String> = None;
+    let mut uncertain_implicit = false;
+    let mut uncertain_descriptor = false;
     let allow_unsynchronized_async = settings().allow_unsynchronized_async();
     let mut candidates = Vec::new();
     let prefer_padded_24bit_transport = settings().prefer_padded_24bit();
@@ -2110,10 +2475,24 @@ pub(super) fn select_stream_candidates(
             {
                 continue;
             }
+            if strict_standard && !matches!(descriptor.protocol_code(), 0 | 0x20) {
+                continue;
+            }
 
             let mut stream_format = match parse_android_streaming_interface_format(&descriptor) {
                 Some(format) => format,
-                None => continue,
+                None => {
+                    if strict_standard
+                        && descriptor.setting_number() != 0
+                        && descriptor.endpoint_descriptors().any(|ep| {
+                            ep.direction() == Direction::Out
+                                && ep.transfer_type() == TransferType::Isochronous
+                        })
+                    {
+                        uncertain_descriptor = true;
+                    }
+                    continue;
+                }
             };
             if playback_format.dsd_transport == DsdTransportMode::None {
                 let tag = playback_format.pcm_encoding.format_tag();
@@ -2337,15 +2716,46 @@ pub(super) fn select_stream_candidates(
                 } else {
                     max_packet_bytes
                 };
-                let Ok(discovered_feedback) = checked_standard_feedback(
+                let discovered_feedback = match checked_standard_feedback(
                     &descriptor,
                     endpoint.address(),
                     endpoint.synch_address(),
                     endpoint.sync_type(),
                     speed,
-                ) else {
-                    continue;
+                ) {
+                    Ok(feedback) => feedback,
+                    Err(_) => {
+                        if strict_standard {
+                            uncertain_implicit = true;
+                        }
+                        continue;
+                    }
                 };
+                let uncertain_input = strict_standard
+                    && endpoint.sync_type() == SyncType::Asynchronous
+                    && discovered_feedback.is_none()
+                    && strict_raw.is_some_and(|raw| {
+                        uncertain_feedback_affects(
+                            &audio_functions(raw),
+                            &uncertain_controls,
+                            descriptor.interface_number(),
+                        )
+                    });
+                if let Some(raw) = strict_raw.filter(|_| {
+                    endpoint.sync_type() == SyncType::Asynchronous && discovered_feedback.is_none()
+                }) {
+                    let functions = audio_functions(raw);
+                    let owners: Vec<_> = functions
+                        .iter()
+                        .filter(|(_, ids)| ids.contains(&descriptor.interface_number()))
+                        .collect();
+                    if !matches!(owners.as_slice(), [(control, _)] if claimed_interfaces.contains(control)
+                        && strict_implicit_clock(&config_descriptor, handle, *control, stream_format.terminal_link).is_some())
+                    {
+                        uncertain_implicit = true;
+                        continue;
+                    }
+                }
                 let discovered_implicit_sources = if endpoint.sync_type() == SyncType::Asynchronous
                     && discovered_feedback.is_none()
                     && !stream_format.is_uac1
@@ -2353,7 +2763,7 @@ pub(super) fn select_stream_candidates(
                     && (1..=16).contains(&endpoint.interval())
                     && valid_standard_implicit_capacity(&endpoint, speed)
                 {
-                    resolve_implicit_sources(
+                    match resolve_implicit_sources(
                         &implicit_sources,
                         &config_descriptor,
                         handle,
@@ -2370,10 +2780,21 @@ pub(super) fn select_stream_candidates(
                             && standard_implicit_pcm_format(&stream_format)
                             && playback_format.dsd_transport == DsdTransportMode::None
                             && !playback_format.is_dop,
-                    )
+                        strict_standard,
+                    ) {
+                        Ok(sources) => sources,
+                        Err(_) => {
+                            uncertain_implicit = true;
+                            continue;
+                        }
+                    }
                 } else {
                     Vec::new()
                 };
+                if uncertain_input && discovered_implicit_sources.is_empty() {
+                    uncertain_implicit = true;
+                    continue;
+                }
                 let discovered_implicit = discovered_implicit_sources.first().copied();
                 let implicit_feedback = if settings().disable_feedback() {
                     None
@@ -2487,6 +2908,11 @@ pub(super) fn select_stream_candidates(
                     vec![None]
                 };
                 for implicit_feedback in implicit_alternates {
+                    if strict_standard && candidates.len() == 256 {
+                        return Err(SelectError::NoMatch(
+                            "layout-profile candidate limit exceeded".into(),
+                        ));
+                    }
                     candidates.push(IsoStreamCandidate {
                         configuration_number: config_descriptor.number(),
                         interface_number: descriptor.interface_number(),
@@ -2518,15 +2944,17 @@ pub(super) fn select_stream_candidates(
         }
     }
 
-    for (candidate, ranges) in adc3::adc3_candidates_with_ranges(
-        device,
-        handle,
-        speed,
-        claimed_interfaces,
-        playback_format.dsd_transport != DsdTransportMode::DoP,
-    ) {
-        if adc3::adc3_candidate_matches_ranges(&candidate, &ranges, playback_format) {
-            candidates.push(candidate);
+    if !strict_standard {
+        for (candidate, ranges) in adc3::adc3_candidates_with_ranges(
+            device,
+            handle,
+            speed,
+            claimed_interfaces,
+            playback_format.dsd_transport != DsdTransportMode::DoP,
+        ) {
+            if adc3::adc3_candidate_matches_ranges(&candidate, &ranges, playback_format) {
+                candidates.push(candidate);
+            }
         }
     }
     let dsd_bit_rate = playback_format.dsd_bit_rate;
@@ -2564,7 +2992,20 @@ pub(super) fn select_stream_candidates(
         format!("{} Hz", playback_format.sample_rate)
     };
     if !candidates.is_empty() {
+        if let Some(uncertainty) = uncertainty {
+            *uncertainty = uncertain_implicit || uncertain_descriptor;
+        }
         return Ok(candidates);
+    }
+    if strict_standard && uncertain_implicit {
+        return Err(SelectError::Control(
+            "implicit feedback clock or control could not be proven".into(),
+        ));
+    }
+    if strict_standard && uncertain_descriptor {
+        return Err(SelectError::Control(
+            "streaming descriptor could not be proven".into(),
+        ));
     }
     if let Some(interface) = refused_claim {
         return Err(SelectError::Claim(format!(
@@ -2587,6 +3028,12 @@ pub(super) fn select_stream_candidates(
             label_rate, playback_format.bit_depth, playback_format.channels
         ),
     }))
+}
+
+fn uncertain_feedback_affects(functions: &[(u8, Vec<u8>)], uncertain: &[u8], output: u8) -> bool {
+    functions
+        .iter()
+        .any(|(control, ids)| uncertain.contains(control) && ids.contains(&output))
 }
 
 /// Log every descriptor-level endpoint that *could* be a UAC2 feedback source,

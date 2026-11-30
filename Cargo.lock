@@ -635,6 +635,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "usbdac-player"
+version = "0.2.5"
+dependencies = [
+ "jni",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "usbdac-profiles"
 version = "0.2.5"
 dependencies = [

@@ -1,0 +1,2 @@
+-keep class dev.usbdac.player.runtime.RustPlaybackCallbacks { *; }
+-keep class dev.usbdac.player.runtime.RustPlaybackRuntime { public static *; }

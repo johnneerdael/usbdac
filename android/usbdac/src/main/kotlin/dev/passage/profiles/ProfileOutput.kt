@@ -27,7 +27,7 @@ public class ProfileOutput internal constructor(
     initialProfile: PassageProfile,
     internal val processor: ProfileProcessor?,
     transport: StateFlow<BitPerfectState> = target.bitPerfect,
-) : PcmOutput {
+) : PcmOutput, PlayerPcmProfileStage {
     /** A processor built by [updateProfile], waiting for the next [write]. */
     private val update = AtomicReference<ProfileProcessor?>(null)
 
@@ -42,6 +42,67 @@ public class ProfileOutput internal constructor(
     private val frameBytes: Int = format.bytesPerFrame
     private var draining = false
     private var targetDrained = false
+    private var playerControlled = false
+    private var playerEpoch = 1L
+    private var playerSequence = 0L
+    private var processingGeneration = 1L
+    private var playerIngested = 0L
+    private var playerAccepted = 0L
+    private var playerCertain = target is dev.usbdac.DacStream
+    private var playerFailed = false
+
+    internal fun enablePlayerControl() = synchronized(lock) { check(!closed.get() && playerIngested == 0L); playerControlled = true }
+    override fun profileProgress(): PlayerPcmProfileProgress = synchronized(lock) {
+        val accepted = playerAccepted.takeIf { playerCertain }
+        PlayerPcmProfileProgress(playerEpoch, playerSequence, playerIngested, playerIngested,
+            (pending.remaining() + frameBytes - 1) / frameBytes, accepted, processingGeneration, playerCertain && !playerFailed)
+    }
+    override fun processOwned(input: ByteBuffer): PlayerPcmProfileResult = synchronized(lock) {
+        check(playerControlled && !playerFailed)
+        playerSequence = Math.addExact(playerSequence, 1L)
+        val before = input.position()
+        val limit = input.limit()
+        val bounded = CHUNK_BYTES / frameBytes * frameBytes
+        input.limit(minOf(limit, before + minOf(input.remaining(), bounded)))
+        val failure = try { write(input); null } catch (error: Throwable) { error } finally { input.limit(limit) }
+        if (failure != null) playerFailed = true
+        val consumed = input.position() - before
+        PlayerPcmProfileResult(consumed, profileProgress(), failure)
+    }
+    override fun pumpOwned(maxFrames: Int): Unit = synchronized(lock) {
+        check(playerControlled && !playerFailed && maxFrames > 0)
+        playerSequence = Math.addExact(playerSequence, 1L)
+        if (pending.hasRemaining()) {
+            val oldLimit = pending.limit()
+            val bytes = minOf((oldLimit - pending.position()).toLong(), maxFrames.toLong() * frameBytes.toLong()).toInt()
+            pending.limit(pending.position() + bytes)
+            try { writeChild(pending) } finally { pending.limit(oldLimit) }
+        }
+        if (draining && !pending.hasRemaining() && !targetDrained) { target.drain(); targetDrained = true }
+    }
+    override fun cancelOwned(epoch: Long): Unit = synchronized(lock) {
+        check(playerControlled && epoch == playerEpoch)
+        flush()
+    }
+    private fun writeChild(buffer: ByteBuffer): Int {
+        if (!playerControlled) return target.write(buffer)
+        playerSequence = Math.addExact(playerSequence, 1L)
+        val stream = target as? dev.usbdac.DacStream
+        if (stream == null) {
+            val written = target.write(buffer)
+            playerCertain = false
+            return written
+        }
+        if (!buffer.isDirect) { playerCertain = false; return stream.write(buffer) }
+        val receipt = stream.playerWriteReceipt(buffer)
+        if (!receipt.acceptanceCertain || receipt.acceptedBytes % frameBytes != 0) {
+            playerCertain = false
+            throw DacException(DacErrorCode.INVALID_STATE, "profile target acceptance is uncertain")
+        }
+        playerAccepted = Math.addExact(playerAccepted, (receipt.acceptedBytes / frameBytes).toLong())
+        receipt.failure?.let { throw it }
+        return receipt.acceptedBytes
+    }
 
     /** The transport's verdict, not the profile's and not a lower wrapper's conversion. */
     public val transportBitPerfect: StateFlow<BitPerfectState> = transport
@@ -105,10 +166,10 @@ public class ProfileOutput internal constructor(
     override fun write(buffer: ByteBuffer): Int = synchronized(lock) {
         checkOpen()
         if (draining) throw DacException(DacErrorCode.INVALID_STATE, "the output is drained; flush before writing")
-        val processor = processor ?: return target.write(buffer)
+        val processor = processor ?: return writeChild(buffer).also { playerIngested = Math.addExact(playerIngested, (it / frameBytes).toLong()) }
         adoptUpdate(processor)
         if (buffer.remaining() < frameBytes) return 0
-        pumpPending()
+        if (!playerControlled) pumpPending()
         if (pending.hasRemaining()) return 0
         var total = 0
         while (buffer.remaining() >= frameBytes) {
@@ -126,7 +187,8 @@ public class ProfileOutput internal constructor(
             if (processed != pending.limit()) {
                 throw DacException(DacErrorCode.INVALID_STATE, "profile processor returned an inconsistent byte count")
             }
-            target.write(pending)
+            playerIngested = Math.addExact(playerIngested, (take / frameBytes).toLong())
+            writeChild(pending)
             total += take
             if (pending.hasRemaining()) break
         }
@@ -137,7 +199,7 @@ public class ProfileOutput internal constructor(
         get() = synchronized(lock) {
             if (closed.get() || draining) return 0
             if (processor == null) return target.writableBytes
-            pumpPending()
+            if (!playerControlled) pumpPending()
             if (pending.hasRemaining()) 0 else target.writableBytes
         }
 
@@ -158,6 +220,8 @@ public class ProfileOutput internal constructor(
         draining = false
         targetDrained = false
         target.flush()
+        playerEpoch = Math.addExact(playerEpoch, 1L); playerIngested = 0; playerAccepted = 0
+        playerCertain = target is dev.usbdac.DacStream; playerFailed = false
     }
 
     override fun drain(): Unit = synchronized(lock) {
@@ -181,8 +245,8 @@ public class ProfileOutput internal constructor(
             if (closed.get()) return false
             if (processor == null) return target.isDrained
             if (!draining) return false
-            pumpPending()
-            if (!pending.hasRemaining() && !targetDrained) {
+            if (!playerControlled) pumpPending()
+            if (!playerControlled && !pending.hasRemaining() && !targetDrained) {
                 target.drain()
                 targetDrained = true
             }
@@ -219,12 +283,13 @@ public class ProfileOutput internal constructor(
             throw error
         }
         current = next.profile
+        processingGeneration = Math.addExact(processingGeneration, 1L)
         personalized?.value = personalizedVerdict(next.profile)
     }
 
     /** Give the target another chance to take audio it did not accept earlier. */
     private fun pumpPending() {
-        if (pending.hasRemaining()) target.write(pending)
+        if (pending.hasRemaining()) writeChild(pending)
     }
 
     private fun flatCurve(points: Int): ProfileCurve {

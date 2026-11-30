@@ -189,10 +189,11 @@ fn access(access: Access) -> &'static str {
 pub fn routing_discover<'l>(mut env: EnvUnowned<'l>, _class: JObject<'l>, dac: i64) -> JString<'l> {
     run(&mut env, |env| {
         let entry = registry::dac(dac)?;
+        let [id] = registry::reserve_ids()?;
         let result = match entry.dac.routing_discover() {
             Ok(snapshot) => {
                 let description = snapshot.clone();
-                let id = entry.remember_routing(snapshot)?;
+                let id = entry.remember_routing(id, snapshot)?;
                 success(snapshot_json(&description, id))
             }
             Err(e) => failure(e),
@@ -267,10 +268,11 @@ pub fn routing_discover_powered<'l>(
 ) -> JString<'l> {
     run(&mut env, |env| {
         let entry = registry::dac(dac)?;
+        let [id] = registry::reserve_ids()?;
         let result = match entry.dac.routing_discover_powered() {
             Ok(snapshot) => {
                 let description = snapshot.clone();
-                let id = entry.remember_routing(snapshot)?;
+                let id = entry.remember_routing(id, snapshot)?;
                 success(snapshot_json(&description, id))
             }
             Err(e) => failure(e),

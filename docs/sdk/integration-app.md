@@ -196,6 +196,6 @@ Send what you find, with the log, to [the issue tracker](https://github.com/john
 - R8: the library ships consumer rules that keep `Native`, `AAudioNative` and `NativeListener`. Keep them if you replace the rules.
 - The manifest merges `android.hardware.usb.host` with `required="false"`, so your app is still offered on phones without host mode (the managed output works there).
 - Say in your own release notes which phones, DACs, formats and output paths you verified.
-- Credit: usbdac is MIT licensed. The `NOTICE` file records that it began from Flick's USB driver. Include both notices as the licence asks.
+- License: usbdac is GPL-3.0-only. Distribute the license, preserve `NOTICE` (including Flick's original MIT notice), and provide the corresponding source and build instructions when distributing binaries under the GPL. Dependencies and assets retain their own license notices.
 
 The checked `isReadOnly` JNI lookup is intentionally retained for correctness; caching it is a performance follow-up requiring a live class reference. DSD tail synthesis retains a bounded scratch copy to handle small and unaligned output buffers.

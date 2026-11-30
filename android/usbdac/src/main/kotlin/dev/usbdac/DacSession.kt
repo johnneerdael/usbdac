@@ -11,6 +11,10 @@ import dev.usbdac.internal.parseCapabilities
 import dev.usbdac.internal.parseStreamFormat
 import dev.usbdac.internal.toJson
 import dev.usbdac.internal.toCaptureJson
+import dev.usbdac.internal.toDsdLayoutJson
+import dev.usbdac.internal.parseDsdLayout
+import dev.usbdac.internal.toLayoutJson
+import dev.usbdac.internal.parsePcmLayout
 import dev.usbdac.internal.parseCaptureFormat
 import dev.usbdac.internal.parseCaptureRateVerified
 import org.json.JSONObject
@@ -41,6 +45,23 @@ public enum class DacState {
     CLOSED,
 }
 
+/** Completion of the host USB resources owned by one DAC session. */
+public sealed interface UsbHostHandBack {
+    public data object Open : UsbHostHandBack
+    public data object Pending : UsbHostHandBack
+    public data object Released : UsbHostHandBack
+    public data class Detached(val detail: String?) : UsbHostHandBack
+    public data class Failed(val detail: String) : UsbHostHandBack
+}
+
+/** Session-owned USB cleanup following a failed direct-output preparation. */
+public class UsbHostSessionHandBack internal constructor(public val session: DacSession) :
+    Exception("USB direct-session hand-back") {
+    public companion object {
+        @JvmSynthetic public fun forSession(session: DacSession): UsbHostSessionHandBack = UsbHostSessionHandBack(session)
+    }
+}
+
 /**
  * An open DAC: its capabilities, its volume, and the streams you can open on it.
  *
@@ -64,6 +85,7 @@ public class DacSession private constructor(
     private val claims: ClaimedInterfaces,
     private val configurationSelection: UsbConfigurationSelection,
     private val duplexEnabled: Boolean,
+    private val attachmentPresent: () -> Boolean?,
     private val onClosed: () -> Unit,
 ) : Closeable {
 
@@ -77,8 +99,16 @@ public class DacSession private constructor(
         Thread(task, "usbdac-volume").apply { isDaemon = true }
     }
     private val closed = AtomicBoolean(false)
+    private val deviceLost = AtomicBoolean(false)
+    private val mutableUsbHandBack = MutableStateFlow<UsbHostHandBack>(UsbHostHandBack.Open)
+    /** Completion belongs to this session and its [info] attachment. */
+    @get:JvmSynthetic
+    public val usbHandBack: StateFlow<UsbHostHandBack> get() = mutableUsbHandBack
     @Volatile private var closedFeedbackTrace: String? = null
     private var stream: DacStream? = null
+    /** Identity check for the restricted Player ownership bridge. */
+    @Synchronized internal fun ownsPlayerStream(candidate: DacStream): Boolean =
+        stream === candidate && mutableState.value == DacState.STREAMING
     private var duplex: DacDuplexStream? = null
 
     public val routing: DacRouting = DacRouting(dac, ::checkOpen)
@@ -118,7 +148,10 @@ public class DacSession private constructor(
     private val deviceListener = object : NativeListener {
         override fun onEvent(type: Int, a: Long, b: Double, message: String?) {
             val event = sessionDeviceEvent(type, a, b, message, volumeHandle) ?: return
-            if (event is DacEvent.DeviceLost) mutableState.update { if (it == DacState.CLOSED) it else DacState.LOST }
+            if (event is DacEvent.DeviceLost) {
+                deviceLost.set(true)
+                mutableState.update { if (it == DacState.CLOSED) it else DacState.LOST }
+            }
             mutableEvents.tryEmit(event)
         }
     }
@@ -147,6 +180,41 @@ public class DacSession private constructor(
     public fun negotiate(request: StreamRequest): StreamFormat {
         checkOpen()
         return nativeCall { parseStreamFormat(Native.dacNegotiate(dac, request.toJson())) }
+    }
+
+    /** Negotiate exact named PCM channels; call off the main thread. */
+    public fun negotiatePcmLayout(request: StreamRequest, constraint: PcmChannelConstraint): ConstrainedPcmFormat {
+        require((request.encoding == StreamEncoding.PCM || (request.encoding == StreamEncoding.PCM_FLOAT32 && request.bitDepth == 32)) && request.ratePolicy == RatePolicy.EXACT &&
+            request.sampleRate > 0 && request.bitDepth in listOf(16, 24, 32) && request.channels == constraint.positions.size &&
+            request.dsdBitRate == null) { "layout negotiation requires exact signed PCM16/24/32 with matching channels" }
+        checkOpen()
+        return nativeCall { parsePcmLayout(Native.dacNegotiatePcmLayout(dac, request.toJson(), constraint.toLayoutJson()), this, request, constraint) }
+    }
+
+    internal fun negotiatePcmLayoutCandidates(requests: List<StreamRequest>, constraint: PcmChannelConstraint): ConstrainedPcmFormat {
+        require(requests.size in 1..8 && requests.distinct().size == requests.size && requests.all {
+            it.encoding in listOf(StreamEncoding.PCM, StreamEncoding.PCM_FLOAT32) &&
+                (it.encoding != StreamEncoding.PCM_FLOAT32 || it.bitDepth == 32) && it.ratePolicy == RatePolicy.EXACT &&
+                it.sampleRate > 0 && it.bitDepth in listOf(16, 24, 32) && it.channels == constraint.positions.size && it.dsdBitRate == null
+        })
+        checkOpen()
+        val json = JSONArray().apply { requests.forEach { put(JSONObject(it.toJson())) } }.toString()
+        return nativeCall {
+            val envelope = Native.dacNegotiatePcmLayoutCandidates(dac, json, constraint.toLayoutJson())
+            val wire = parseStreamFormat(JSONObject(envelope).getJSONObject("format").toString())
+            val chosen = requests.singleOrNull { it.sampleRate == wire.sampleRate && it.channels == wire.channels &&
+                it.bitDepth == wire.validBits && it.encoding == wire.encoding }
+                ?: throw IllegalStateException("named PCM receipt is not one of the exact candidates")
+            parsePcmLayout(envelope, this, chosen, constraint)
+        }
+    }
+
+    /** Negotiate a named native DSD alternate; no PCM fallback is permitted. */
+    public fun negotiateDsdLayout(request: StreamRequest, constraint: DsdChannelConstraint): ConstrainedDsdFormat {
+        require(request.encoding == StreamEncoding.DSD_NATIVE && request.ratePolicy == RatePolicy.EXACT &&
+            request.dsdBitRate != null && request.dsdBitRate > 0 && request.channels == constraint.positions.size)
+        checkOpen()
+        return nativeCall { parseDsdLayout(Native.dacNegotiateDsdLayout(dac, request.toJson(), constraint.toDsdLayoutJson()), this, request, constraint) }
     }
 
     internal fun negotiateCandidates(requests: List<StreamRequest>): StreamFormat {
@@ -185,10 +253,19 @@ public class DacSession private constructor(
     public fun openStream(format: StreamFormat): DacStream {
         checkOpen()
         if (stream != null) throw DacException(DacErrorCode.INVALID_STATE, "a stream is already open")
+        return openPcmStream(format) { signals -> Native.streamOpen(dac, format.formatId, signals) }
+    }
+
+    private inline fun openPcmStream(format: StreamFormat, open: (StreamSignals) -> Long): DacStream {
         val signals = StreamSignals { event -> mutableEvents.tryEmit(event) }
-        val handle = nativeCall { Native.streamOpen(dac, format.formatId, signals) }
+        val handle = nativeCall { open(signals) }
         lateinit var opened: DacStream
-        opened = DacStream(handle, format, signals) { streamClosed(opened) }
+        try {
+            opened = DacStream(handle, format, signals) { streamClosed(opened) }
+        } catch (error: Throwable) {
+            runCatching { nativeCall { Native.streamClose(handle) } }.onFailure(error::addSuppressed)
+            throw error
+        }
         stream = opened
         try {
             signals.seedBitPerfect(nativeCall { Native.streamIsBitPerfect(handle) })
@@ -199,6 +276,22 @@ public class DacSession private constructor(
             runCatching { opened.close() }.onFailure(error::addSuppressed)
             throw error
         }
+    }
+
+    /** Open the single-use receipt returned by this session. */
+    @Synchronized
+    public fun openPcmLayout(receipt: ConstrainedPcmFormat): DacStream {
+        checkOpen()
+        receipt.requireOwner(this)
+        if (stream != null) throw DacException(DacErrorCode.INVALID_STATE, "a stream is already open")
+        return openPcmStream(receipt.format) { signals -> Native.streamOpenPcmLayout(dac, receipt.receiptId, signals) }
+    }
+
+    /** Open this session's single-use native DSD receipt. */
+    @Synchronized public fun openDsdLayout(receipt: ConstrainedDsdFormat): DacStream {
+        checkOpen(); receipt.requireOwner(this)
+        if (stream != null) throw DacException(DacErrorCode.INVALID_STATE, "a stream is already open")
+        return openPcmStream(receipt.format) { signals -> Native.streamOpenDsdLayout(dac, receipt.receiptId, signals) }
     }
 
     /**
@@ -312,6 +405,7 @@ public class DacSession private constructor(
     @Synchronized
     public fun close(handBack: HandBack) {
         if (!closed.compareAndSet(false, true)) return
+        mutableUsbHandBack.value = UsbHostHandBack.Pending
         val retirement = runCatching { Native.dacRetirementToken(dac) }.getOrDefault(0L)
         routing.beginHandBack(retirement != 0L)
         fun retired() = runCatching { if (retirement != 0L) Native.dacAwaitRetirementToken(retirement) else Native.dacAwaitConnectionRetirement(connection.fileDescriptor) }.getOrDefault(false)
@@ -341,15 +435,48 @@ public class DacSession private constructor(
             }
         } finally {
             fun releaseHostOwnership() {
-                routing.publishHandBack(retirement)
-                if (retirement != 0L) runCatching { Native.dacReleaseRetirementToken(retirement) }
-                claims.release()
-                runCatching { configurationSelection.restore() }.onFailure {
-                    logWarning("restoring USB configuration failed", it)
-                    if (it is DacException && failure == null) failure = it
+                var handBackFailure: Throwable? = failure
+                var cleanupFailure: Throwable? = failure
+                var controlFailure: Throwable? = null
+                var callbackFailure: Throwable? = null
+                fun record(error: Throwable) {
+                    if (handBackFailure == null) handBackFailure = error
+                    else if (handBackFailure !== error) handBackFailure?.addSuppressed(error)
                 }
-                runCatching { connection.close() }
-                onClosed()
+                fun recordCleanup(error: Throwable) {
+                    if (cleanupFailure == null) cleanupFailure = error
+                    else if (cleanupFailure !== error) cleanupFailure?.addSuppressed(error)
+                    record(error)
+                }
+                try {
+                    runCatching { routing.publishHandBack(retirement) }.onFailure {
+                        logWarning("publishing routing hand-back failed", it)
+                    }
+                    if (retirement != 0L) runCatching { Native.dacReleaseRetirementToken(retirement) }.onFailure(::recordCleanup)
+                    runCatching { claims.releaseChecked() }.onFailure { controlFailure = it; record(it) }
+                    if (attachmentPresent() != false) runCatching { configurationSelection.restore() }.onFailure {
+                        logWarning("restoring USB configuration failed", it)
+                        if (controlFailure == null) controlFailure = it else controlFailure?.addSuppressed(it)
+                        record(it)
+                        if (attachmentPresent() != false && it is DacException && failure == null) failure = it
+                    }
+                    runCatching { connection.close() }.onFailure(::recordCleanup)
+                    runCatching { onClosed() }.onFailure { callbackFailure = it; recordCleanup(it) }
+                } finally {
+                    val error = handBackFailure
+                    val attached = runCatching { attachmentPresent() }.getOrNull()
+                    mutableUsbHandBack.value = when {
+                        cleanupFailure != null -> UsbHostHandBack.Failed(cleanupFailure?.message ?: "USB host cleanup failed")
+                        attached == false -> {
+                            controlFailure?.let { logWarning("USB control cleanup after confirmed detach", it) }
+                            UsbHostHandBack.Detached(null)
+                        }
+                        attached == null && (controlFailure != null || deviceLost.get()) -> UsbHostHandBack.Failed("USB attachment state is unavailable")
+                        error != null -> UsbHostHandBack.Failed(error.message ?: error.javaClass.simpleName)
+                        else -> UsbHostHandBack.Released
+                    }
+                }
+                callbackFailure?.let { throw it }
             }
             if (retired()) {
                 releaseHostOwnership()
@@ -389,6 +516,7 @@ public class DacSession private constructor(
         if (!closed.compareAndSet(false, true)) {
             throw DacException(DacErrorCode.INVALID_STATE, "the session is already closed")
         }
+        mutableUsbHandBack.value = UsbHostHandBack.Pending
         var preliminaryFailure: Throwable? = null
         fun recordPreliminary(error: Throwable) {
             if (preliminaryFailure == null) preliminaryFailure = error else preliminaryFailure?.addSuppressed(error)
@@ -414,8 +542,13 @@ public class DacSession private constructor(
         runCatching { mutableState.value = DacState.CLOSED }.onFailure(::recordPreliminary)
         return PendingUsbConfigurationRestore(::retired) {
             var failure: Throwable? = preliminaryFailure
+            var cleanupFailure: Throwable? = preliminaryFailure
             fun record(error: Throwable) {
-                if (failure == null) failure = error else failure?.addSuppressed(error)
+                if (failure == null) failure = error else if (failure !== error) failure?.addSuppressed(error)
+            }
+            fun recordCleanup(error: Throwable) {
+                if (cleanupFailure == null) cleanupFailure = error else if (cleanupFailure !== error) cleanupFailure?.addSuppressed(error)
+                record(error)
             }
             try {
                 if (runCatching { isAttached() }.getOrDefault(false)) {
@@ -423,13 +556,26 @@ public class DacSession private constructor(
                     // Recheck after releasing claims; a new attachment must never receive a restore.
                     if (released && runCatching { isAttached() }.getOrDefault(false)) {
                         runCatching { configurationSelection.restore() }.onFailure(::record)
-                    } else if (released) record(DacException(DacErrorCode.DEVICE_LOST, "USB attachment changed before configuration restoration"))
-                } else record(DacException(DacErrorCode.DEVICE_LOST, "USB attachment is no longer present; configuration was not restored"))
+                    } else if (released) {
+                        deviceLost.set(true)
+                        record(DacException(DacErrorCode.DEVICE_LOST, "USB attachment changed before configuration restoration"))
+                    }
+                } else {
+                    deviceLost.set(true)
+                    record(DacException(DacErrorCode.DEVICE_LOST, "USB attachment is no longer present; configuration was not restored"))
+                }
             } finally {
                 routing.publishHandBack(retirement)
-                if (retirement != 0L) runCatching { Native.dacReleaseRetirementToken(retirement) }.onFailure(::record)
-                runCatching { connection.close() }.onFailure(::record)
-                runCatching { onClosed() }.onFailure(::record)
+                if (retirement != 0L) runCatching { Native.dacReleaseRetirementToken(retirement) }.onFailure(::recordCleanup)
+                runCatching { connection.close() }.onFailure(::recordCleanup)
+                runCatching { onClosed() }.onFailure(::recordCleanup)
+                val error = failure
+                mutableUsbHandBack.value = when {
+                    cleanupFailure != null -> UsbHostHandBack.Failed(cleanupFailure?.message ?: "USB host cleanup failed")
+                    deviceLost.get() -> UsbHostHandBack.Detached(error?.message)
+                    error != null -> UsbHostHandBack.Failed(error.message ?: error.javaClass.simpleName)
+                    else -> UsbHostHandBack.Released
+                }
             }
             failure?.let { throw it }
         }
@@ -452,10 +598,11 @@ public class DacSession private constructor(
             claims: ClaimedInterfaces,
             configurationSelection: UsbConfigurationSelection,
             duplexEnabled: Boolean = false,
+            attachmentPresent: () -> Boolean?,
             onClosed: () -> Unit,
         ): DacSession {
             val capabilities = nativeCall { parseCapabilities(Native.dacCapabilities(dac)) }
-            return DacSession(dac, device, config, capabilities, connection, claims, configurationSelection, duplexEnabled, onClosed)
+            return DacSession(dac, device, config, capabilities, connection, claims, configurationSelection, duplexEnabled, attachmentPresent, onClosed)
         }
     }
 }

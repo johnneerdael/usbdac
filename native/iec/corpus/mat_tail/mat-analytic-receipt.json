@@ -1,0 +1,68 @@
+{
+  "algorithm": "independent fixed 2560-byte source-slot grid with reserved MAT marker and inter-burst gap ranges",
+  "analytic_script_sha256": "a0541511218f246265f62e24df88946f451220496c97a177290faba13543b618",
+  "files": [
+    {
+      "bytes": 384000,
+      "name": "mat-original-48k-stereo-s16le.pcm",
+      "sha256": "e6dc90b344f244f794bfe6c6f12246083cfddccce5182a972e65b45b262c3d35"
+    },
+    {
+      "bytes": 45445,
+      "name": "mlp-analytic-spans.txt",
+      "sha256": "d53b8291dd9ea14f95a59c42f266e4c57292b696db0a07ca9880de622f7efb17"
+    },
+    {
+      "bytes": 6500,
+      "name": "mlp-bursts.sha256",
+      "sha256": "2c078f4bfa4d4168b0a9542642ea1208eb64a8ec9ec3f2c08bcda9e9ff9f2080"
+    },
+    {
+      "bytes": 6144000,
+      "name": "mlp-oracle.spdif",
+      "sha256": "cb85fde9248770a750703af43645fe4970b5b9ec7bb2a9f1e06c3764e01716f1"
+    },
+    {
+      "bytes": 38633,
+      "name": "mlp-packets.txt",
+      "sha256": "7edea6f9849645b1e052885f30da17cfcbde70e7152e224d8b3630282ed1ef70"
+    },
+    {
+      "bytes": 266612,
+      "name": "mlp-stream.bin",
+      "sha256": "3a4cdfa2a899d8e017bdf3d8330e4d00ab49b70878d49dfe2e69d032bdbbc0f8"
+    },
+    {
+      "bytes": 8399,
+      "name": "tail-reference-receipt.json",
+      "sha256": "a81a2d24ab2174e0e2d6e394d14ec0d73a3bdf4e9ec01c64c1d81a97729283fe"
+    },
+    {
+      "bytes": 45445,
+      "name": "truehd-analytic-spans.txt",
+      "sha256": "d53b8291dd9ea14f95a59c42f266e4c57292b696db0a07ca9880de622f7efb17"
+    },
+    {
+      "bytes": 6500,
+      "name": "truehd-bursts.sha256",
+      "sha256": "46b93bb424b54ffa7ad6454a2317c93d80a2cd21cb553a0de02b72f72b834f76"
+    },
+    {
+      "bytes": 6144000,
+      "name": "truehd-oracle.spdif",
+      "sha256": "b32a4b45cba6d418b26832735903daae246d13088eebb4804a786c36a9918200"
+    },
+    {
+      "bytes": 38633,
+      "name": "truehd-packets.txt",
+      "sha256": "7edea6f9849645b1e052885f30da17cfcbde70e7152e224d8b3630282ed1ef70"
+    },
+    {
+      "bytes": 266612,
+      "name": "truehd-stream.bin",
+      "sha256": "74f082db708ebdd084d1e54aa827ec601319b31b2ec79b6a34ab06dfab2364f9"
+    }
+  ],
+  "note": "Only actual FFmpeg emitted prefixes are byte-matched; later host bursts and finite residual are not oracle-qualified.",
+  "schema": 1
+}

@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.usbdac.DacDeviceInfo
+import dev.usbdac.UsbDac
 import dev.usbdac.validator.ui.CaptureSnapshot
 import dev.usbdac.validator.ui.LocalBrand
 import dev.usbdac.validator.ui.MonoStyle
@@ -55,6 +56,10 @@ class MainActivity : ComponentActivity() {
     /** The "already connected" chooser opened from the Test connected / Choose button. */
     private var connectedChoices by mutableStateOf<List<DacDeviceInfo>?>(null)
     private var outcome by mutableStateOf(lastOutcome)
+    private var fileSuite by mutableStateOf(false)
+    private var fileDeviceName by mutableStateOf<String?>(null)
+    private var filePermissionGranted by mutableStateOf(false)
+    private var choosingFileDevice = false
     private val snackbar = SnackbarHostState()
 
     private val saveDocument = registerForActivityResult(object : ActivityResultContracts.CreateDocument("application/zip") {
@@ -68,6 +73,8 @@ class MainActivity : ComponentActivity() {
         override fun run() {
             val current = read()
             snapshot = current
+            fileDeviceName = Capture.fileDevice?.productName
+            filePermissionGranted = Capture.filePermissionGranted
             val phase = phaseOf(current)
             if (!current.active && phase.verdict) { lastOutcome = phase to current.status; outcome = lastOutcome }
             val choices = Capture.choices
@@ -117,6 +124,10 @@ class MainActivity : ComponentActivity() {
                     lastOutcome = outcome,
                     versionName = BuildConfig.VERSION_NAME,
                     snackbar = snackbar,
+                    fileSuite = fileSuite,
+                    fileDeviceName = fileDeviceName,
+                    filePermissionGranted = filePermissionGranted,
+                    onSuiteChange = { chosen -> if (chosen != fileSuite) { Capture.clearFileDevice(); fileSuite = chosen } },
                     actions = ScreenActions(
                         onStart = {
                             lastOutcome = null; outcome = null
@@ -140,6 +151,13 @@ class MainActivity : ComponentActivity() {
                         onIncludeSourceBackedChange = { checked -> includeSourceBacked = checked; Capture.includeSourceBacked = checked },
                         onNotesChange = { notes = it },
                         onThemeChange = { choice -> theme = choice; ThemePreference.store(this, choice) },
+                        onFileStart = { Capture.startFileFormats(); snapshot = read() },
+                        onSelectFileDevice = {
+                            val devices = UsbDac.attachedDacs(applicationContext)
+                            if (devices.isEmpty()) showMessage("No DAC is connected.")
+                            else { choosingFileDevice = true; connectedChoices = devices }
+                        },
+                        onClearFileDevice = { Capture.clearFileDevice(); snapshot = read(); fileDeviceName = null; filePermissionGranted = false },
                     ),
                 )
                 newChoices?.let { choices ->
@@ -155,8 +173,12 @@ class MainActivity : ComponentActivity() {
                     DacChooser(
                         title = "Select an already connected DAC",
                         devices = devices,
-                        onSelect = { device -> connectedChoices = null; Capture.selectConnected(device) },
-                        onDismiss = { connectedChoices = null },
+                        onSelect = { device ->
+                            connectedChoices = null
+                            if (choosingFileDevice) { choosingFileDevice = false; Capture.preflightFileDevice(device); fileDeviceName = device.productName; snapshot = read() }
+                            else Capture.selectConnected(device)
+                        },
+                        onDismiss = { connectedChoices = null; choosingFileDevice = false },
                         dismissLabel = "Cancel",
                     )
                 }

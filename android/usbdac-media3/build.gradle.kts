@@ -49,6 +49,7 @@ kotlin {
 }
 
 dependencies {
+    compileOnly("androidx.annotation:annotation:1.9.1")
     api(project(":usbdac"))
     api("androidx.media3:media3-exoplayer:1.11.1")
     // StateFlow, SharedFlow and Flow are part of the public API.
@@ -84,8 +85,8 @@ publishing {
                 }
                 licenses {
                     license {
-                        name.set("MIT License")
-                        url.set("https://opensource.org/licenses/MIT")
+                        name.set("GNU General Public License, version 3 only")
+                        url.set("https://www.gnu.org/licenses/gpl-3.0.html")
                         distribution.set("repo")
                     }
                 }
@@ -115,6 +116,6 @@ dokka {
         val site = rootProject.projectDir.resolve("../docs/site/dokka")
         customStyleSheets.from(site.resolve("usbdac-dokka.css"))
         customAssets.from(site.resolve("logo-icon.svg"), rootProject.projectDir.resolve("../branding/fonts/Manrope.woff"))
-        footerMessage.set("usbdac · Direct USB audio. Clear evidence. · MIT licensed")
+        footerMessage.set("usbdac · Direct USB audio. Clear evidence. · GPLv3 licensed")
     }
 }

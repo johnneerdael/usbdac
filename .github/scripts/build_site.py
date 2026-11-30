@@ -181,7 +181,7 @@ TEMPLATE = """<!doctype html>
 </div>
 <footer class="site-footer">
 <div class="footer-inner">
-<div><a class="brand" href="index.html">{mark}<span class="word">usbdac</span></a><p>{tagline}<br>MIT licensed. Copyright (c) 2026 Flick Player Contributors and usbdac contributors.</p></div>
+<div><a class="brand" href="index.html">{mark}<span class="word">usbdac</span></a><p>{tagline}<br>GPLv3 licensed. Copyright (c) 2026 Flick Player Contributors and usbdac contributors.</p></div>
 <div><h4>Guide</h4><ul><li><a href="getting-started.html">Quickstart</a></li><li><a href="guide-kotlin.html">Kotlin guide</a></li><li><a href="guide-rust.html">Rust guide</a></li><li><a href="troubleshooting.html">Troubleshooting</a></li></ul></div>
 <div><h4>Reference</h4><ul><li><a href="api/index.html">Core API (Dokka)</a></li><li><a href="media3-api/index.html">Media3 API (Dokka)</a></li><li><a href="native-api.html">Native API and JNI</a></li><li><a href="https://docs.rs/usbdac-core">usbdac-core on docs.rs</a></li></ul></div>
 <div><h4>Project</h4><ul><li><a href="{repository}/releases">Releases</a></li><li><a href="{repository}">Source on GitHub</a></li><li><a href="https://crates.io/crates/usbdac-core">crates.io</a></li><li><a href="{repository}/blob/main/LICENSE">License</a> · <a href="{repository}/blob/main/NOTICE">Notice</a></li></ul></div>

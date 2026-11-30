@@ -1,0 +1,1 @@
+-keep class dev.usbdac.player.iec.IecNative { *; }

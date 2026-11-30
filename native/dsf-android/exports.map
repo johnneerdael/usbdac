@@ -1,0 +1,4 @@
+USBDAC_DSF_PRIVATE_1 {
+  global: JNI_OnLoad;
+  local: *;
+};

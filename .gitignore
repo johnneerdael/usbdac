@@ -14,3 +14,17 @@ local.properties
 /references/usb-if/text/
 __pycache__/
 *.pyc
+
+# Generated output from the optional playback modules and Rust/Android examples.
+**/build/
+**/.cxx/
+**/.gradle/
+**/.kotlin/
+**/target/
+**/__pycache__/
+*.pyc
+*.aar
+*.a
+*.o
+*.class
+*.dex

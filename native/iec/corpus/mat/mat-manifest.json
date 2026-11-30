@@ -1,0 +1,282 @@
+{
+  "build_receipt": {
+    "build_configuration": "\n  configuration:\n    --cc=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang\n    --ar=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ar\n    --ranlib=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ranlib\n    --sysroot=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk\n    --host-cflags='-isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk'\n    --host-ldflags='-isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk'\n    --prefix=/tmp/usbdac-mat-3b-6jqRWTdO/ffmpeg/install\n    --disable-everything\n    --disable-autodetect\n    --disable-network\n    --disable-doc\n    --disable-debug\n    --disable-shared\n    --enable-static\n    --disable-x86asm\n    --enable-ffmpeg\n    --enable-ffprobe\n    --enable-avcodec\n    --enable-avformat\n    --enable-avutil\n    --enable-avfilter\n    --enable-swresample\n    --enable-protocol=file\n    --enable-demuxer='pcm_s16le,ac3,eac3,truehd,mlp'\n    --enable-muxer='ac3,eac3,truehd,mlp,pcm_s16le,spdif'\n    --enable-encoder='ac3,eac3,truehd,mlp,pcm_s16le'\n    --enable-decoder='pcm_s16le,truehd,mlp'\n    --enable-parser='ac3,mlp'\n    --enable-filter='aresample,aformat,anull'\n\nExiting with exit code 0\n",
+    "capabilities": {
+      "-decoders": [
+        "pcm_s16le",
+        "truehd",
+        "mlp"
+      ],
+      "-demuxers": [
+        "s16le",
+        "ac3",
+        "eac3",
+        "truehd",
+        "mlp"
+      ],
+      "-encoders": [
+        "ac3",
+        "eac3",
+        "truehd",
+        "mlp",
+        "pcm_s16le"
+      ],
+      "-muxers": [
+        "spdif",
+        "truehd",
+        "mlp",
+        "s16le"
+      ]
+    },
+    "config_mak_sha256": "a8588f93f6380ac6d5a9c5c623be0307fba9ad42a820b3e7edb128826cc19b3b",
+    "ffmpeg_executable": "/private/tmp/usbdac-mat-3b-6jqRWTdO/ffmpeg/build/ffmpeg_g",
+    "ffmpeg_sha256": "445facf5fd860e2de0328cfbc47e002559ea0f28aa2b18247baa626c7d644aef",
+    "ffprobe_executable": "/private/tmp/usbdac-mat-3b-6jqRWTdO/ffmpeg/build/ffprobe_g",
+    "ffprobe_sha256": "24a5fb5df0180750696ff8c77ad86731cb2ca1d4ca78e0863b3c86ffc7832361",
+    "limitation": "Receipt binds observed signed source, selected build files and executable; it is not a hermetic build attestation.",
+    "schema": 1,
+    "source_archive_sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
+    "source_release": "9.1",
+    "verified_signing_fingerprint": "FCF986EA15E6E293A5644F10B4322F04D67658D8",
+    "verified_source_files": {
+      "configure": "cef6d8a2bbe34a2752665187ac6853a33eb2981c4d253909af16c0fb0372ee63",
+      "libavcodec/ac3enc.c": "03f6f2b0adf88166205fe9ebd3e825ca8509e402f7f057fb14b58b7439f49591",
+      "libavcodec/eac3enc.c": "9121ee74cdbaf8c713f47d077120e37a33947f17c1913b2bca02baff3dee8baf",
+      "libavcodec/mlp.h": "98de3490a88087246679e8967ade1f7fb104c035d60c6dcabd42c60469cc7371",
+      "libavcodec/mlp_parse.c": "bc3a3e07d43a6ff307e445eecfc787dea06b5fb8dcef4aa17b9d59de3bea8c5b",
+      "libavcodec/mlp_parser.c": "2a826bee7eca342459479b5ddfca9ba45f410e68367321383e712cd928909f64",
+      "libavcodec/mlpenc.c": "4b3edfb7273e5cf24cb2da5ffb48eb420ee06d45033505fe63034eb5eb9d3531",
+      "libavformat/spdifenc.c": "ef40f67ffc004a7e4174159afa22f8686165db4c1601c32cb44ab87514f0509b"
+    },
+    "version": "ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers\nbuilt with Apple clang version 21.0.0 (clang-2100.4.1.1)\nconfiguration: --cc=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang --ar=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ar --ranlib=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ranlib --sysroot=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk --host-cflags='-isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk' --host-ldflags='-isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk' --prefix=/tmp/usbdac-mat-3b-6jqRWTdO/ffmpeg/install --disable-everything --disable-autodetect --disable-network --disable-doc --disable-debug --disable-shared --enable-static --disable-x86asm --enable-ffmpeg --enable-ffprobe --enable-avcodec --enable-avformat --enable-avutil --enable-avfilter --enable-swresample --enable-protocol=file --enable-demuxer='pcm_s16le,ac3,eac3,truehd,mlp' --enable-muxer='ac3,eac3,truehd,mlp,pcm_s16le,spdif' --enable-encoder='ac3,eac3,truehd,mlp,pcm_s16le' --enable-decoder='pcm_s16le,truehd,mlp' --enable-parser='ac3,mlp' --enable-filter='aresample,aformat,anull'\nlibavutil      61. 19.100 / 61. 19.100\nlibavcodec     63. 24.100 / 63. 24.100\nlibavformat    63. 16.100 / 63. 16.100\nlibavdevice    63.  5.100 / 63.  5.100\nlibavfilter    12.  8.100 / 12.  8.100\nlibswscale     10.  5.100 / 10.  5.100\nlibswresample   7.  6.100 /  7.  6.100\n\nExiting with exit code 0\n"
+  },
+  "build_receipt_sha256": "5a04aff0728575cc92c26703b8304b364f4780c169d3150d351b9f625db1598f",
+  "commands": [
+    [
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/ffmpeg/build/ffmpeg_g",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "s16le",
+      "-ar",
+      "48000",
+      "-ac",
+      "2",
+      "-i",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/mat-original-48k-stereo-s16le.pcm",
+      "-map",
+      "0:a:0",
+      "-threads",
+      "1",
+      "-flags",
+      "+bitexact",
+      "-strict",
+      "experimental",
+      "-c:a",
+      "truehd",
+      "-f",
+      "truehd",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/truehd-stream.bin"
+    ],
+    [
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/ffmpeg/build/ffmpeg_g",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "truehd",
+      "-i",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/truehd-stream.bin",
+      "-map",
+      "0:a:0",
+      "-c:a",
+      "pcm_s16le",
+      "-f",
+      "s16le",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/truehd-decoded.pcm"
+    ],
+    [
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/ffmpeg/build/ffprobe_g",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "truehd",
+      "-show_packets",
+      "-show_entries",
+      "packet=pos,size",
+      "-of",
+      "json",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/truehd-stream.bin"
+    ],
+    [
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/ffmpeg/build/ffmpeg_g",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "truehd",
+      "-i",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/truehd-stream.bin",
+      "-map",
+      "0:a:0",
+      "-c:a",
+      "copy",
+      "-f",
+      "spdif",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/truehd-oracle.spdif"
+    ],
+    [
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/ffmpeg/build/ffmpeg_g",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "s16le",
+      "-ar",
+      "48000",
+      "-ac",
+      "2",
+      "-i",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/mat-original-48k-stereo-s16le.pcm",
+      "-map",
+      "0:a:0",
+      "-threads",
+      "1",
+      "-flags",
+      "+bitexact",
+      "-strict",
+      "experimental",
+      "-c:a",
+      "mlp",
+      "-f",
+      "mlp",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/mlp-stream.bin"
+    ],
+    [
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/ffmpeg/build/ffmpeg_g",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "mlp",
+      "-i",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/mlp-stream.bin",
+      "-map",
+      "0:a:0",
+      "-c:a",
+      "pcm_s16le",
+      "-f",
+      "s16le",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/mlp-decoded.pcm"
+    ],
+    [
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/ffmpeg/build/ffprobe_g",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "mlp",
+      "-show_packets",
+      "-show_entries",
+      "packet=pos,size",
+      "-of",
+      "json",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/mlp-stream.bin"
+    ],
+    [
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/ffmpeg/build/ffmpeg_g",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-f",
+      "mlp",
+      "-i",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/mlp-stream.bin",
+      "-map",
+      "0:a:0",
+      "-c:a",
+      "copy",
+      "-f",
+      "spdif",
+      "/private/tmp/usbdac-mat-3b-6jqRWTdO/candidate/mlp-oracle.spdif"
+    ]
+  ],
+  "files": [
+    {
+      "bytes": 384000,
+      "name": "mat-original-48k-stereo-s16le.pcm",
+      "sha256": "e6dc90b344f244f794bfe6c6f12246083cfddccce5182a972e65b45b262c3d35"
+    },
+    {
+      "bytes": 6082560,
+      "name": "mlp-oracle.spdif",
+      "sha256": "cc585659bed7d29acc36ebc7dbfae97c62be1f049ac51993b1e76fcc691aa6a2"
+    },
+    {
+      "bytes": 308450,
+      "name": "mlp-packets.json",
+      "sha256": "f77104a37b4bd72f4907491dee460ce96235c10c342fe369664a0a1149c1d4cf"
+    },
+    {
+      "bytes": 38633,
+      "name": "mlp-packets.txt",
+      "sha256": "7edea6f9849645b1e052885f30da17cfcbde70e7152e224d8b3630282ed1ef70"
+    },
+    {
+      "bytes": 266612,
+      "name": "mlp-stream.bin",
+      "sha256": "3a4cdfa2a899d8e017bdf3d8330e4d00ab49b70878d49dfe2e69d032bdbbc0f8"
+    },
+    {
+      "bytes": 6082560,
+      "name": "truehd-oracle.spdif",
+      "sha256": "be9747ade25b1525f652fe3cd0dafdd7e0122547e7e0f56d8d62b9f5ed3313d2"
+    },
+    {
+      "bytes": 308450,
+      "name": "truehd-packets.json",
+      "sha256": "f77104a37b4bd72f4907491dee460ce96235c10c342fe369664a0a1149c1d4cf"
+    },
+    {
+      "bytes": 38633,
+      "name": "truehd-packets.txt",
+      "sha256": "7edea6f9849645b1e052885f30da17cfcbde70e7152e224d8b3630282ed1ef70"
+    },
+    {
+      "bytes": 266612,
+      "name": "truehd-stream.bin",
+      "sha256": "74f082db708ebdd084d1e54aa827ec601319b31b2ec79b6a34ab06dfab2364f9"
+    }
+  ],
+  "license": "CC0-1.0",
+  "oracle": "signed FFmpeg9.1 encoder+separate spdif mux; same-lineage executable, not independent algorithm",
+  "pcm": "original deterministic 48 kHz stereo integer signal; 96000 frames, peak 511/32768",
+  "schema": 1,
+  "scope": "continuous non-Atmos channel TrueHD and MLP only",
+  "streams": {
+    "mlp": {
+      "first_timing": 65496,
+      "last_timing": 30384,
+      "oracle_bursts": 99,
+      "packets": 2400,
+      "rollover_observed": true,
+      "source_samples": 96000
+    },
+    "truehd": {
+      "first_timing": 65496,
+      "last_timing": 30384,
+      "oracle_bursts": 99,
+      "packets": 2400,
+      "rollover_observed": true,
+      "source_samples": 96000
+    }
+  }
+}

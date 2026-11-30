@@ -1,0 +1,2 @@
+-keep class dev.usbdac.formats.gme.GmeNativeInput { *; }
+-keep class dev.usbdac.formats.gme.GmeNativeIo { *; }

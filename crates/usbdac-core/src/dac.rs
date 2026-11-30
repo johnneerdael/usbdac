@@ -150,6 +150,16 @@ impl Drop for ReconfigureReservation<'_> {
 }
 
 impl DacShared {
+    fn begin_legacy_negotiation(&self) -> Result<()> {
+        // Opening holds the slot before the authority lock. Retirement drops
+        // the authority lock before clearing the slot, so this order is safe.
+        let slot = self.stream.lock();
+        let mut layout = self.context.pcm_layout.lock();
+        if layout.blocks_legacy() && slot.as_ref().and_then(Weak::upgrade).is_some() {
+            return Err(Error::Busy);
+        }
+        layout.begin_legacy()
+    }
     pub(crate) fn reject_reconfigure(&self) -> Result<()> {
         let reservation = self.reconfigure.lock();
         if self.reconfigure_unusable.load(Ordering::Acquire) {
@@ -189,7 +199,7 @@ impl DacShared {
             .lock()
             .as_ref()
             .and_then(Weak::upgrade)
-            .filter(|stream| !stream.is_closed())
+            .filter(|stream| !stream.is_closed() || stream.is_layout_stream())
     }
 
     /// Closes with what the configuration says about the original volume
@@ -201,9 +211,16 @@ impl DacShared {
         if self.closed.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        if let Some(stream) = self.active_stream() {
-            let _ = stream.close();
-        }
+        let _ = self.context.pcm_layout.lock().transaction(true);
+        let stream_error = self.active_stream().and_then(|stream| {
+            let strict = stream.is_layout_stream();
+            let result = stream.close();
+            if strict {
+                result.err()
+            } else {
+                None
+            }
+        });
         // A DAC that has gone cannot be written to, and what was recorded for
         // it must not survive into a later attachment: forget it, whatever was
         // asked for.
@@ -224,7 +241,7 @@ impl DacShared {
         drop(_control);
         self.events.shutdown();
         if stopped {
-            Ok(())
+            stream_error.map_or(Ok(()), Err)
         } else {
             Err(Error::Transfer(
                 "the USB output thread did not stop in time; the DAC stays busy until it does"
@@ -448,7 +465,77 @@ impl Dac {
     /// start any audio. [`VolumeControl::startup`](crate::VolumeControl::startup)
     /// says what it did.
     pub fn open(fd: RawFd, info: DeviceInfo, config: DacConfig) -> Result<Dac> {
-        Self::open_playback_device(fd, info, config, false)
+        Self::open_playback_device(fd, info, config, false, None)
+    }
+
+    /// Player-only capture of exact original controls before startup mutation.
+    #[doc(hidden)]
+    pub fn open_player(
+        fd: RawFd,
+        info: DeviceInfo,
+        config: DacConfig,
+        attachment_generation: u64,
+        owner_id: u64,
+        claim_snapshot: Option<u64>,
+    ) -> Result<Dac> {
+        Self::open_playback_device(
+            fd,
+            info,
+            config,
+            false,
+            Some((attachment_generation, owner_id, claim_snapshot)),
+        )
+    }
+
+    /// Revoke all snapshots belonging to an ended Player owner.
+    #[doc(hidden)]
+    pub fn revoke_player_original_owner(owner_id: u64) {
+        transport::context::revoke_player_original_owner(owner_id);
+    }
+
+    /// Player-only opaque snapshot identity, bound to the live owner and attachment generation.
+    #[doc(hidden)]
+    pub fn player_original_id(&self, owner_id: u64, generation: u64) -> Result<u64> {
+        let _scope = self.shared.enter()?;
+        let context = transport::context::current();
+        let state = context
+            .player_original
+            .lock()
+            .clone()
+            .ok_or(Error::VolumeUnavailable)?;
+        let state = state.lock();
+        if !state.sealed || state.owner_id != owner_id || state.attachment_generation != generation
+        {
+            return Err(Error::InvalidState(
+                "Player original snapshot authority mismatch".into(),
+            ));
+        }
+        Ok(state.id)
+    }
+
+    /// Private Player control readback; callers must separately fence their serialized writes.
+    #[doc(hidden)]
+    pub fn player_original_controls(
+        &self,
+        owner_id: u64,
+        snapshot: u64,
+        generation: u64,
+    ) -> Result<serde_json::Value> {
+        let _scope = self.shared.enter()?;
+        transport::volume_hw::player_original_controls(owner_id, snapshot, generation)
+    }
+
+    /// Private fenced Player restoration; expected raw values are compared again under the native control lock.
+    #[doc(hidden)]
+    pub fn player_restore_original(
+        &self,
+        owner_id: u64,
+        snapshot: u64,
+        generation: u64,
+        expected: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let _scope = self.shared.enter()?;
+        transport::volume_hw::player_restore_original(owner_id, snapshot, generation, expected)
     }
 
     /// Open a fresh macOS libusb attachment for direct playback. When
@@ -521,7 +608,7 @@ impl Dac {
     /// IN/control interfaces returned by capture_preflight for the same configuration.
     /// Ordinary playback registration retains its narrower optional-IN policy.
     pub fn open_duplex_device(fd: RawFd, info: DeviceInfo, config: DacConfig) -> Result<Dac> {
-        Self::open_playback_device(fd, info, config, true)
+        Self::open_playback_device(fd, info, config, true, None)
     }
 
     fn open_playback_device(
@@ -529,10 +616,14 @@ impl Dac {
         info: DeviceInfo,
         config: DacConfig,
         duplex: bool,
+        player_generation: Option<(u64, u64, Option<u64>)>,
     ) -> Result<Dac> {
         config.validate()?;
         let _guard = OPEN_GUARD.lock();
         let context = transport::context::SessionContext::reserve(fd)?;
+        if let Some((generation, owner_id, claim)) = player_generation {
+            context.enable_player_original(generation, owner_id, claim)?;
+        }
         let _scope = context.enter();
         if transport::session::session_registered() {
             return Err(Error::Busy);
@@ -547,6 +638,7 @@ impl Dac {
             settings::reset();
             return Err(error);
         }
+        context.seal_player_original();
         context.admit();
         let events = EventHub::start();
         // The start-up step lowered the level before this handle existed: tell
@@ -623,7 +715,12 @@ impl Dac {
     pub fn negotiate(&self, request: &StreamRequest) -> Result<StreamFormat> {
         let _control = self.shared.control_guard.lock();
         self.shared.reject_reconfigure()?;
-        self.negotiate_locked(request)
+        self.shared.begin_legacy_negotiation()?;
+        let result = self.negotiate_locked(request);
+        if result.is_ok() {
+            self.shared.context.pcm_layout.lock().legacy_success();
+        }
+        result
     }
 
     /// Negotiate a bounded, ordered list of exact PCM formats on one retained owner.
@@ -631,8 +728,13 @@ impl Dac {
     pub fn negotiate_candidates(&self, requests: &[StreamRequest]) -> Result<StreamFormat> {
         let _control = self.shared.control_guard.lock();
         self.shared.reject_reconfigure()?;
+        self.shared.begin_legacy_negotiation()?;
         let _scope = self.shared.enter()?;
-        transport::api::negotiate_candidates(requests)
+        let result = transport::api::negotiate_candidates(requests);
+        if result.is_ok() {
+            self.shared.context.pcm_layout.lock().legacy_success();
+        }
+        result
     }
 
     pub(crate) fn negotiate_playback_candidates(
@@ -641,13 +743,212 @@ impl Dac {
     ) -> Result<(StreamFormat, usize, Option<Error>, Vec<Error>)> {
         let _control = self.shared.control_guard.lock();
         self.shared.reject_reconfigure()?;
+        self.shared.begin_legacy_negotiation()?;
         let _scope = self.shared.enter()?;
-        transport::api::negotiate_playback_candidates(requests)
+        let result = transport::api::negotiate_playback_candidates(requests);
+        if result.is_ok() {
+            self.shared.context.pcm_layout.lock().legacy_success();
+        }
+        result
     }
 
     fn negotiate_locked(&self, request: &StreamRequest) -> Result<StreamFormat> {
         let _scope = self.shared.enter()?;
         transport::api::negotiate(request)
+    }
+
+    /// Negotiate signed PCM only after proving the named wire identities.
+    pub fn negotiate_pcm_layout(
+        &self,
+        request: &StreamRequest,
+        constraint: &crate::PcmChannelConstraint,
+    ) -> Result<crate::ConstrainedPcmFormat> {
+        constraint.validate_request(request)?;
+        self.negotiate_named_transport(request, constraint)
+    }
+
+    /// Negotiate an ordered named PCM set within one session and one receipt generation.
+    pub fn negotiate_pcm_layout_candidates(
+        &self,
+        requests: &[StreamRequest],
+        constraint: &crate::PcmChannelConstraint,
+    ) -> Result<crate::ConstrainedPcmFormat> {
+        transport::api::validate_named_pcm_candidates(requests, constraint)?;
+        let _control = self.shared.control_guard.lock();
+        self.shared.reject_reconfigure()?;
+        let _scope = self.shared.enter()?;
+        let slot = self.shared.stream.lock();
+        let occupied = slot.as_ref().and_then(Weak::upgrade).is_some();
+        let generation = self
+            .shared
+            .context
+            .pcm_layout
+            .lock()
+            .begin_strict(occupied)?;
+        let format = transport::api::negotiate_pcm_layout_candidates(requests, constraint)?;
+        let owner = transport::api::retained_usb_handle_identity().ok_or_else(|| {
+            Error::ReconfigureUnusable("constrained PCM owner was not retained".into())
+        })?;
+        let wire_to_source = constraint
+            .permutation(&format.channel_map)
+            .ok_or_else(|| Error::InvalidState("negotiated layout changed".into()))?;
+        let token = self.shared.context.pcm_layout.lock().admit(generation)?;
+        Ok(crate::ConstrainedPcmFormat {
+            token,
+            generation,
+            owner,
+            constraint: constraint.clone(),
+            format,
+            wire_to_source,
+        })
+    }
+
+    /// Negotiate only a native DSD alternate whose own lane identities are proven.
+    pub fn negotiate_dsd_layout(
+        &self,
+        request: &StreamRequest,
+        constraint: &crate::DsdChannelConstraint,
+    ) -> Result<crate::ConstrainedDsdFormat> {
+        if !matches!(request.encoding, crate::Encoding::DsdNative { .. })
+            || request.rate_policy != crate::RatePolicy::Exact
+            || usize::from(request.channels) != constraint.positions().len()
+        {
+            return Err(Error::InvalidArgument(
+                "named native DSD requires an exact request and matching lanes".into(),
+            ));
+        }
+        let inner = self.negotiate_named_transport(request, &constraint.lanes)?;
+        Ok(crate::ConstrainedDsdFormat {
+            inner,
+            constraint: constraint.clone(),
+        })
+    }
+
+    fn negotiate_named_transport(
+        &self,
+        request: &StreamRequest,
+        constraint: &crate::PcmChannelConstraint,
+    ) -> Result<crate::ConstrainedPcmFormat> {
+        let _control = self.shared.control_guard.lock();
+        self.shared.reject_reconfigure()?;
+        let _scope = self.shared.enter()?;
+        let slot = self.shared.stream.lock();
+        let occupied = slot.as_ref().and_then(Weak::upgrade).is_some();
+        let generation = self
+            .shared
+            .context
+            .pcm_layout
+            .lock()
+            .begin_strict(occupied)?;
+        let format = transport::api::negotiate_pcm_layout(request, constraint)?;
+        let owner = transport::api::retained_usb_handle_identity().ok_or_else(|| {
+            Error::ReconfigureUnusable("constrained PCM owner was not retained".into())
+        })?;
+        let wire_to_source = constraint
+            .permutation(&format.channel_map)
+            .ok_or_else(|| Error::InvalidState("negotiated layout changed".into()))?;
+        let token = self.shared.context.pcm_layout.lock().admit(generation)?;
+        Ok(crate::ConstrainedPcmFormat {
+            token,
+            generation,
+            owner,
+            constraint: constraint.clone(),
+            format,
+            wire_to_source,
+        })
+    }
+
+    /// Observe exact authority while holding the DAC and layout locks.
+    ///
+    /// The synchronous callback must not reenter this DAC, invoke user code,
+    /// perform I/O, or acquire these locks. It is intended for bounded native
+    /// registry compare-and-commit only.
+    #[doc(hidden)]
+    pub fn with_pcm_layout_admission<T>(
+        &self,
+        receipt: &crate::ConstrainedPcmFormat,
+        action: impl FnOnce(crate::PcmLayoutAdmission) -> T,
+    ) -> T {
+        let _control = self.shared.control_guard.lock();
+        let Ok(_scope) = self.shared.enter() else {
+            return action(crate::PcmLayoutAdmission::NotAdmitted);
+        };
+        let layout = self.shared.context.pcm_layout.lock();
+        action(layout.admission(receipt))
+    }
+
+    /// Observe native DSD admission under the same session authority as named PCM.
+    #[doc(hidden)]
+    pub fn with_dsd_layout_admission<T>(
+        &self,
+        receipt: &crate::ConstrainedDsdFormat,
+        action: impl FnOnce(crate::PcmLayoutAdmission) -> T,
+    ) -> T {
+        self.with_pcm_layout_admission(&receipt.inner, action)
+    }
+
+    /// Consume the native DSD receipt once, preserving the exact alternate and lane proof.
+    pub fn open_dsd_layout(
+        &self,
+        receipt: &crate::ConstrainedDsdFormat,
+        listener: Arc<dyn DacListener>,
+    ) -> Result<DacStream> {
+        self.open_named_transport(&receipt.inner, listener)
+    }
+
+    /// Consume one constrained receipt for one playback stream.
+    pub fn open_pcm_layout(
+        &self,
+        receipt: &crate::ConstrainedPcmFormat,
+        listener: Arc<dyn DacListener>,
+    ) -> Result<DacStream> {
+        self.open_named_transport(receipt, listener)
+    }
+
+    fn open_named_transport(
+        &self,
+        receipt: &crate::ConstrainedPcmFormat,
+        listener: Arc<dyn DacListener>,
+    ) -> Result<DacStream> {
+        let _control = self.shared.control_guard.lock();
+        self.shared.reject_reconfigure()?;
+        let _scope = self.shared.enter()?;
+        let mut slot = self.shared.stream.lock();
+        if slot.as_ref().and_then(Weak::upgrade).is_some() {
+            return Err(Error::InvalidState("a stream is open or retiring".into()));
+        }
+        self.shared.context.pcm_layout.lock().reserve(receipt)?;
+        self.shared.events.set_stream_listener(Some(listener));
+        let handle = match transport::api::open_pcm_layout(
+            &receipt.format,
+            &receipt.constraint,
+            self.shared.events.clone(),
+        ) {
+            Ok(handle) => handle,
+            Err(error) => {
+                self.shared.events.set_stream_listener(None);
+                let retained =
+                    transport::api::retained_usb_handle_identity() == Some(receipt.owner);
+                return Err(self.shared.context.pcm_layout.lock().failed_open(
+                    &receipt.token,
+                    retained,
+                    error,
+                ));
+            }
+        };
+        self.shared.context.pcm_layout.lock().activate();
+        let inner = StreamInner::new(
+            Arc::clone(&self.shared),
+            handle,
+            receipt.format.clone(),
+            Some(receipt.token.clone()),
+        );
+        self.shared
+            .remember_feedback_stream(&receipt.format, &inner);
+        *slot = Some(Arc::downgrade(&inner));
+        drop(slot);
+        inner.start_events();
+        Ok(DacStream::from_inner(inner))
     }
 
     /// Opens the output stream for a negotiated format and starts the output
@@ -668,6 +969,11 @@ impl Dac {
     ) -> Result<DacStream> {
         let _control = self.shared.control_guard.lock();
         self.shared.reject_reconfigure()?;
+        if self.shared.context.pcm_layout.lock().blocks_legacy() {
+            return Err(Error::InvalidState(
+                "fresh legacy negotiation required after constrained PCM".into(),
+            ));
+        }
         self.open_stream_locked(format, listener)
     }
 
@@ -681,7 +987,7 @@ impl Dac {
         if slot
             .as_ref()
             .and_then(Weak::upgrade)
-            .is_some_and(|stream| !stream.is_closed())
+            .is_some_and(|stream| !stream.is_closed() || stream.is_layout_stream())
         {
             return Err(Error::InvalidState("a stream is already open".to_string()));
         }
@@ -693,7 +999,7 @@ impl Dac {
                 return Err(error);
             }
         };
-        let inner = StreamInner::new(Arc::clone(&self.shared), handle, format.clone());
+        let inner = StreamInner::new(Arc::clone(&self.shared), handle, format.clone(), None);
         self.shared.remember_feedback_stream(format, &inner);
         *slot = Some(Arc::downgrade(&inner));
         drop(slot);
@@ -742,6 +1048,16 @@ impl Dac {
         let request = &requests[0];
         let control = self.shared.control_guard.lock();
         self.shared.reject_reconfigure()?;
+        {
+            let mut layout = self.shared.context.pcm_layout.lock();
+            let strict = layout.blocks_legacy();
+            if strict {
+                return Err(Error::InvalidState(
+                    "fresh legacy negotiation required after constrained PCM".into(),
+                ));
+            }
+            layout.transaction(false)?;
+        }
         let _scope = self.shared.enter()?;
         transport::api::playback_format_from_request(request)?;
         let identity = current.reconfigure_identity(&self.shared)?;
@@ -906,6 +1222,12 @@ impl Dac {
         let _control = self.shared.control_guard.lock();
         self.shared.reject_reconfigure()?;
 
+        if self.shared.context.pcm_layout.lock().blocks_legacy() {
+            return Err(Error::InvalidState(
+                "fresh legacy negotiation required after constrained PCM".into(),
+            ));
+        }
+
         let _scope = self.shared.enter()?;
         let mut slot = self.shared.stream.lock();
         if slot
@@ -928,7 +1250,7 @@ impl Dac {
                 return Err(error);
             }
         };
-        let inner = StreamInner::new(Arc::clone(&self.shared), output, format.clone());
+        let inner = StreamInner::new(Arc::clone(&self.shared), output, format.clone(), None);
         self.shared.remember_feedback_stream(format, &inner);
         *slot = Some(Arc::downgrade(&inner));
         drop(slot);
@@ -1120,6 +1442,29 @@ mod tests {
                 last_feedback_stream: Mutex::new(None),
             }),
         }
+    }
+
+    #[test]
+    fn failed_legacy_negotiation_cannot_open_a_copied_format() {
+        use crate::fake::{FakeDac, PlaybackDevice};
+        let registered = crate::transport::fake_dac::Registered::new(false, false);
+        let dac = fake_dac_handle(DacConfig::default());
+        let request = StreamRequest::pcm(48_000, 2, 16);
+        let fake = FakeDac::new(DeviceInfo::new(1, 2, "reference"), vec![request], 16).unwrap();
+        let copied = fake.negotiate(&request).unwrap();
+        dac.shared
+            .context
+            .pcm_layout
+            .lock()
+            .transaction(true)
+            .unwrap();
+        assert!(dac.negotiate(&StreamRequest::pcm(0, 2, 16)).is_err());
+        assert!(matches!(
+            dac.open_stream(&copied, Arc::new(|_: crate::DacEvent| {})),
+            Err(Error::InvalidState(_))
+        ));
+        dac.close().unwrap();
+        drop(registered);
     }
 
     /// A DAC whose level the library lowered, with the true original on record.

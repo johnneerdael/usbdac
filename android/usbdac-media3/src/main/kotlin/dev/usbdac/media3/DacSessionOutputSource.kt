@@ -15,7 +15,7 @@ class DacSessionOutputSource internal constructor(
     private val session: DirectSession,
     private val allowWidening: Boolean,
     private val volumeMultiplier: (Float) -> Unit,
-) : OutputSource {
+) : LayoutAwareOutputSource {
     constructor(
         session: DacSession,
         allowWidening: Boolean = true,
@@ -27,9 +27,45 @@ class DacSessionOutputSource internal constructor(
     }
 
     override fun formatSupport(request: StreamRequest): OutputSupport =
-        directSessionSupport(supportSnapshot, request, allowWidening)
+        if (request.channels > 2) OutputSupport(OutputFormatSupport.UNSUPPORTED, request, reason = "named layout required")
+        else directSessionSupport(supportSnapshot, request, allowWidening)
+
+    override fun layoutSupport(request: PcmLayoutRequest): PcmLayoutSupport {
+        val format = request.request
+        if (format.channels !in 1..8 || format.encoding !in setOf(StreamEncoding.PCM, StreamEncoding.PCM_FLOAT32) || format.bitDepth !in setOf(16, 24, 32) || format.ratePolicy != RatePolicy.EXACT) return PcmLayoutSupport.UNSUPPORTED
+        return if (directSessionSupport(supportSnapshot, format, false).support == OutputFormatSupport.DIRECT)
+            PcmLayoutSupport.EXACT_PENDING_NEGOTIATION else PcmLayoutSupport.UNSUPPORTED
+    }
+    override fun openLayout(request: PcmLayoutRequest): LayoutOpenedOutput {
+        require(layoutSupport(request) != PcmLayoutSupport.UNSUPPORTED) { "unsupported PCM layout shape" }
+        val positions = request.layout.orderedChannels.map { it.position }
+        val receipt = session.negotiatePcmLayout(request.request, PcmChannelConstraint(positions, PcmLayoutPolicy.PERMUTATION))
+        val wire = receipt.format; val permutation = receipt.wireToSource
+        check(wire.encoding == request.request.encoding && wire.sampleRate == request.request.sampleRate && wire.counterRateHz == request.request.sampleRate &&
+            wire.channels == positions.size && wire.validBits == request.request.bitDepth && wire.subslotBytes >= request.request.bitDepth / 8 &&
+            permutation.size == positions.size && permutation.toSet() == positions.indices.toSet() &&
+            wire.channelMap.size == positions.size && wire.channelMap.indices.all { wire.channelMap[it].index == it && wire.channelMap[it].topology == null && wire.channelMap[it].position == positions[permutation[it]] })
+        val stream = session.openPcmLayout(receipt)
+        try {
+            val actual = stream.format
+            check(actual.encoding == wire.encoding && actual.sampleRate == wire.sampleRate && actual.counterRateHz == wire.counterRateHz &&
+                actual.channels == wire.channels && actual.validBits == wire.validBits && actual.subslotBytes == wire.subslotBytes && actual.channelMap == wire.channelMap) {
+                "Opened constrained stream disagrees with its receipt"
+            }
+            val layout = PcmLayoutDescriptor(wire.channelMap, PcmLayoutEvidence.USB_CONSTRAINED_RECEIPT, request.layout.descriptorRevision)
+            return LayoutOpenedOutput(OpenedOutput(stream, WriteFormat(wire.sampleRate, wire.channels, wire.subslotBytes, wire.validBits, wire.counterRateHz, wire.encoding), request.request), layout, permutation)
+        } catch (error: Throwable) {
+            try { stream.close() } catch (cleanup: Throwable) {
+                error.addSuppressed(cleanup)
+                if (error is Error) throw error
+                throw LayoutOpenException("Mapped output cleanup failed", true, error)
+            }
+            throw error
+        }
+    }
 
     override fun open(request: StreamRequest): OpenedOutput {
+        require(request.channels <= 2) { "named layout required" }
         require(request.encoding in listOf(StreamEncoding.PCM, StreamEncoding.PCM_U8, StreamEncoding.PCM_FLOAT32)) { "Media3 integration requires integer PCM" }
         val exact = request.copy(ratePolicy = RatePolicy.EXACT)
         var original: DacException? = null
@@ -54,6 +90,7 @@ class DacSessionOutputSource internal constructor(
     }
 
     override fun reconfigure(output: OpenedOutput, request: StreamRequest): OutputReconfiguration? {
+        if (request.channels > 2 || output.request.channels > 2) throw DacException(DacErrorCode.UNSUPPORTED, "named layout requires drained close and constrained open")
         if (!session.reconfigurable(output.output)) return null
         val candidates = reconfigurationCandidates(supportSnapshot, request, allowWidening)
         if (candidates.isEmpty()) throw DacException(DacErrorCode.UNSUPPORTED, "no cached same-rate output alternate")
@@ -80,6 +117,10 @@ internal interface DirectSession {
     val altSettings: List<AltSetting>
     val pcmBitDepths: List<Int>
     fun negotiate(request: StreamRequest): DirectWire
+    fun negotiatePcmLayout(request: StreamRequest, constraint: PcmChannelConstraint): ConstrainedPcmFormat =
+        throw DacException(DacErrorCode.UNSUPPORTED, "named layout unavailable")
+    fun openPcmLayout(receipt: ConstrainedPcmFormat): DacStream =
+        throw DacException(DacErrorCode.UNSUPPORTED, "named layout unavailable")
     /** Whether [current] is this session's stream, which [reconfigureCandidates] can replace. */
     fun reconfigurable(current: PcmOutput): Boolean
     /** One transaction over [requests], for a [current] that is [reconfigurable]. */
@@ -89,6 +130,8 @@ internal interface DirectSession {
 private class SessionDirect(private val session: DacSession) : DirectSession {
     override val altSettings: List<AltSetting> get() = session.capabilities.altSettings
     override val pcmBitDepths: List<Int> get() = session.capabilities.pcmBitDepths
+    override fun negotiatePcmLayout(request: StreamRequest, constraint: PcmChannelConstraint) = session.negotiatePcmLayout(request, constraint)
+    override fun openPcmLayout(receipt: ConstrainedPcmFormat) = session.openPcmLayout(receipt)
     override fun negotiate(request: StreamRequest): DirectWire {
         val wire = session.negotiate(request)
         return DirectWire(wire.writeFormat()) { session.openStream(wire) }

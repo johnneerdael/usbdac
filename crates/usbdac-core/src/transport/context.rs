@@ -10,14 +10,35 @@ struct AttachmentIdentity {
     inode: u128,
 }
 type RememberedVolume = Arc<Mutex<OriginalVolumeSlot<HardwareVolumeControl>>>;
+pub(crate) type RememberedPlayerControls = Arc<Mutex<PlayerOriginalControls>>;
+
+#[derive(Debug, Clone)]
+pub(crate) struct PlayerOriginalControl {
+    pub(crate) route: HardwareVolumeControl,
+    pub(crate) channels: Vec<(u16, Result<i16, String>)>,
+    pub(crate) mute: Result<Option<bool>, String>,
+    pub(crate) mute_absent_proven: bool,
+}
+#[derive(Debug)]
+pub(crate) struct PlayerOriginalControls {
+    pub(crate) id: u64,
+    pub(crate) attachment_generation: u64,
+    pub(crate) owner_id: u64,
+    pub(crate) sealed: bool,
+    pub(crate) capacity_exceeded: bool,
+    pub(crate) controls: Vec<PlayerOriginalControl>,
+}
+static NEXT_PLAYER_ORIGINAL: AtomicU64 = AtomicU64::new(1);
 #[derive(Default)]
 struct Registry {
     owners: HashMap<AttachmentIdentity, Weak<SessionContext>>,
     remembered: HashMap<AttachmentIdentity, RememberedVolume>,
+    remembered_player: HashMap<u64, (AttachmentIdentity, u64, RememberedPlayerControls)>,
 }
 static REGISTRY: Lazy<Mutex<Registry>> = Lazy::new(|| Mutex::new(Registry::default()));
 
 pub(crate) struct SessionContext {
+    pub(crate) pcm_layout: Mutex<crate::pcm_layout::LayoutAuthority>,
     identity: Mutex<Option<AttachmentIdentity>>,
     pub(super) session: Arc<Mutex<Option<SessionState>>>,
     pub(super) idle: Arc<Mutex<Option<IdleLock>>>,
@@ -26,6 +47,9 @@ pub(crate) struct SessionContext {
     pub(super) clear_pending: AtomicBool,
     pub(super) volume_generation: AtomicU64,
     pub(super) original_volume: Arc<Mutex<OriginalVolumeSlot<HardwareVolumeControl>>>,
+    pub(crate) player_original: Mutex<Option<RememberedPlayerControls>>,
+    pub(super) player_mute_absence: Mutex<HashMap<(u8, u8), bool>>,
+    player_original_owner: AtomicU64,
     pub(super) original_volume_action: AtomicU32,
     keep_original: AtomicBool,
     pub(super) active: AtomicBool,
@@ -53,6 +77,7 @@ impl SessionContext {
     }
     fn with_original(original: Option<RememberedVolume>) -> Arc<Self> {
         Arc::new(Self {
+            pcm_layout: Mutex::new(crate::pcm_layout::LayoutAuthority::default()),
             identity: Mutex::new(None),
             session: Arc::new(Mutex::new(None)),
             idle: Arc::new(Mutex::new(None)),
@@ -62,6 +87,9 @@ impl SessionContext {
             volume_generation: AtomicU64::new(0),
             original_volume: original
                 .unwrap_or_else(|| Arc::new(Mutex::new(OriginalVolumeSlot::new()))),
+            player_original: Mutex::new(None),
+            player_mute_absence: Mutex::new(HashMap::new()),
+            player_original_owner: AtomicU64::new(0),
             original_volume_action: AtomicU32::new(0),
             keep_original: AtomicBool::new(false),
             active: AtomicBool::new(false),
@@ -146,10 +174,82 @@ impl SessionContext {
             }
         })
     }
+    /// Opt in before registration can issue a startup control write.
+    pub(crate) fn enable_player_original(
+        &self,
+        generation: u64,
+        owner_id: u64,
+        claim: Option<u64>,
+    ) -> Result<(), Error> {
+        if generation == 0 || owner_id == 0 {
+            return Err(Error::InvalidArgument(
+                "Player owner and attachment generation must be positive".into(),
+            ));
+        }
+        let identity = (*self.identity.lock())
+            .ok_or_else(|| Error::InvalidArgument("attachment identity unavailable".into()))?;
+        let registry = REGISTRY.lock();
+        let state = if let Some(id) = claim {
+            let (remembered_identity, remembered_owner, value) =
+                registry.remembered_player.get(&id).ok_or_else(|| {
+                    Error::InvalidArgument("Player original snapshot is unavailable".into())
+                })?;
+            let matches = *remembered_identity == identity && *remembered_owner == owner_id && {
+                let saved = value.lock();
+                saved.id == id
+                    && saved.owner_id == owner_id
+                    && saved.attachment_generation == generation
+                    && saved.sealed
+            };
+            if !matches {
+                return Err(Error::InvalidArgument(
+                    "Player original snapshot authority mismatch".into(),
+                ));
+            }
+            value.clone()
+        } else {
+            let id = NEXT_PLAYER_ORIGINAL
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+                    value.checked_add(1).filter(|next| *next <= i64::MAX as u64)
+                })
+                .map_err(|_| {
+                    Error::InvalidArgument("Player snapshot identifier capacity exceeded".into())
+                })?;
+            Arc::new(Mutex::new(PlayerOriginalControls {
+                id,
+                owner_id,
+                attachment_generation: generation,
+                sealed: false,
+                capacity_exceeded: false,
+                controls: Vec::new(),
+            }))
+        };
+        *self.player_original.lock() = Some(state);
+        self.player_original_owner
+            .store(owner_id, Ordering::Release);
+        Ok(())
+    }
+
+    /// Freeze the first-acquisition capture; a replacement can never extend it.
+    pub(crate) fn seal_player_original(&self) {
+        if let Some(state) = self.player_original.lock().as_ref() {
+            state.lock().sealed = true;
+        }
+    }
+
     /// Consume a remembered-level lease only after successful DAC admission.
     pub(crate) fn admit(&self) {
         if let Some(identity) = *self.identity.lock() {
-            REGISTRY.lock().remembered.remove(&identity);
+            let player_id = self
+                .player_original
+                .lock()
+                .as_ref()
+                .map(|state| state.lock().id);
+            let mut registry = REGISTRY.lock();
+            registry.remembered.remove(&identity);
+            if let Some(id) = player_id {
+                registry.remembered_player.remove(&id);
+            }
         }
     }
     pub(super) fn keep_original(&self, keep: bool) {
@@ -157,6 +257,10 @@ impl SessionContext {
     }
     pub(super) fn release(&self) {
         if let Some(identity) = self.identity.lock().take() {
+            let player_original = self.player_original.lock().clone().map(|original| {
+                let id = original.lock().id;
+                (id, original)
+            });
             let mut registry = REGISTRY.lock();
             let remembered = &mut registry.remembered;
             if identity.backend == 0
@@ -174,6 +278,28 @@ impl SessionContext {
                 remembered.insert(identity, self.original_volume.clone());
             } else {
                 remembered.remove(&identity);
+            }
+            if identity.backend == 0 && self.keep_original.load(Ordering::Acquire) {
+                if let Some((id, original)) = &player_original {
+                    let id = *id;
+                    if registry.remembered_player.len() >= 64
+                        && !registry.remembered_player.contains_key(&id)
+                    {
+                        if let Some(oldest) = registry.remembered_player.keys().next().copied() {
+                            registry.remembered_player.remove(&oldest);
+                        }
+                    }
+                    registry.remembered_player.insert(
+                        id,
+                        (
+                            identity,
+                            self.player_original_owner.load(Ordering::Acquire),
+                            original.clone(),
+                        ),
+                    );
+                }
+            } else if let Some((id, _)) = &player_original {
+                registry.remembered_player.remove(id);
             }
             // Publish retirement only after remembered-level handover is complete.
             registry.owners.remove(&identity);
@@ -197,6 +323,31 @@ impl Drop for Scope {
         CURRENT.with(|slot| {
             slot.replace(self.previous.take());
         });
+    }
+}
+
+/// Revoke an explicitly ended Player owner and every retained snapshot it held.
+pub(crate) fn revoke_player_original_owner(owner_id: u64) {
+    let affected = {
+        let mut registry = REGISTRY.lock();
+        registry
+            .remembered_player
+            .retain(|_, (_, owner, _)| *owner != owner_id);
+        registry
+            .owners
+            .values()
+            .filter_map(Weak::upgrade)
+            .filter(|context| context.player_original_owner.load(Ordering::Acquire) == owner_id)
+            .collect::<Vec<_>>()
+    };
+    for context in affected {
+        if context
+            .player_original_owner
+            .compare_exchange(owner_id, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            *context.player_original.lock() = None;
+        }
     }
 }
 

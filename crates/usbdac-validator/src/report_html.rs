@@ -1,5 +1,6 @@
 //! Offline, self-contained diagnostic report generated from captured evidence.
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -117,6 +118,9 @@ fn lines(dir: &Path, name: &str, warnings: &mut Vec<String>) -> Vec<Value> {
 }
 /// Render captured evidence into a single offline HTML file, then atomically publish it.
 pub fn write_html_report(dir: &Path) -> io::Result<()> {
+    if dir.join("file-format-plan.json").is_file() {
+        return write_file_format_html(dir);
+    }
     let mut warnings = Vec::new();
     let report =
         read_bounded(&dir.join("report.json"), REPORT_LIMIT, &mut warnings).and_then(|bytes| {
@@ -211,6 +215,136 @@ pub fn write_html_report(dir: &Path) -> io::Result<()> {
     result
 }
 
+/// File-format runs have their own schema and do not require a generated-signal report.
+fn write_file_format_html(dir: &Path) -> io::Result<()> {
+    let mut warnings = Vec::new();
+    let plan_bytes = read_bounded(
+        &dir.join("file-format-plan.json"),
+        4 * 1024 * 1024,
+        &mut warnings,
+    );
+    let plan = plan_bytes
+        .as_ref()
+        .and_then(|v| serde_json::from_slice::<Value>(v).ok());
+    let results = json_file(dir, "file-format-results.json", REPORT_LIMIT, &mut warnings);
+    let mut body = String::new();
+    body.push_str("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>File format validation</title><style>body{font:16px system-ui;max-width:68rem;margin:3rem auto;padding:0 1rem;color:#17212b}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ccd4db;text-align:left;padding:.6rem;vertical-align:top}pre{white-space:pre-wrap;overflow-wrap:anywhere}details{margin:1rem 0}.warning{color:#8c3800}</style></head><body><h1>File format validation</h1>");
+    body.push_str("<p>Development WAV32 subset. Software comparison and selected DAC handoff are separate evidence; USB output does not prove analog playback.</p>");
+    if plan.is_none() || results.is_none() {
+        warnings.push("File-format plan or results unavailable; evidence is incomplete.".into());
+    }
+    if let Some(result) = &results {
+        let plan_hash = plan_bytes
+            .as_ref()
+            .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+        let identity_valid = plan
+            .as_ref()
+            .and_then(|v| v.get("schema_version"))
+            .and_then(Value::as_u64)
+            == Some(1)
+            && result.get("schema_version").and_then(Value::as_u64) == Some(1)
+            && plan
+                .as_ref()
+                .and_then(|v| v.get("suite"))
+                .and_then(Value::as_str)
+                == Some("file_formats")
+            && plan
+                .as_ref()
+                .and_then(|v| v.get("run_id"))
+                .and_then(Value::as_str)
+                .is_some()
+            && plan.as_ref().and_then(|v| v.get("run_id")) == result.get("run_id")
+            && result.get("plan_sha256").and_then(Value::as_str) == plan_hash.as_deref();
+        if !identity_valid {
+            warnings
+                .push("Plan identity or results schema mismatch; evidence is incomplete.".into());
+        }
+        if result.get("journal_corrupt").and_then(Value::as_bool) != Some(false) {
+            warnings.push(
+                "Journal corruption or missing authority status prevents a complete summary."
+                    .into(),
+            );
+        }
+        body.push_str(&format!(
+            "<p>Committed journal sequence: {}<br>Journal hash: <code>{}</code></p>",
+            result
+                .get("last_committed_seq")
+                .and_then(Value::as_u64)
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "unknown".into()),
+            html_text(
+                result
+                    .get("last_committed_hash")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+            )
+        ));
+        for (label, needle) in [
+            ("Software phases", "software"),
+            ("Selected DAC phases", "hardware"),
+        ] {
+            body.push_str(&format!("<details open><summary>{label}</summary><table><thead><tr><th>Phase</th><th>Status</th><th>Evidence</th></tr></thead><tbody>"));
+            if let Some(phases) = result.get("phases").and_then(Value::as_array) {
+                for phase in phases {
+                    let id = phase
+                        .get("planned_phase_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if phase.get("pass").and_then(Value::as_str) != Some(needle) {
+                        continue;
+                    }
+                    let status = phase
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("incomplete");
+                    let evidence = serde_json::to_string_pretty(phase).unwrap_or_default();
+                    body.push_str(&format!(
+                        "<tr><td>{}</td><td>{}</td><td><pre>{}</pre></td></tr>",
+                        html_text(id),
+                        html_text(status),
+                        html_text(&evidence)
+                    ));
+                }
+            } else {
+                warnings.push("Phase list unavailable; evidence is incomplete.".into());
+            }
+            body.push_str("</tbody></table></details>");
+        }
+    }
+    if !warnings.is_empty() {
+        body.push_str("<section class=\"warning\"><h2>Evidence warnings</h2><ul>");
+        for warning in warnings {
+            body.push_str(&format!("<li>{}</li>", html_text(&warning)));
+        }
+        body.push_str("</ul></section>");
+    }
+    body.push_str("<details><summary>Frozen plan</summary><pre>");
+    body.push_str(&html_text(
+        &plan
+            .map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
+            .unwrap_or_else(|| "Unavailable".into()),
+    ));
+    body.push_str("</pre></details></body></html>");
+    let temp = dir.join(format!(
+        ".file-format-report-{}-{}.tmp",
+        std::process::id(),
+        ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(body.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temp, dir.join("report.html"))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +383,58 @@ mod tests {
         }
     }
 
+    #[test]
+    fn file_report_separates_typed_phases_and_escapes_evidence() {
+        let dir = std::env::temp_dir().join(format!(
+            "file-report-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let plan = br#"{"schema_version":1,"suite":"file_formats","run_id":"test"}"#;
+        fs::write(dir.join("file-format-plan.json"), plan).unwrap();
+        let hash = format!("{:x}", Sha256::digest(plan));
+        let result = json!({"schema_version":1,"run_id":"test","plan_sha256":hash,"journal_corrupt":false,
+            "last_committed_seq":2,"last_committed_hash":"anchor","phases":[
+                {"planned_phase_id":"opaque-id","pass":"software","status":"passed_software","detail":"<script>bad</script>"},
+                {"planned_phase_id":"another","pass":"hardware","status":"not_run"}]});
+        fs::write(
+            dir.join("file-format-results.json"),
+            serde_json::to_vec(&result).unwrap(),
+        )
+        .unwrap();
+        write_html_report(&dir).unwrap();
+        let html = fs::read_to_string(dir.join("report.html")).unwrap();
+        assert!(html.contains("opaque-id") && html.contains("another"));
+        assert!(html.contains("&lt;script&gt;bad&lt;/script&gt;"));
+        assert!(!html.contains("Structured playback report unavailable"));
+        assert!(!html.contains("Plan identity or results schema mismatch"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn file_report_warns_when_results_belong_to_another_plan() {
+        let dir = std::env::temp_dir().join(format!(
+            "file-report-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("file-format-plan.json"),
+            br#"{"schema_version":1,"suite":"file_formats","run_id":"test"}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("file-format-results.json"),
+            br#"{"schema_version":1,"run_id":"other","journal_corrupt":false,"phases":[]}"#,
+        )
+        .unwrap();
+        write_html_report(&dir).unwrap();
+        assert!(fs::read_to_string(dir.join("report.html"))
+            .unwrap()
+            .contains("Plan identity or results schema mismatch"));
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn hostile_script_metadata_is_escaped() {
         let encoded =

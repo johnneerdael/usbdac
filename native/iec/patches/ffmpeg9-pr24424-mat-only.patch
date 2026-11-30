@@ -1,0 +1,183 @@
+--- a/libavformat/spdifenc.c
++++ b/libavformat/spdifenc.c
+@@ -98,6 +98,7 @@
+     uint16_t truehd_output_timing;  ///< expected output_timing for truehd restart headers
+     int truehd_output_timing_valid; ///< restart header output_timing has been read
+     int truehd_oi_delta;            ///< signed (output_timing-samples_per_frame)-input_timing
++    int truehd_active_has_payload;  ///< active MAT contains coded AU bytes (not markers/padding only)
+ 
+     /* AVOptions: */
+     int dtshd_rate;
+@@ -723,6 +724,7 @@
+ 
+                 hd_buf = ctx->hd_buf[ctx->hd_buf_idx];
+                 ctx->hd_buf_filled = 0;
++                ctx->truehd_active_has_payload = 0;
+ 
+                 /* inter-frame gap has to be counted as well, add it */
+                 code_len_remaining += MAT_PKT_OFFSET - MAT_FRAME_SIZE;
+@@ -758,6 +760,7 @@
+ 
+             memcpy(hd_buf + ctx->hd_buf_filled, dataptr, data_to_insert);
+             ctx->hd_buf_filled += data_to_insert;
++            ctx->truehd_active_has_payload = 1;
+             dataptr += data_to_insert;
+             data_remaining -= data_to_insert;
+         }
+@@ -833,40 +836,10 @@
+         avio_wl16(pb, val);
+ }
+ 
+-static int spdif_write_packet(struct AVFormatContext *s, AVPacket *pkt)
+-{
+-    IEC61937Context *ctx = s->priv_data;
+-    int ret, padding;
+-
+-    ctx->out_buf = pkt->data;
+-    ctx->out_bytes = pkt->size;
+-    ctx->length_code = FFALIGN(pkt->size, 2) << 3;
+-    ctx->use_preamble = 1;
+-    ctx->extra_bswap = 0;
+-
+-    ret = ctx->header_info(s, pkt);
+-    if (ret < 0)
+-        return ret;
+-
+-    if (ctx->header_info == spdif_header_truehd) {
+-        /* TrueHD may complete more than one MAT buffer in one AVPacket.  At
+-         * most, write one completed buffer per AVPacket.
+-         */
+-        int ready_idx;
+-
+-        if (!ctx->hd_buf_ready_count)
+-            return 0;
+-
+-        ready_idx = ctx->hd_buf_next_ready_idx;
+-        ctx->hd_buf_next_ready_idx = truehd_next_mat_buffer(ctx->hd_buf_next_ready_idx);
+-        ctx->hd_buf_ready_count--;
+-
+-        ctx->out_buf     = ctx->hd_buf[ready_idx];
+-        ctx->out_bytes   = MAT_FRAME_SIZE;
+-        ctx->data_type   = IEC61937_TRUEHD;
+-        ctx->length_code = MAT_FRAME_SIZE;
+-        ctx->pkt_offset  = MAT_PKT_OFFSET;
+-    }
++static int spdif_write_burst(AVFormatContext *s)
++{
++    IEC61937Context *ctx = s->priv_data;
++    int padding;
+ 
+     if (!ctx->pkt_offset)
+         return 0;
+@@ -903,7 +876,102 @@
+     av_log(s, AV_LOG_DEBUG, "type=%x len=%i pkt_offset=%i\n",
+            ctx->data_type, ctx->out_bytes, ctx->pkt_offset);
+ 
+-    return 0;
++    return s->pb->error < 0 ? s->pb->error : 0;
++}
++
++/**
++ * Emit the oldest completed TrueHD MAT buffer as one IEC 61937 burst.
++ */
++static int truehd_write_ready_burst(AVFormatContext *s)
++{
++    IEC61937Context *ctx = s->priv_data;
++    int ready_idx;
++
++    if (!ctx->hd_buf_ready_count)
++        return 0;
++
++    ready_idx = ctx->hd_buf_next_ready_idx;
++    ctx->hd_buf_next_ready_idx = truehd_next_mat_buffer(ctx->hd_buf_next_ready_idx);
++    ctx->hd_buf_ready_count--;
++
++    ctx->out_buf      = ctx->hd_buf[ready_idx];
++    ctx->out_bytes    = MAT_FRAME_SIZE;
++    ctx->data_type    = IEC61937_TRUEHD;
++    ctx->length_code  = MAT_FRAME_SIZE;
++    ctx->pkt_offset   = MAT_PKT_OFFSET;
++    ctx->use_preamble = 1;
++    ctx->extra_bswap  = 0;
++
++    return spdif_write_burst(s);
++}
++
++
++static int spdif_write_packet(AVFormatContext *s, AVPacket *pkt)
++{
++    IEC61937Context *ctx = s->priv_data;
++    int ret;
++
++    ctx->out_buf = pkt->data;
++    ctx->out_bytes = pkt->size;
++    ctx->length_code = FFALIGN(pkt->size, 2) << 3;
++    ctx->use_preamble = 1;
++    ctx->extra_bswap = 0;
++
++    ret = ctx->header_info(s, pkt);
++    if (ret < 0)
++        return ret;
++
++    if (ctx->header_info == spdif_header_truehd) {
++        /* TrueHD may complete more than one MAT buffer in one AVPacket.  At
++         * most, write one completed buffer per AVPacket; the trailer drains
++         * any remainder.
++         */
++        if (!ctx->hd_buf_ready_count)
++            return 0;
++        return truehd_write_ready_burst(s);
++    }
++
++    return spdif_write_burst(s);
++}
++
++static int spdif_write_trailer(AVFormatContext *s)
++{
++    IEC61937Context *ctx = s->priv_data;
++    uint8_t *hd_buf;
++    int ret;
++
++    if (ctx->header_info != spdif_header_truehd)
++        return 0;
++
++    while (ctx->hd_buf_ready_count) {
++        ret = truehd_write_ready_burst(s);
++        if (ret < 0)
++            return ret;
++    }
++
++    /* A new active buffer can contain only markers and timing padding. */
++    if (!ctx->truehd_active_has_payload)
++        return 0;
++
++    hd_buf = ctx->hd_buf[ctx->hd_buf_idx];
++    for (int i = 0; i < FF_ARRAY_ELEMS(mat_codes); i++) {
++        if (ctx->hd_buf_filled > mat_codes[i].pos)
++            continue;
++        memset(hd_buf + ctx->hd_buf_filled, 0,
++               mat_codes[i].pos - ctx->hd_buf_filled);
++        memcpy(hd_buf + mat_codes[i].pos, mat_codes[i].code, mat_codes[i].len);
++        ctx->hd_buf_filled = mat_codes[i].pos + mat_codes[i].len;
++    }
++
++    if (ctx->hd_buf_filled != MAT_FRAME_SIZE)
++        return AVERROR_BUG;
++
++    ret = truehd_enqueue_mat(s);
++    if (ret < 0)
++        return ret;
++    ctx->hd_buf_filled = 0;
++    ctx->truehd_active_has_payload = 0;
++    return truehd_write_ready_burst(s);
+ }
+ 
+ const FFOutputFormat ff_spdif_muxer = {
+@@ -916,6 +984,7 @@
+     .p.subtitle_codec  = AV_CODEC_ID_NONE,
+     .write_header      = spdif_write_header,
+     .write_packet      = spdif_write_packet,
++    .write_trailer     = spdif_write_trailer,
+     .deinit            = spdif_deinit,
+     .p.flags           = AVFMT_NOTIMESTAMPS,
+     .p.priv_class      = &spdif_class,

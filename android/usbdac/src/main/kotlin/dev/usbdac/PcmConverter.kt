@@ -171,6 +171,29 @@ public class ConversionPlan internal constructor(
     /** The filter, when [resamples]. */
     public val resampler: ResamplerInfo?,
 ) {
+    /** Frozen processing settings; a null dither seed means the converter chose its own seed. */
+    public val options: ConversionOptions get() {
+        val request = JSONObject(requestJson)
+        val encoded = request.getJSONObject("options")
+        val sample = request.getJSONObject("source").getJSONObject("sample")
+        val layout = if (sample.getString("kind") == "float") PcmLayout.FLOAT_32 else when (sample.getInt("bits") to sample.getInt("slot_bytes")) {
+            16 to 2 -> PcmLayout.PCM_16
+            16 to 3 -> PcmLayout.PCM_16_IN_24
+            16 to 4 -> PcmLayout.PCM_16_IN_32
+            24 to 3 -> PcmLayout.PCM_24_PACKED
+            24 to 4 -> PcmLayout.PCM_24_IN_32
+            32 to 4 -> PcmLayout.PCM_32
+            else -> throw DacException(DacErrorCode.INVALID_STATE, "unknown converter source layout")
+        }
+        return ConversionOptions(
+            narrowing = NarrowingMode.entries.first { it.wireName == encoded.getString("narrowing") },
+            quality = ResampleQuality.entries.first { it.wireName == encoded.getString("quality") },
+            headroomDb = encoded.getDouble("headroom_db"),
+            ditherSeed = if (encoded.isNull("dither_seed")) null else encoded.getLong("dither_seed"),
+            sourceLayout = layout,
+        )
+    }
+
     /** True when every complete input buffer must satisfy the declared zero padding contract. */
     public val requiresPaddingValidation: Boolean = JSONObject(requestJson).getJSONObject("source").getJSONObject("sample").let {
         it.optString("kind") == "int" && it.getInt("bits") < it.getInt("slot_bytes") * 8
@@ -199,6 +222,29 @@ public class ConversionPlan internal constructor(
             target: StreamFormat,
             options: ConversionOptions = ConversionOptions(),
         ): ConversionPlan = between(NativeConvertBackend, source, target, options)
+
+        /** Plan a Player-owned target without inventing a USB StreamFormat. */
+        @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+        public fun forPlayer(source: StreamRequest, target: WriteFormat,
+            options: ConversionOptions = ConversionOptions()): ConversionPlan {
+            if (source.encoding !in listOf(StreamEncoding.PCM, StreamEncoding.PCM_FLOAT32) ||
+                target.encoding !in listOf(StreamEncoding.PCM, StreamEncoding.PCM_FLOAT32) ||
+                target.sampleRate <= 0 || target.counterRateHz != target.sampleRate || target.channels !in 1..8 ||
+                target.subslotBytes !in 1..4 || target.validBits !in 1..target.subslotBytes * 8 ||
+                target.encoding == StreamEncoding.PCM_FLOAT32 && (target.validBits != 32 || target.subslotBytes != 4))
+                throw DacException(DacErrorCode.INVALID_ARGUMENT, "Invalid Player PCM target")
+            if (source.encoding == StreamEncoding.PCM_FLOAT32 && options.sourceLayout != null && options.sourceLayout != PcmLayout.FLOAT_32)
+                throw DacException(DacErrorCode.INVALID_ARGUMENT, "float PCM source requires FLOAT_32 layout")
+            val layout = if (source.encoding == StreamEncoding.PCM_FLOAT32) PcmLayout.FLOAT_32 else options.sourceLayout ?: when (source.bitDepth) {
+                16 -> PcmLayout.PCM_16; 24 -> PcmLayout.PCM_24_PACKED; 32 -> PcmLayout.PCM_32
+                else -> throw DacException(DacErrorCode.INVALID_ARGUMENT, "Unsupported Player PCM source precision")
+            }
+            val request = JSONObject()
+                .put("source", formatJson(source.sampleRate, source.channels, layout.bits, layout.slotBytes, layout == PcmLayout.FLOAT_32))
+                .put("target", formatJson(target.sampleRate, target.channels, target.validBits, target.subslotBytes, target.encoding == StreamEncoding.PCM_FLOAT32))
+                .put("options", optionsJson(options)).toString()
+            return parsePlan(NativeConvertBackend, request)
+        }
 
         internal fun between(
             backend: ConvertBackend,
@@ -354,6 +400,10 @@ public class PcmConverter private constructor(
         }
         val consumed = (packed ushr 32).toInt()
         val produced = (packed and 0xffff_ffffL).toInt()
+        if (consumed < 0 || consumed > input.remaining() || consumed % plan.sourceFrameBytes != 0 ||
+            produced < 0 || produced > output.remaining() || produced % plan.targetFrameBytes != 0) {
+            throw DacException(DacErrorCode.INVALID_STATE, "converter returned invalid frame receipt")
+        }
         input.position(input.position() + consumed)
         output.position(output.position() + produced)
         return ConvertResult(consumed, produced)
@@ -369,6 +419,9 @@ public class PcmConverter private constructor(
         requireDirect(output)
         requireWritable(output)
         val produced = nativeCall { backend.finish(handle, output, output.position(), output.remaining()) }
+        if (produced < 0 || produced > output.remaining() || produced % plan.targetFrameBytes != 0) {
+            throw DacException(DacErrorCode.INVALID_STATE, "converter returned invalid tail receipt")
+        }
         output.position(output.position() + produced)
         return produced
     }
@@ -405,6 +458,32 @@ public class PcmConverter private constructor(
          *
          * @throws DacException [DacErrorCode.UNSUPPORTED] or [DacErrorCode.INVALID_ARGUMENT] as for [ConversionPlan.between].
          */
+        /** Preflight Player-only converter allocations before creating the native handle. */
+        @androidx.annotation.RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP)
+        public fun createForPlayer(plan: ConversionPlan): PcmConverter {
+            try {
+                val pending = maxOf(65_536L, Math.multiplyExact(plan.minOutputBytes.toLong(), 4L))
+                require(pending <= 1_048_576L)
+                val info = plan.resampler
+                if (info != null) {
+                    require(info.phases > 0 && info.decimation > 0 && info.taps > 0 && info.taps <= 8192)
+                    val channels = maxOf(plan.sourceChannels, plan.targetChannels).toLong()
+                    val coefficients = Math.multiplyExact(info.phases.toLong(), info.taps.toLong())
+                    require(coefficients <= 4_500_000L)
+                    val output = Math.addExact(Math.floorDiv(Math.addExact(Math.multiplyExact(1024L, info.phases.toLong()),
+                        info.decimation.toLong() - 1L), info.decimation.toLong()), 2L)
+                    val perChannel = Math.addExact(Math.addExact(info.taps.toLong(), 1024L), Math.addExact(1024L, output))
+                    val samples = Math.addExact(coefficients, Math.multiplyExact(channels, perChannel))
+                    require(Math.multiplyExact(samples, 8L) <= 64L * 1024L * 1024L)
+                }
+            } catch (error: ArithmeticException) {
+                throw DacException(DacErrorCode.UNSUPPORTED, "pcmContinuityCapacityUnavailable: converter accounting overflow")
+            } catch (error: IllegalArgumentException) {
+                throw DacException(DacErrorCode.UNSUPPORTED, "pcmContinuityCapacityUnavailable: converter allocation budget")
+            }
+            return create(plan)
+        }
+
         public fun create(plan: ConversionPlan): PcmConverter {
             val handle = nativeCall { plan.backend.create(plan.requestJson) }
             return PcmConverter(plan.backend, handle, plan)

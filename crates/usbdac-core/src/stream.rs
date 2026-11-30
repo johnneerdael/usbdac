@@ -193,6 +193,7 @@ pub(crate) struct StreamInner {
     usb_handle_identity: usize,
     closed: AtomicBool,
     retirement_guard: Mutex<()>,
+    layout_token: Option<Arc<()>>,
 }
 
 impl StreamInner {
@@ -200,6 +201,7 @@ impl StreamInner {
         dac: Arc<DacShared>,
         handle: StreamHandle,
         format: StreamFormat,
+        layout_token: Option<Arc<()>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             dac,
@@ -209,11 +211,16 @@ impl StreamInner {
             format,
             closed: AtomicBool::new(false),
             retirement_guard: Mutex::new(()),
+            layout_token,
         })
     }
 
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_layout_stream(&self) -> bool {
+        self.layout_token.is_some()
     }
 
     /// Publishes the initial state once the listener is in place.
@@ -232,10 +239,22 @@ impl StreamInner {
         if self.closed.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        let result = match self.handle.lock().take() {
+        if let Some(token) = &self.layout_token {
+            self.dac.context.pcm_layout.lock().invalidate_token(token);
+        }
+        let mut result = match self.handle.lock().take() {
             Some(mut handle) => handle.stop().map_err(Error::Transfer),
             None => Ok(()),
         };
+        if self.layout_token.is_some()
+            && result.is_ok()
+            && crate::transport::api::retained_usb_handle_identity()
+                != Some(self.usb_handle_identity)
+        {
+            result = Err(Error::ReconfigureUnusable(
+                "constrained PCM stream owner retirement is unresolved".into(),
+            ));
+        }
         self.shared.mark_closed();
         // The Closed event is queued with the listener it belongs to; the slot
         // can be cleared now.

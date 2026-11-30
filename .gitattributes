@@ -1,3 +1,5 @@
 docs/evidence/history/qemu-ff6d616.log -text whitespace=cr-at-eol
 docs/evidence/history/qemu-5bec145.log -text whitespace=cr-at-eol
 docs/evidence/history/validator-*.json -text
+# Native archives, patches and source receipts depend on exact checked-in bytes.
+native/** -text

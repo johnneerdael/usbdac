@@ -1,0 +1,12 @@
+IEC seek fixtures: original independently accepted host corpus, repeated 80 times and stream-copied into seekable ISO BMFF. No decode, encode, gain change, or new audio source.
+Tool: /opt/homebrew/bin/ffmpeg 9.0.2, SHA-256 2be8e0caabc6ce733a628d1523f43235702d714826df3408e04e09b2a079b7a3
+Verifier: /opt/homebrew/bin/ffprobe 9.0.2, SHA-256 072b4ddb060a6173b274510da92a96a8433d200cd40b277ed8117ffb718f2cbe
+Generator: repeat the corresponding first-AU file 80 times; ffmpeg -v error -f ac3|eac3 -i REPEATED -c:a copy -movflags +faststart seek-CODEC.mp4
+Verification: ffprobe -v error -select_streams a:0 -show_entries packet=pts_time,duration_time,size,data_hash -show_data_hash sha256 -of json INPUT; every packet compared to original AU SHA-256, byte length and 32000 us cadence.
+AC3 source af7d2158774ca9cea65f2f4281165cacb7c8f3d1e0042d4e7c6d39d81e4a4ee1; MP4 2f9a0e0098e0296decc9f6e49bd4ac1d88664bb544a9f423913490a07f91ed0a
+EAC3 source 6aeda100f8f3aa8c529334507efcf46c1fede0bede57a3517bc033e88ac96129; MP4 feb4041bcdaeab28589bc1f2be4cb232c9f77196a5b78ae00c90cd7088fa17df
+For both: 80 packets, each 768 bytes, every packet has the respective source hash, first PTS 0 us, last PTS 2528000 us, each duration 32000 us.
+These are test-only software fixtures. Stream-copy validation does not establish physical receiver, audible, Atmos or device support.
+Exact successful invocations (exit 0):
+/opt/homebrew/bin/ffmpeg -v error -f ac3 -i /var/folders/cm/m92k6_qs115046xzbll7hfkh0000gn/T/usbdac-iec-seek-83ig0t2u/ac3.bin -c:a copy -movflags +faststart android/usbdac-output-iec/src/androidTest/assets/seek-ac3.mp4
+/opt/homebrew/bin/ffmpeg -v error -f eac3 -i /var/folders/cm/m92k6_qs115046xzbll7hfkh0000gn/T/usbdac-iec-seek-83ig0t2u/eac3.bin -c:a copy -movflags +faststart android/usbdac-output-iec/src/androidTest/assets/seek-eac3.mp4

@@ -15,6 +15,8 @@ covers Android-managed and AAudio exclusive routes, and says which one opened
 and what it could verify. Under the same API it reads UAC3 functions, BADD
 profiles and implicit-feedback timing that most Android USB stacks refuse.
 
+**License:** GPL-3.0-only for project-owned code; dependencies retain their own notices.
+
 **Product category:** A USB Audio Class driver and Android SDK for audio
 players, not a music player. The shelf is "direct USB audio for Android apps"
 and "Rust USB DAC driver". We could not find another public Android userspace

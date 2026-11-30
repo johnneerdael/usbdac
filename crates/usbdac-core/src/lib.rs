@@ -73,11 +73,13 @@ pub use transport::usbfs_interface_driver;
 #[doc(hidden)]
 pub use transport::{badd_descriptor_witness, try_badd_descriptor_witness};
 
+mod dsd_layout;
 mod iso_packet_scheduler;
 mod iso_packet_validation;
 mod iso_transport_loss;
 mod output_position;
 mod payload_audit_latch;
+mod pcm_layout;
 mod priority;
 mod quirk;
 mod ring_target;
@@ -106,6 +108,7 @@ pub use config::{
 };
 pub use dac::{CaptureFunctionPreflight, Dac, StreamReconfiguration, UsbRetirement};
 pub use device_probe::{DeviceProbe, ProbeOutcome};
+pub use dsd_layout::{ConstrainedDsdFormat, DsdChannelConstraint};
 pub use error::{Error, HostUsbFailureKind, Result};
 pub use events::{CompatibilityFallbackTier, DacEvent, DacListener, StreamState};
 pub use fake::{PlaybackDevice, PlaybackStream};
@@ -117,6 +120,9 @@ pub use format::{Encoding, RatePolicy, StreamFormat, StreamRequest};
 pub use hotplug::{
     HotplugEvent, HotplugHub, HotplugSubscription, LinuxHotplugMonitor, UsbAttachment,
     UsbPermission,
+};
+pub use pcm_layout::{
+    ConstrainedPcmFormat, PcmChannelConstraint, PcmLayoutAdmission, PcmLayoutPolicy,
 };
 pub use quirk::{AlsaQuirkFlag, Quirk, QuirkPolicy, SourceQuirkEntry, SOURCE_QUIRKS};
 pub use stream::{BitPerfectBlocker, DacStream, StreamStats};

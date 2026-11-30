@@ -15,6 +15,9 @@ internal interface VolumeBackend {
     fun handBack(): Boolean
     /** The volume control the DAC has now (the route the last stream installed), or `null`. */
     fun control(): VolumeControlInfo?
+    fun playerOriginalId(owner: Long, generation: Long): Long = throw UnsupportedOperationException("Player original controls unavailable")
+    fun playerOriginalControls(owner: Long, snapshot: Long, generation: Long): String = throw UnsupportedOperationException("Player original controls unavailable")
+    fun playerRestoreOriginal(owner: Long, snapshot: Long, generation: Long, expected: String): String = throw UnsupportedOperationException("Player original controls unavailable")
 }
 
 /** [VolumeBackend] over the JNI functions of one DAC handle. */
@@ -31,4 +34,8 @@ internal class NativeVolumeBackend(private val dac: Long) : VolumeBackend {
         val startup = Native.volumeStartup(dac)?.let(::parseStartupReport) ?: return@nativeCall null
         VolumeControlInfo(range, parseCapabilities(Native.dacCapabilities(dac)).hasMute, startup)
     }
+    override fun playerOriginalId(owner: Long, generation: Long): Long = nativeCall { Native.playerOriginalId(dac, owner, generation) }
+    override fun playerOriginalControls(owner: Long, snapshot: Long, generation: Long): String = nativeCall { Native.playerOriginalControls(dac, owner, snapshot, generation) }
+    override fun playerRestoreOriginal(owner: Long, snapshot: Long, generation: Long, expected: String): String =
+        nativeCall { Native.playerRestoreOriginal(dac, owner, snapshot, generation, expected) }
 }

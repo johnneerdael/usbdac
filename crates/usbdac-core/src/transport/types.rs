@@ -77,6 +77,10 @@ pub(super) struct SessionState {
     pub(super) playback_format: Option<PlaybackFormat>,
     /// Exact UAC2 alternate proved after the negotiated clock settled.
     pub(super) negotiated_uac2_alternate: Option<super::uac2_live_alternate::Uac2LiveAlternate>,
+    pub(super) negotiated_layout_candidate: Option<IsoStreamCandidate>,
+    pub(super) negotiated_layout_map: Option<crate::ChannelMap>,
+    pub(super) negotiated_dsd_raw_map: Option<crate::ChannelMap>,
+    pub(super) negotiated_layout_owner: Option<Arc<DeviceHandle<Context>>>,
     pub(super) lock_requested: bool,
     pub(super) stream_active: bool,
     pub(super) capability_model: Option<CapabilityModel>,
@@ -284,6 +288,7 @@ pub(crate) enum SelectError {
     /// Nothing carries the requested format.
     NoMatch(String),
     Claim(String),
+    Control(String),
     /// The only alternate settings that carry it are asynchronous endpoints with
     /// no explicit feedback endpoint, which would need implicit feedback, and
     /// `allow_unsynchronized_async` is off.
@@ -293,15 +298,17 @@ pub(crate) enum SelectError {
 impl SelectError {
     pub(crate) fn message(&self) -> &str {
         match self {
-            Self::NoMatch(message) | Self::Claim(message) | Self::ImplicitFeedback(message) => {
-                message
-            }
+            Self::NoMatch(message)
+            | Self::Claim(message)
+            | Self::Control(message)
+            | Self::ImplicitFeedback(message) => message,
         }
     }
 
     pub(crate) fn into_error(self, offered: Vec<crate::capabilities::AltSetting>) -> crate::Error {
         match self {
             Self::Claim(reason) => crate::Error::Claim(reason),
+            Self::Control(reason) => crate::Error::Control(reason),
             Self::NoMatch(reason) => crate::Error::Unsupported { reason, offered },
             Self::ImplicitFeedback(_) => crate::Error::ImplicitFeedbackUnsupported,
         }

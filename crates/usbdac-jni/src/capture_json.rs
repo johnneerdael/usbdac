@@ -3,7 +3,7 @@ use crate::json::BadRequest;
 use serde_json::{json, Value};
 use usbdac_core::{CaptureRequest, CaptureState, ChannelMap, ChannelPosition, DacCaptureStream};
 
-const POSITIONS: &[(&str, ChannelPosition)] = &[
+pub(crate) const POSITIONS: &[(&str, ChannelPosition)] = &[
     ("front_left", ChannelPosition::FrontLeft),
     ("front_right", ChannelPosition::FrontRight),
     ("front_center", ChannelPosition::FrontCenter),
@@ -37,6 +37,14 @@ const POSITIONS: &[(&str, ChannelPosition)] = &[
     ("bottom_center", ChannelPosition::BottomCenter),
     ("back_left_of_center", ChannelPosition::BackLeftOfCenter),
     ("back_right_of_center", ChannelPosition::BackRightOfCenter),
+    ("surround_direct_left", ChannelPosition::SurroundDirectLeft),
+    (
+        "surround_direct_right",
+        ChannelPosition::SurroundDirectRight,
+    ),
+    ("wide_left", ChannelPosition::WideLeft),
+    ("wide_right", ChannelPosition::WideRight),
+    ("low_frequency_2", ChannelPosition::LowFrequency2),
 ];
 
 pub fn channel_map(map: &ChannelMap) -> Value {

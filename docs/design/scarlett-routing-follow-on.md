@@ -6,7 +6,7 @@ it does not establish physically validated Scarlett device coverage.
 
 Use Linux v7.0 commit `028ef9c96e96197026887c0f092424679298aae8`,
 [`sound/usb/mixer_scarlett2.c`](https://github.com/torvalds/linux/blob/028ef9c96e96197026887c0f092424679298aae8/sound/usb/mixer_scarlett2.c),
-as protocol research evidence. Implement independent MIT code from an explicit
+as protocol research evidence. Implement independent GPL-3.0-only code from an explicit
 protocol contract; do not copy the GPL driver implementation or model tables.
 
 ## Evidence and implementation sequence

@@ -333,6 +333,19 @@ pub(super) fn build_hardware_volume_control_from_feature_unit(
     if min_volume_raw >= max_volume_raw {
         return Ok(None);
     }
+    // Preserve positive absence separately from read-only/reserved mute capability.
+    let mute_bits = feature_unit.bma_controls[0];
+    let mute_absent = match topology.protocol {
+        AudioControlProtocol::Uac1 => mute_bits & 1 == 0,
+        AudioControlProtocol::Uac2 | AudioControlProtocol::Uac3 => mute_bits & 3 == 0,
+    };
+    let owner = context::current();
+    if owner.player_original.lock().is_some() {
+        owner.player_mute_absence.lock().insert(
+            (topology.interface_number, feature_unit.b_unit_id),
+            mute_absent,
+        );
+    }
     // Master mute only: muting one channel would not mute playback.
     let mute_channel = topology.protocol.writable(controls[0], 1).then_some(0);
     let resolution_raw = ranges
@@ -1580,13 +1593,88 @@ pub(super) fn read_channel_volumes(
 /// Caller holds HARDWARE_VOLUME_MUTEX.
 pub(super) fn note_original_hardware_volume(device: &UsbDevice, control: &HardwareVolumeControl) {
     let key = original_volume_device_key(device);
-    if ORIGINAL_HARDWARE_VOLUME
+    let player = context::current().player_original.lock().clone();
+    let player_needs_capture = player.as_ref().is_some_and(|state| {
+        let state = state.lock();
+        !state.sealed
+            && !state
+                .controls
+                .iter()
+                .any(|record| record.route.same_route(control))
+    });
+    let legacy_recorded = ORIGINAL_HARDWARE_VOLUME
         .lock()
-        .is_route_recorded(&key, control)
-    {
+        .is_route_recorded(&key, control);
+    if !player_needs_capture && legacy_recorded {
         return;
     }
-    match read_channel_volumes(device, control) {
+
+    // The Player snapshot is taken under the same hardware mutex and before
+    // startup attenuation. Failure stays unknown and is never replaced by a
+    // later session's mutated readback.
+    let channels = read_channel_volumes(device, control);
+    if player_needs_capture {
+        let mute_absent_proven = context::current()
+            .player_mute_absence
+            .lock()
+            .get(&(control.interface_number, control.feature_unit_id))
+            .copied()
+            == Some(true);
+        let mute = match control.mute_channel {
+            Some(channel) => read_feature_unit_bool_control(
+                device,
+                control.interface_number,
+                control.feature_unit_id,
+                channel,
+                control.protocol,
+                UAC2_FEATURE_UNIT_MUTE_CONTROL,
+            )
+            .map(Some),
+            None if mute_absent_proven => Ok(None),
+            None => Err("mute is read-only, reserved, or its absence is unproven".into()),
+        };
+        if let Some(state) = player {
+            let mut state = state.lock();
+            if !state.sealed
+                && !state
+                    .controls
+                    .iter()
+                    .any(|record| record.route.same_route(control))
+            {
+                if state.controls.len() >= 32 || control.volume_channels.len() > 32 {
+                    state.capacity_exceeded = true;
+                } else {
+                    let per_channel = control
+                        .volume_channels
+                        .iter()
+                        .map(|&channel| {
+                            (
+                                channel,
+                                read_feature_unit_i16_control(
+                                    device,
+                                    control.interface_number,
+                                    control.feature_unit_id,
+                                    channel,
+                                    control.protocol.current_request(),
+                                    UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+                                ),
+                            )
+                        })
+                        .collect();
+                    state.controls.push(context::PlayerOriginalControl {
+                        route: control.clone(),
+                        channels: per_channel,
+                        mute,
+                        mute_absent_proven,
+                    });
+                }
+            }
+        }
+    }
+    if legacy_recorded {
+        return;
+    }
+    match channels {
         Ok(channels) => {
             log_info!(
                 "[USB] Original hardware volume of '{}': raw={channels:?}",
@@ -1598,6 +1686,265 @@ pub(super) fn note_original_hardware_volume(device: &UsbDevice, control: &Hardwa
         }
         Err(error) => log_warn!("[USB] Original hardware volume not recorded: {error}"),
     }
+}
+
+/// Player-only route-bound original snapshot and current raw per-control readback.
+pub(crate) fn player_original_controls(
+    owner: u64,
+    snapshot: u64,
+    generation: u64,
+) -> Result<serde_json::Value, Error> {
+    let _hold = HARDWARE_VOLUME_MUTEX.lock();
+    let context = context::current();
+    let state = context
+        .player_original
+        .lock()
+        .clone()
+        .ok_or(Error::VolumeUnavailable)?;
+    let original = state.lock();
+    if original.id != snapshot
+        || original.owner_id != owner
+        || original.attachment_generation != generation
+    {
+        return Err(Error::InvalidState(
+            "Player original snapshot authority mismatch".into(),
+        ));
+    }
+    let session = SESSION_STATE.lock();
+    let current = session.as_ref().ok_or(Error::VolumeUnavailable)?;
+    let mut controls = Vec::new();
+    for saved in &original.controls {
+        let route = &saved.route;
+        let topology_matches = current
+            .hardware_volume_control
+            .as_ref()
+            .is_some_and(|actual| actual.units().iter().any(|unit| unit.same_route(route)));
+        let channels: Vec<_> = saved.channels.iter().map(|(channel, raw)| {
+            let value = if topology_matches { read_feature_unit_i16_control(&current.device, route.interface_number,
+                route.feature_unit_id, *channel, route.protocol.current_request(), UAC2_FEATURE_UNIT_VOLUME_CONTROL).ok() } else { None };
+            serde_json::json!({"channel": channel, "originalRaw": raw.as_ref().ok(), "originalKnown": raw.is_ok(), "currentRaw": value})
+        }).collect();
+        let current_mute = if topology_matches {
+            route.mute_channel.and_then(|channel| {
+                read_feature_unit_bool_control(
+                    &current.device,
+                    route.interface_number,
+                    route.feature_unit_id,
+                    channel,
+                    route.protocol,
+                    UAC2_FEATURE_UNIT_MUTE_CONTROL,
+                )
+                .ok()
+            })
+        } else {
+            None
+        };
+        controls.push(serde_json::json!({"interface": route.interface_number, "unit": route.feature_unit_id,
+            "protocol": format!("{:?}", route.protocol), "volumeSelector": UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+            "muteSelector": UAC2_FEATURE_UNIT_MUTE_CONTROL, "muteChannel": route.mute_channel,
+            "resolution": route.resolution_raw, "ranges": route.ranges.iter().map(|r| serde_json::json!({"min":r.min,"max":r.max,"resolution":r.resolution})).collect::<Vec<_>>(),
+            "topologyMatches": topology_matches, "channels": channels,
+            "originalMute": saved.mute.as_ref().ok().copied().flatten(), "originalMuteKnown": saved.mute.as_ref().is_ok_and(|v| v.is_some()),
+            "currentMute": current_mute}));
+    }
+    Ok(
+        serde_json::json!({"snapshotId": snapshot, "attachmentGeneration": generation, "captureCapacityExceeded": original.capacity_exceeded, "controls": controls}),
+    )
+}
+
+/// Restore only independently fenced controls; every eligible write is checked and read back under the hardware lock.
+pub(crate) fn player_restore_original(
+    owner: u64,
+    snapshot: u64,
+    generation: u64,
+    expected: &serde_json::Value,
+) -> Result<serde_json::Value, Error> {
+    let _hold = HARDWARE_VOLUME_MUTEX.lock();
+    let context = context::current();
+    let state = context
+        .player_original
+        .lock()
+        .clone()
+        .ok_or(Error::VolumeUnavailable)?;
+    let original = state.lock();
+    if original.id != snapshot
+        || original.owner_id != owner
+        || original.attachment_generation != generation
+    {
+        return Err(Error::InvalidState(
+            "Player original snapshot authority mismatch".into(),
+        ));
+    }
+    let session = SESSION_STATE.lock();
+    let current = session.as_ref().ok_or(Error::VolumeUnavailable)?;
+    if expected
+        .get("snapshotId")
+        .and_then(serde_json::Value::as_u64)
+        != Some(snapshot)
+        || expected
+            .get("attachmentGeneration")
+            .and_then(serde_json::Value::as_u64)
+            != Some(generation)
+    {
+        return Err(Error::InvalidState(
+            "Player control fence identity mismatch".into(),
+        ));
+    }
+    let expected_routes = expected
+        .get("controls")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| Error::InvalidArgument("missing fenced Player controls".into()))?;
+    let mut results = Vec::new();
+    for saved in &original.controls {
+        let route = &saved.route;
+        let expected_route = expected_routes.iter().find(|value| {
+            value.get("interface").and_then(|v| v.as_u64()) == Some(route.interface_number as u64)
+                && value.get("unit").and_then(|v| v.as_u64()) == Some(route.feature_unit_id as u64)
+                && value.get("protocol").and_then(|v| v.as_str())
+                    == Some(format!("{:?}", route.protocol).as_str())
+        });
+        let topology = current
+            .hardware_volume_control
+            .as_ref()
+            .is_some_and(|actual| actual.units().iter().any(|unit| unit.same_route(route)));
+        let mut channel_results = Vec::new();
+        for (channel, original_raw) in &saved.channels {
+            let requested = expected_route
+                .and_then(|r| r.get("channels"))
+                .and_then(|v| v.as_array())
+                .and_then(|items| {
+                    items.iter().find(|item| {
+                        item.get("channel").and_then(|v| v.as_u64()) == Some(*channel as u64)
+                    })
+                });
+            let expected_raw = requested
+                .filter(|r| r.get("restore").and_then(|v| v.as_bool()) == Some(true))
+                .and_then(|r| r.get("currentRaw"))
+                .and_then(|v| v.as_i64())
+                .and_then(|v| i16::try_from(v).ok());
+            let status = match (topology, original_raw.as_ref().ok(), expected_raw) {
+                (true, Some(&target), Some(expected)) => {
+                    let read = || {
+                        read_feature_unit_i16_control(
+                            &current.device,
+                            route.interface_number,
+                            route.feature_unit_id,
+                            *channel,
+                            route.protocol.current_request(),
+                            UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+                        )
+                    };
+                    match read() {
+                        Ok(value) if value == expected => {
+                            if value == target {
+                                "unchanged"
+                            } else if write_feature_unit_i16_control(
+                                &current.device,
+                                route.interface_number,
+                                route.feature_unit_id,
+                                *channel,
+                                UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+                                target,
+                            )
+                            .is_ok()
+                                && read().ok() == Some(target)
+                            {
+                                "restored"
+                            } else {
+                                "write_or_readback_failed"
+                            }
+                        }
+                        Ok(_) => "external_change",
+                        Err(_) => "read_failed",
+                    }
+                }
+                _ => "unavailable_or_excluded",
+            };
+            channel_results.push(serde_json::json!({"channel":channel,"status":status}));
+        }
+        let mute_requested = expected_route
+            .and_then(|r| r.get("restoreMute"))
+            .and_then(|v| v.as_bool())
+            == Some(true);
+        let mute_expected = expected_route
+            .and_then(|r| r.get("currentMute"))
+            .and_then(|v| v.as_bool());
+        let mute_status = match (
+            topology,
+            route.mute_channel,
+            saved.mute.as_ref().ok().copied().flatten(),
+            mute_expected,
+            mute_requested,
+        ) {
+            (true, None, _, _, _)
+                if saved.mute_absent_proven
+                    && context
+                        .player_mute_absence
+                        .lock()
+                        .get(&(route.interface_number, route.feature_unit_id))
+                        .copied()
+                        == Some(true) =>
+            {
+                "not_present"
+            }
+            (true, Some(channel), Some(target), Some(expected), true) => {
+                let read = || {
+                    read_feature_unit_bool_control(
+                        &current.device,
+                        route.interface_number,
+                        route.feature_unit_id,
+                        channel,
+                        route.protocol,
+                        UAC2_FEATURE_UNIT_MUTE_CONTROL,
+                    )
+                };
+                match read() {
+                    Ok(value) if value == expected => {
+                        if value == target {
+                            "unchanged"
+                        } else if write_feature_unit_bool_control(
+                            &current.device,
+                            route.interface_number,
+                            route.feature_unit_id,
+                            channel,
+                            UAC2_FEATURE_UNIT_MUTE_CONTROL,
+                            target,
+                        )
+                        .is_ok()
+                            && read().ok() == Some(target)
+                        {
+                            "restored"
+                        } else {
+                            "write_or_readback_failed"
+                        }
+                    }
+                    Ok(_) => "external_change",
+                    Err(_) => "read_failed",
+                }
+            }
+            _ => "unavailable_or_excluded",
+        };
+        results.push(serde_json::json!({"interface":route.interface_number,"unit":route.feature_unit_id,
+            "protocol":format!("{:?}", route.protocol), "volumeSelector":UAC2_FEATURE_UNIT_VOLUME_CONTROL,
+            "muteSelector":UAC2_FEATURE_UNIT_MUTE_CONTROL, "muteChannel":route.mute_channel,
+            "topologyMatches":topology,"channels":channel_results,"muteStatus":mute_status}));
+    }
+    let topology_covered = current
+        .hardware_volume_control
+        .as_ref()
+        .is_some_and(|actual| {
+            actual.units().len() == original.controls.len()
+                && actual.units().iter().all(|unit| {
+                    original
+                        .controls
+                        .iter()
+                        .any(|saved| saved.route.same_route(unit))
+                })
+        });
+    Ok(
+        serde_json::json!({"snapshotId":snapshot,"attachmentGeneration":generation,
+        "captureCapacityExceeded":original.capacity_exceeded,"topologyCovered":topology_covered,"controls":results}),
+    )
 }
 
 /// What the device clear that follows does with the recorded original level:

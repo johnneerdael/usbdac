@@ -28,6 +28,29 @@ import pin_release_adapter as pin
 
 
 class ReservationTests(unittest.TestCase):
+    def test_pre_provisioner_pin_cannot_trust_source_with_helper(self):
+        adapter = {path: hashlib.sha256((REPO / path).read_bytes()).hexdigest()
+                   for path in prepare.PRE_PROVISIONER_IMPLEMENTATION}
+        with patch.object(prepare, 'source_lacks_provisioner', return_value=False):
+            self.assertFalse(prepare.matches_adapter('current-source', adapter))
+
+    def test_provisioner_absence_requires_successful_tree_lookup(self):
+        with patch.object(prepare.subprocess, 'check_output', side_effect=[b'', b'']):
+            self.assertTrue(prepare.source_lacks_provisioner('old-source'))
+        with patch.object(prepare.subprocess, 'check_output', side_effect=[b'', (prepare.PROVISIONER + '\n').encode()]):
+            self.assertFalse(prepare.source_lacks_provisioner('current-source'))
+        with patch.object(prepare.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(128, 'git')):
+            self.assertFalse(prepare.source_lacks_provisioner('unknown-source'))
+
+    def test_reservation_profile_requires_matching_standard_marker(self):
+        with patch.object(prepare, 'source_profile', return_value='standard'), \
+             patch.object(prepare, 'git', return_value='Release-Profile: standard'):
+            self.assertEqual(prepare.reservation_profile('candidate'), 'standard')
+        for message in ('', 'Release-Profile: driver', 'Release-Profile: standard\nRelease-Profile: standard'):
+            with self.subTest(message=message), patch.object(prepare, 'source_profile', return_value='standard'), \
+                 patch.object(prepare, 'git', return_value=message), self.assertRaises(SystemExit):
+                prepare.reservation_profile('candidate')
+
     def test_reviewed_adapter_matches_current_files_and_rejects_changes(self):
         # Re-pinning appends or amends the newest entry, so it must be the current implementation.
         adapter = prepare.reviewed_adapters()[-1]
@@ -44,7 +67,8 @@ class ReservationTests(unittest.TestCase):
             self.assertFalse(prepare.matches_adapter('reviewed-source', {}))
 
     def test_current_and_superseded(self):
-        with patch.object(prepare, 'reservations', return_value=[('new', 2), ('old', 1)]):
+        with patch.object(prepare, 'reservations', return_value=[('new', 2), ('old', 1)]), \
+             patch.object(prepare, 'reservation_profile', return_value='driver'):
             prepare.require_latest_reservation('main', '0.1.12', 'new')
             with self.assertRaises(SystemExit):
                 prepare.require_latest_reservation('main', '0.1.12', 'old')
@@ -103,7 +127,8 @@ class ReservationTests(unittest.TestCase):
                 if args[:2] == ('log', 'source'): return ''
                 if args[:2] == ('diff', '--name-only'): return 'changed'
                 return ''
-            with patch.object(prepare, 'git', side_effect=git), patch.object(prepare, 'stable_tags', return_value=['v0.1.14']), \
+            with patch.object(prepare, 'git', side_effect=git), patch.object(prepare, 'source_profile', return_value='driver'), \
+                 patch.object(prepare, 'stable_tags', return_value=['v0.1.14']), \
                  patch.object(prepare, 'declared_version', return_value=declared), patch.object(prepare, 'reservations', return_value=records), \
                  patch.object(prepare, 'can_adopt', return_value=adopted), \
                  patch.object(prepare, 'registry_absent', **({'side_effect': absent} if isinstance(absent, Exception) else {'return_value': absent})), \
@@ -307,7 +332,9 @@ class ReceiptTests(unittest.TestCase):
             if args == (f'repos/{source_repo}',):
                 return json.dumps({'id': source_repo_id})
             return f'[command] git log -1 --format=%H\n2026-11-01T00:00:00Z {candidate}\n'
-        with patch.object(recover.subprocess, 'check_output', side_effect=command), \
+        with patch.object(recover, 'reservation_profile', return_value='driver'), \
+             patch.object(recover, 'source_lacks_provisioner', return_value=historical or schema == 2), \
+             patch.object(recover.subprocess, 'check_output', side_effect=command), \
              patch.object(recover, 'api', side_effect=api):
             with patch.object(recover, 'reviewed_adapters', return_value=[{'schema': 3, 'files': {}}]), \
                  patch.object(recover, 'matches_adapter', return_value=not historical):
@@ -338,7 +365,7 @@ class ReceiptTests(unittest.TestCase):
             args = ['recover_release.py', '--failed-run-id', '42', '--version', '0.1.11', '--output', str(output)]
             with patch.object(sys, 'argv', args), patch.dict(recover.os.environ, {'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/main', 'GITHUB_REPOSITORY': 'x/y'}), \
                  patch.object(recover, 'api', side_effect=api), patch.object(recover, 'git', side_effect=git), \
-                 patch.object(recover, 'require_latest_reservation'), \
+                 patch.object(recover, 'require_latest_reservation'), patch.object(recover, 'reservation_profile', return_value='driver'), \
                  patch.object(recover, 'version_files', return_value={Path('Cargo.toml'): (prepare.WORKER_VERSION, 1)}), \
                  patch.object(recover.subprocess, 'run') as cat_file, \
                  patch.object(recover, 'verify_staged', return_value=({'id': 9}, {'id': 10}, {'repository': 'x/y', 'schema_version': 2, 'run_attempt': 1})) as staged:
@@ -384,7 +411,7 @@ class ReceiptTests(unittest.TestCase):
             args = ['recover_release.py', '--failed-run-id', '42', '--version', '0.1.11', '--output', str(output)]
             with patch.object(sys, 'argv', args), patch.dict(recover.os.environ, {'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/main', 'GITHUB_REPOSITORY': 'x/y'}), \
                  patch.object(recover, 'api', side_effect=api), patch.object(recover, 'git', side_effect=git), \
-                 patch.object(recover, 'require_latest_reservation'), \
+                 patch.object(recover, 'require_latest_reservation'), patch.object(recover, 'reservation_profile', return_value='driver'), \
                  patch.object(recover, 'version_files', return_value={Path('Cargo.toml'): (prepare.WORKER_VERSION, 1)}), \
                  patch.object(recover.subprocess, 'run') as cat_file, \
                  patch.object(recover, 'verify_staged', return_value=({'id': 11}, {'id': 12}, receipt)) as staged:
@@ -436,7 +463,7 @@ class ReceiptTests(unittest.TestCase):
             args = ['recover_release.py', '--failed-run-id', '42', '--version', '0.1.11', '--output', str(output)]
             with patch.object(sys, 'argv', args), patch.dict(recover.os.environ, {'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/main', 'GITHUB_REPOSITORY': 'x/y'}), \
                  patch.object(recover, 'api', side_effect=api), patch.object(recover, 'git', side_effect=git), \
-                 patch.object(recover, 'require_latest_reservation'), \
+                 patch.object(recover, 'require_latest_reservation'), patch.object(recover, 'reservation_profile', return_value='driver'), \
                  patch.object(recover, 'version_files', return_value={Path('Cargo.toml'): (prepare.WORKER_VERSION, 1)}), \
                  patch.object(recover.subprocess, 'run') as cat_file, \
                  patch.object(recover, 'verify_staged', return_value=({'id': 9}, {'id': 10}, evidence)) as staged:

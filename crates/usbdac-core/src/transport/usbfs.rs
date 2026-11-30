@@ -1046,6 +1046,37 @@ pub(super) fn open_claimed_usb_handle(device: &UsbDevice) -> Result<ClaimedHandl
     wrap_android_usb_handle(device)
 }
 
+/// Strict layout transactions must never replace the already retained owner.
+pub(super) fn take_retained_usb_handle(
+    device: &UsbDevice,
+    expected_owner: Option<&Arc<DeviceHandle<Context>>>,
+) -> Result<ClaimedHandle, String> {
+    if !current_lock_requested_for_fd(device.fd) {
+        return Err("constrained PCM requires a retained USB owner".into());
+    }
+    let mut idle = IDLE_LOCK.lock();
+    let owner = take_matching_owner(&mut idle, |owner| {
+        owner.device_fd == device.fd && retained_owner_matches(Some(&owner.handle), expected_owner)
+    })
+    .ok_or_else(|| "constrained PCM retained USB owner is unavailable or changed".to_owned())?;
+    Ok(owner.into())
+}
+
+fn take_matching_owner<T>(slot: &mut Option<T>, matches: impl FnOnce(&T) -> bool) -> Option<T> {
+    if slot.as_ref().is_some_and(matches) {
+        slot.take()
+    } else {
+        None
+    }
+}
+
+fn retained_owner_matches<T>(actual: Option<&Arc<T>>, expected: Option<&Arc<T>>) -> bool {
+    actual.is_some()
+        && expected.map_or(true, |expected| {
+            actual.is_some_and(|actual| Arc::ptr_eq(actual, expected))
+        })
+}
+
 pub(super) fn wrap_android_usb_handle(device: &UsbDevice) -> Result<ClaimedHandle, String> {
     #[cfg(target_os = "macos")]
     if let Some(owner) = &device.darwin {
@@ -1692,5 +1723,31 @@ mod interface_driver_tests {
     #[test]
     fn a_descriptor_that_is_not_usbfs_never_names_a_driver() {
         assert!(usbfs_interface_driver(-1, 0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod strict_owner_tests {
+    #[test]
+    fn missing_or_replaced_owner_is_refused_before_take() {
+        use super::retained_owner_matches;
+        use std::sync::Arc;
+        let first = Arc::new(7);
+        let replacement = Arc::new(7);
+        assert!(!retained_owner_matches(None, Some(&first)));
+        assert!(!retained_owner_matches(Some(&replacement), Some(&first)));
+        assert!(retained_owner_matches(Some(&first), Some(&first)));
+        assert!(retained_owner_matches(Some(&first), None));
+        let mut slot = Some(8);
+        assert_eq!(
+            super::take_matching_owner(&mut slot, |owner| *owner == 7),
+            None
+        );
+        assert_eq!(slot, Some(8));
+        assert_eq!(
+            super::take_matching_owner(&mut slot, |owner| *owner == 8),
+            Some(8)
+        );
+        assert_eq!(slot, None);
     }
 }

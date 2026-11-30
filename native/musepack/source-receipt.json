@@ -1,0 +1,26 @@
+{
+  "name": "Musepack SV8 libraries and tools",
+  "revision": 475,
+  "url": "https://files.musepack.net/source/musepack_src_r475.tar.gz",
+  "archive": "vendor/musepack_src_r475.tar.gz",
+  "sha256": "a4b1742f997f83e1056142d556a8c20845ba764b70365ff9ccf2e3f81c427b2b",
+  "license": "BSD-3-Clause",
+  "license_file": "vendor/decoder/libmpcdec/COPYING",
+  "status": "source implementation in progress; all profiles require the connected software validation batch",
+  "private_patch_files": {
+    "vendor/decoder/include/mpc/reader.h": "64-bit granted-source seek, tell and size",
+    "vendor/decoder/include/mpc/streaminfo.h": "64-bit stream offsets",
+    "vendor/decoder/include/mpc/mpcdec.h": "private encoded-ending receipt methods",
+    "vendor/decoder/libmpcdec/decoder.h": "SV7 final-count tracking",
+    "vendor/decoder/libmpcdec/mpc_decoder.c": "one-time Huffman initialization and bounded SV7 final count",
+    "vendor/decoder/libmpcdec/internal.h": "reader faults, audio-block and seek-table capacity tracking",
+    "vendor/decoder/libmpcdec/mpc_demux.c": "checked source positions, forward input, real-byte block parsing and end receipts",
+    "vendor/decoder/libmpcdec/streaminfo.c": "bounded SV8 beginning silence"
+  },
+  "runtime_sources": [
+    "src/musepack_session.c",
+    "src/crc32.c",
+    "include/musepack_session.h",
+    "../../android/usbdac-formats-essential/src/main/cpp/musepack/musepack_jni.c"
+  ]
+}

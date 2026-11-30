@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "corpus_id": "development_wav32_subset",
+  "version": 1,
+  "generator": "analytical-pattern-v1",
+  "generator_description": "Signed 32-bit little-endian analytical pattern; first and last frames are boundary impulses; 48000 Hz.",
+  "pattern": [
+    -2147483648,
+    -1,
+    1,
+    2147483647,
+    16777217,
+    16777218,
+    0,
+    -2
+  ],
+  "cases": [
+    {
+      "case_id": "wav32-1ch",
+      "profile_id": "pcm_s32le_wav",
+      "file": "wav32-1ch.wav",
+      "channels": 1,
+      "frames": 24000,
+      "bytes": 96044,
+      "sha256": "49c00144cccb138378554e3e5a9e7fff4e645eec82223a612825d55675852b20",
+      "reference_sha256": "78000b36452e145fbdd503dbdfbb896a283df841fed2b2e16701a7b1e97f4c46"
+    },
+    {
+      "case_id": "wav32-2ch",
+      "profile_id": "pcm_s32le_wav",
+      "file": "wav32-2ch.wav",
+      "channels": 2,
+      "frames": 24000,
+      "bytes": 192044,
+      "sha256": "49d2338306d2e43cf5eaa3a555eb1f6073d13ae914fce5b394f78f3c91860d79",
+      "reference_sha256": "852c70c03be38bba2afa1772764d55d72e36621b857bad54c823beb44b34d667"
+    }
+  ],
+  "negative_cases": [
+    {
+      "case_id": "wav32-3ch-unsupported",
+      "file": "wav32-3ch-unsupported.wav",
+      "bytes": 5804,
+      "sha256": "1e4f9e42c7d8a56b983ea0478316d3379fb018f2c244e6e7851ae9d3050b0d0b",
+      "expectation": "unsupported_format_no_output"
+    }
+  ],
+  "license": "CC0-1.0"
+}
