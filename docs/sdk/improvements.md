@@ -43,8 +43,10 @@ each completed poll. A later empty or malformed packet leaves the valid report
 usable. The driver checks that the largest packet the rate calls for fits the
 playback endpoint, and it works out the report's units for DACs that use a
 different timebase than the standard one. If valid reports stop, it can
-briefly hold the last good rate. Stale feedback clears bit-perfect
-verification and a persistent outage ends the stream with a transfer error.
+hold the last good rate. Stale feedback clears bit-perfect verification.
+Feedback that stops plays on at the last good rate and locks again when
+reports return; reports that keep arriving outside the plausible window end
+the stream with a transfer error.
 SuperSpeed devices that report in the USB 3 format are decoded too.
 
 **Implicit feedback.** On compatible UAC2 and UAC3 devices, the driver checks

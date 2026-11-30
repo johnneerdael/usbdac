@@ -1252,6 +1252,7 @@ impl FeedbackTransferSlot {
         // No report of this completion has proved the pipe alive yet, even if
         // the descriptors below cannot be read at all.
         counters.alive_report = false;
+        counters.refused_report = false;
         // SAFETY: called for a completion already taken from this slot, so libusb
         // has returned the transfer and no longer writes the buffer or the
         // descriptors; both live until Drop.
@@ -1378,6 +1379,19 @@ pub(super) struct FeedbackCounters {
     /// Set by the intake when the transfer just inspected held such a report.
     alive_report: bool,
     alive_only_completions: u64,
+    /// Newest completion that carried a report refused as malformed or
+    /// implausible and not alive (outside the plausibility window, including
+    /// the unverified-clock window). Feedback that keeps arriving refused is
+    /// evidence of a wrong clock, unlike feedback that has gone silent.
+    pub(super) last_refused_at: Option<Instant>,
+    /// Consecutive completed transfers whose reports were all refused. Any
+    /// other completed transfer (empty, alive or adopted) resets it, so one
+    /// corrupt packet amid silence never counts as a wrong clock.
+    pub(super) refused_streak: u32,
+    /// Set by the intake when the transfer just inspected held a refused
+    /// report; it counts toward `last_refused_at` only when no report of the
+    /// same completion proved the pipe alive.
+    refused_report: bool,
     pub(super) last_frames_per_packet: Option<f64>,
     pub(super) last_estimated_sample_rate: Option<f64>,
     pub(super) empty_polls: u64,
@@ -1505,8 +1519,9 @@ impl ShiftContext {
 /// shifted value passes this stream's own plausibility window, so it failed
 /// only on capacity or on a shift not yet locked. A value outside the window
 /// (garbage, or with an unverified clock a DAC running in the adjacent rate
-/// family, iso_packet_scheduler::feedback_rate_is_plausible) still lets the
-/// terminal deadline expire.
+/// family, iso_packet_scheduler::feedback_rate_is_plausible) is refused: it
+/// lets the terminal deadline expire and then ends the stream
+/// (`ExplicitFeedbackHealth::ends_stream`).
 fn rejected_report_is_alive(
     raw_frames: f64,
     scheduler: &IsoPacketScheduler,
@@ -1581,6 +1596,9 @@ impl FeedbackCounters {
         self.last_report_at = None;
         self.last_alive_at = None;
         self.alive_report = false;
+        self.refused_report = false;
+        self.last_refused_at = None;
+        self.refused_streak = 0;
     }
 
     /// The newer of the last adopted report and the last live-but-unadopted
@@ -1696,6 +1714,7 @@ fn inspect_feedback_packets_with_compatibility(
 ) -> Option<(f64, f64)> {
     use crate::ExplicitFeedbackOutcome as Outcome;
     counters.alive_report = false;
+    counters.refused_report = false;
     let mut offset = 0usize;
     let mut newest = None;
     let mut newest_service_interval = None;
@@ -1952,10 +1971,12 @@ fn inspect_feedback_packets_with_compatibility(
             Outcome::InvalidLength | Outcome::InvalidEncoding => {
                 counters.malformed = counters.malformed.saturating_add(1);
                 counters.rejected = counters.rejected.saturating_add(1);
+                counters.refused_report = true;
             }
             Outcome::RateOutOfRange | Outcome::PacketCapacityExceeded => {
                 counters.rate_rejected = counters.rate_rejected.saturating_add(1);
                 counters.rejected = counters.rejected.saturating_add(1);
+                counters.refused_report = true;
             }
         }
         if counters.diagnostics.is_some() || counters.trace.is_some() {
@@ -2117,8 +2138,6 @@ pub(super) fn pump_feedback_transfers(
     per_service: bool,
     counters: &mut FeedbackCounters,
     stop: &AtomicBool,
-    health: ExplicitFeedbackHealth,
-    started_at: Instant,
 ) -> Result<(), FeedbackFault> {
     // Finished batches belong to earlier USB intervals even if libusb hands
     // a later slot back first. Process them in submission order.
@@ -2166,8 +2185,6 @@ pub(super) fn pump_feedback_transfers(
                 data_service_interval_us,
                 per_service,
                 counters,
-                health,
-                started_at,
                 slot.endpoint.address,
             )?,
             LIBUSB_TRANSFER_TIMED_OUT => {
@@ -2203,8 +2220,6 @@ fn record_completed_feedback(
     data_service_interval_us: u32,
     per_service: bool,
     counters: &mut FeedbackCounters,
-    health: ExplicitFeedbackHealth,
-    started_at: Instant,
     endpoint_address: u8,
 ) -> Result<(), FeedbackFault> {
     let lease = counters.lease_renewed_at();
@@ -2212,7 +2227,17 @@ fn record_completed_feedback(
         // ISO-2: a live but unadopted report renews only the terminal lease.
         // The rate stays at the last valid report or nominal, lock and
         // bit-perfect stay withheld, and FeedbackStale still fires.
-        if counters.alive_report && health.report_is_timely(completed_at, started_at, lease) {
+        if counters.refused_report && !counters.alive_report {
+            counters.last_refused_at = Some(
+                counters
+                    .last_refused_at
+                    .map_or(completed_at, |last| last.max(completed_at)),
+            );
+            counters.refused_streak = counters.refused_streak.saturating_add(1);
+        } else {
+            counters.refused_streak = 0;
+        }
+        if counters.alive_report {
             counters.last_alive_at =
                 Some(lease.map_or(completed_at, |last| last.max(completed_at)));
             counters.alive_only_completions = counters.alive_only_completions.saturating_add(1);
@@ -2226,13 +2251,9 @@ fn record_completed_feedback(
         }
         return Ok(());
     };
-    // A report delivered beyond the old lease cannot restart it.
-    // Use callback time: a timely report processed slightly late is valid.
-    if !health.report_is_timely(completed_at, started_at, lease) {
-        return Err(FeedbackFault::Transfer(
-            "explicit feedback report arrived after its terminal deadline".into(),
-        ));
-    }
+    // A report after the terminal deadline is adopted: feedback that
+    // returns resumes pacing and lock (see `ExplicitFeedbackHealth`).
+    counters.refused_streak = 0;
     if scheduler.update_feedback_frames_per_packet(frames) {
         if let Some(trace) = &counters.trace {
             if let Some(event) = applied_feedback_trace(scheduler, frames, data_service_interval_us)
@@ -2259,15 +2280,34 @@ fn record_completed_feedback(
     Ok(())
 }
 
+/// Consecutive completions of refused-only feedback that, past the terminal
+/// deadline, end the stream ([`ExplicitFeedbackHealth::ends_stream`]).
+pub(super) const REFUSED_STREAK_TO_FAIL: u32 = 8;
+
 /// Deadlines are measured from the first active transfer or the last actual rate.
 /// Empty successful polls and transport retries do not refresh that epoch.
+///
+/// Past `warning` the pipe is stale: lock and the bit-perfect verdict are
+/// withheld and `FeedbackStale` fires. Past `terminal` the feedback is lost,
+/// and what happens depends on why ([`Self::ends_stream`]):
+///
+/// * Feedback that went silent (empty polls, no completions) does not end the
+///   stream. The packets keep the last valid rate (or nominal, before the
+///   first report), as Linux keeps its last rate when feedback packets stop
+///   or fail (`references/linux/sound/usb/endpoint.c:1871-1873`), and a
+///   report that arrives later is adopted again. Some devices stop feedback
+///   on their own: the AP80 Pro-X firmware locks its feedback endpoint to
+///   the OUT endpoint's frame parity after the first packet.
+/// * Feedback that keeps arriving refused (malformed, or outside the
+///   plausibility window, such as a DAC running in the adjacent rate family
+///   while the clock is unverified) still ends the stream: playing on would
+///   play at the wrong rate. Not on a MaxPacketsOnly endpoint, where feedback
+///   does not size the packets ([`Self::diagnostic_only`]).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ExplicitFeedbackHealth {
     pub(super) warning: Duration,
     pub(super) terminal: Duration,
-    /// Whether the terminal deadline ends the stream. It does not on a
-    /// MaxPacketsOnly endpoint, where feedback no longer sizes packets
-    /// ([`Self::diagnostic_only`]).
+    /// Whether refused reports past the terminal deadline end the stream.
     fatal: bool,
 }
 impl ExplicitFeedbackHealth {
@@ -2286,29 +2326,36 @@ impl ExplicitFeedbackHealth {
     }
     /// ISO-6: on a MaxPacketsOnly endpoint every packet carries
     /// wMaxPacketSize worth of frames (Linux `fill_max`, `endpoint.c`
-    /// 163-200), so explicit feedback no longer sizes the packets, and Linux
-    /// never ends a stream because its feedback stopped. The deadlines then
-    /// stay diagnostics (stale, unlocked, `FeedbackStale`): the terminal one
-    /// never ends the stream, and a report after it is adopted again.
+    /// 163-200), so explicit feedback does not size the packets and Linux
+    /// never ends such a stream over its feedback. The deadlines stay
+    /// diagnostics (stale, unlocked, `FeedbackStale`) even for refused
+    /// reports.
     pub(super) fn diagnostic_only(self) -> Self {
         Self {
             fatal: false,
             ..self
         }
     }
-    /// Whether an expired terminal deadline ends the stream.
-    pub(super) fn ends_stream(&self, terminal_expired: bool) -> bool {
-        terminal_expired && self.fatal
-    }
-    fn report_is_timely(
+    /// Whether an expired terminal deadline ends the stream: only while
+    /// refused reports are still arriving, which is evidence of a wrong clock
+    /// rather than of a feedback pipe that stopped. That takes at least
+    /// [`REFUSED_STREAK_TO_FAIL`] consecutive completions with only refused
+    /// reports, the newest within the stale window. An isolated corrupt
+    /// report, before or after silence, never qualifies.
+    pub(super) fn ends_stream(
         &self,
-        completed: Instant,
-        started: Instant,
-        previous: Option<Instant>,
+        terminal_expired: bool,
+        now: Instant,
+        counters: &FeedbackCounters,
     ) -> bool {
-        !self.fatal
-            || completed.saturating_duration_since(previous.unwrap_or(started)) < self.terminal
+        self.fatal
+            && terminal_expired
+            && counters.refused_streak >= REFUSED_STREAK_TO_FAIL
+            && counters
+                .last_refused_at
+                .is_some_and(|refused| now.saturating_duration_since(refused) < self.warning)
     }
+
     /// (locked, stale, terminal) for the output loop. Lock and stale follow
     /// the last adopted report; the terminal deadline follows the last report
     /// that proved the pipe alive (ISO-2), so a device whose every report is
@@ -2572,8 +2619,8 @@ mod explicit_feedback_tests {
         let (locked, stale, terminal) = health.counters_state(first_report, restarted, &counters);
         assert!(!terminal && !stale, "a fresh lease");
         assert!(!locked, "no lock until the restarted pipe reports");
-        assert!(health.report_is_timely(first_report, restarted, counters.lease_renewed_at()));
-        // A restarted pipe that never reports still fails one terminal later.
+        // A restarted pipe that never reports still reads as lost one
+        // terminal later (a diagnostic; the stream plays on).
         assert!(
             health
                 .counters_state(restarted + health.terminal, restarted, &counters)
@@ -4568,10 +4615,8 @@ mod explicit_feedback_tests {
                     false,
                     counters,
                 );
-                record_completed_feedback(
-                    selected, now, scheduler, 1_000, false, counters, health, start, 0x81,
-                )
-                .unwrap();
+                record_completed_feedback(selected, now, scheduler, 1_000, false, counters, 0x81)
+                    .unwrap();
                 (8 * step, health.counters_state(now, start, counters))
             })
             .collect()
@@ -4707,7 +4752,8 @@ mod explicit_feedback_tests {
     }
 
     /// ISO-2: a device that sends nothing, or only undecodable garbage, still
-    /// fails at the 1 s terminal deadline (decisions-clock §7).
+    /// reads as lost at the 1 s terminal deadline (decisions-clock §7); the
+    /// stream plays on at the held rate.
     #[test]
     fn absent_or_undecodable_feedback_still_fails_at_the_deadline() {
         for (report, actual) in [
@@ -4736,7 +4782,104 @@ mod explicit_feedback_tests {
                 .map(|(ms, _)| *ms);
             assert_eq!(first_terminal, Some(1_000), "{report:02x?}/{actual}");
             assert!(counters.last_report_at.is_none());
+            // Silence plays on at the held rate; refused reports end the
+            // stream, since the DAC is evidently not at the requested rate.
+            let health = ExplicitFeedbackHealth::new(1_000, None);
+            let refused = actual != 0;
+            let last = start + Duration::from_millis(8 * 130);
+            assert_eq!(
+                health.ends_stream(true, last, &counters),
+                refused,
+                "{report:02x?}/{actual}"
+            );
+            assert!(!health.ends_stream(false, last, &counters));
+            // Refusals that stopped longer than the stale window ago are old
+            // news: the pipe has since gone silent.
+            assert!(!health.ends_stream(true, last + health.warning, &counters));
         }
+    }
+
+    /// Feedback that was refused once and then went silent is a lost pipe,
+    /// not a wrong clock: a valid report after the refusal renews the lease,
+    /// and silence after that does not end the stream.
+    #[test]
+    fn a_refusal_before_the_last_renewal_does_not_end_the_stream() {
+        let start = Instant::now();
+        let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+        let mut counters = FeedbackCounters::default();
+        let health = ExplicitFeedbackHealth::new(1_000, None);
+        run_feedback_completions(&q16(1000.0), 4, 1..=1, &mut scheduler, &mut counters, start);
+        assert!(counters.last_refused_at.is_some());
+        run_feedback_completions(&q16(48.0), 4, 2..=2, &mut scheduler, &mut counters, start);
+        assert_eq!(counters.reports, 1);
+        let lost = start + Duration::from_millis(16) + health.terminal;
+        let (_, _, terminal) = health.counters_state(lost, start, &counters);
+        assert!(terminal);
+        assert!(!health.ends_stream(terminal, lost, &counters));
+    }
+
+    /// An isolated corrupt report amid silence is not a wrong clock: empty
+    /// polls reset the refused streak, and a single refusal, even just before
+    /// the deadline after a long silence, never ends the stream.
+    #[test]
+    fn an_isolated_corrupt_report_amid_silence_does_not_end_the_stream() {
+        let start = Instant::now();
+        let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+        let mut counters = FeedbackCounters::default();
+        let health = ExplicitFeedbackHealth::new(1_000, None);
+        // One corrupt report, then silence through the deadline.
+        run_feedback_completions(&q16(1000.0), 4, 1..=1, &mut scheduler, &mut counters, start);
+        run_feedback_completions(&[0u8; 4], 0, 2..=130, &mut scheduler, &mut counters, start);
+        let at = start + Duration::from_millis(8 * 130);
+        assert_eq!(counters.refused_streak, 0);
+        assert!(health.counters_state(at, start, &counters).2);
+        assert!(!health.ends_stream(true, at, &counters));
+        // A single corrupt report right at the deadline after the silence.
+        run_feedback_completions(
+            &q16(1000.0),
+            4,
+            131..=131,
+            &mut scheduler,
+            &mut counters,
+            start,
+        );
+        let at = start + Duration::from_millis(8 * 131);
+        assert_eq!(counters.refused_streak, 1);
+        assert!(!health.ends_stream(true, at, &counters));
+        // Refusals that keep arriving do end it.
+        run_feedback_completions(
+            &q16(1000.0),
+            4,
+            132..=140,
+            &mut scheduler,
+            &mut counters,
+            start,
+        );
+        let at = start + Duration::from_millis(8 * 140);
+        assert!(counters.refused_streak >= REFUSED_STREAK_TO_FAIL);
+        assert!(health.ends_stream(true, at, &counters));
+    }
+
+    /// ISO-6: on a MaxPacketsOnly endpoint even refused reports past the
+    /// deadline do not end the stream, since feedback does not size its
+    /// packets.
+    #[test]
+    fn refused_feedback_on_a_fill_max_endpoint_does_not_end_the_stream() {
+        let start = Instant::now();
+        let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+        let mut counters = FeedbackCounters::default();
+        run_feedback_completions(
+            &q16(1000.0),
+            4,
+            1..=130,
+            &mut scheduler,
+            &mut counters,
+            start,
+        );
+        let health = ExplicitFeedbackHealth::new(1_000, None);
+        let last = start + Duration::from_millis(8 * 130);
+        assert!(health.ends_stream(true, last, &counters));
+        assert!(!health.diagnostic_only().ends_stream(true, last, &counters));
     }
 
     #[test]
@@ -4815,14 +4958,11 @@ mod explicit_feedback_tests {
     }
 
     #[test]
-    fn a_late_completion_cannot_renew_an_expired_feedback_lease() {
+    fn a_timely_completion_processed_late_is_measured_from_its_completion() {
         let health = ExplicitFeedbackHealth::new(1000, None);
         let start = Instant::now();
         let at_deadline = start + health.terminal;
         let before_deadline = at_deadline - Duration::from_micros(1);
-        assert!(health.report_is_timely(before_deadline, start, None));
-        assert!(!health.report_is_timely(at_deadline, start, None));
-        assert!(!health.report_is_timely(at_deadline + Duration::from_micros(1), start, None));
         // Processing after the old deadline is fine if the callback was timely:
         // its new age is measured from the true completion, not processing time.
         let processed = at_deadline + Duration::from_millis(5);
@@ -4830,68 +4970,66 @@ mod explicit_feedback_tests {
             health.state(processed, start, Some(before_deadline)),
             (true, false, false)
         );
-        let prior_good = start + Duration::from_millis(200);
-        assert!(health.report_is_timely(
-            prior_good + health.terminal - Duration::from_micros(1),
-            start,
-            Some(prior_good)
-        ));
-        assert!(!health.report_is_timely(prior_good + health.terminal, start, Some(prior_good)));
     }
 
-    /// ISO-6 follow-up: on a MaxPacketsOnly endpoint the filled packets, not
-    /// the feedback, size every packet (`endpoint.c` 163-200), and Linux
-    /// never ends a stream because feedback stopped. The deadline is then a
-    /// diagnostic: it still reads as expired (stale, unlocked), it never ends
-    /// the stream, and a report after it is adopted.
+    /// Feedback loss is a diagnostic on every endpoint, as on Linux, which
+    /// keeps its last rate when feedback packets stop
+    /// (`references/linux/sound/usb/endpoint.c:1871-1873`): past the terminal
+    /// deadline the pipe reads as lost (stale, unlocked, terminal), the rate
+    /// stays the last valid one, and a report that returns is adopted again,
+    /// restoring lock. This holds with and without MaxPacketsOnly filling
+    /// (ISO-6), where feedback no longer sizes the packets at all.
     #[test]
-    fn a_fill_max_feedback_deadline_is_a_diagnostic_not_a_stream_end() {
-        let fatal = ExplicitFeedbackHealth::new(1000, None);
-        let diagnostic = fatal.diagnostic_only();
+    fn lost_feedback_is_a_diagnostic_and_a_returning_report_is_adopted() {
+        let health = ExplicitFeedbackHealth::new(1000, None);
         let start = Instant::now();
-        let after = start + fatal.terminal + Duration::from_millis(5);
-        assert!(fatal.ends_stream(true));
-        assert!(!fatal.ends_stream(false));
-        assert!(!diagnostic.ends_stream(true));
-        assert!(!diagnostic.ends_stream(false));
-        // The expiry itself is still reported for diagnostics.
-        assert_eq!(diagnostic.state(after, start, None), (false, true, true));
-        // A late report is refused on a fatal pipe, adopted on a diagnostic one.
-        assert!(!fatal.report_is_timely(after, start, None));
-        assert!(diagnostic.report_is_timely(after, start, None));
-        let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000).with_fill_max_frames(49);
-        let mut counters = FeedbackCounters::default();
-        assert!(matches!(
+        let after = start + health.terminal + Duration::from_millis(5);
+        assert_eq!(health.state(after, start, None), (false, true, true));
+        for fill_max in [None, Some(49)] {
+            let mut scheduler = IsoPacketScheduler::new(48_000, 4, 1_000);
+            if let Some(frames) = fill_max {
+                scheduler = scheduler.with_fill_max_frames(frames);
+            }
+            let mut counters = FeedbackCounters::default();
+            // A valid report, then silence past the terminal deadline.
+            let early = start + Duration::from_millis(10);
             record_completed_feedback(
-                Some((48.0, 48_000.0)),
-                after,
+                Some((48.002, 48_002.0)),
+                early,
                 &mut scheduler,
                 1_000,
                 false,
                 &mut counters,
-                fatal,
-                start,
                 0x81,
-            ),
-            Err(FeedbackFault::Transfer(_))
-        ));
-        record_completed_feedback(
-            Some((48.0, 48_000.0)),
-            after,
-            &mut scheduler,
-            1_000,
-            false,
-            &mut counters,
-            diagnostic,
-            start,
-            0x81,
-        )
-        .unwrap();
-        assert_eq!(counters.reports, 1);
-        assert_eq!(
-            diagnostic.counters_state(after, start, &counters),
-            (true, false, false)
-        );
+            )
+            .unwrap();
+            let lost = early + health.terminal + Duration::from_millis(5);
+            assert_eq!(
+                health.counters_state(lost, start, &counters),
+                (false, true, true)
+            );
+            // The rate held is the last valid report, not nominal.
+            if fill_max.is_none() {
+                let held = scheduler.applied_feedback_frames_per_packet().unwrap();
+                assert!((held - 48.002).abs() < 1e-6, "{held}");
+            }
+            // Feedback returns: adopted, locked again.
+            record_completed_feedback(
+                Some((48.0, 48_000.0)),
+                lost,
+                &mut scheduler,
+                1_000,
+                false,
+                &mut counters,
+                0x81,
+            )
+            .unwrap();
+            assert_eq!(counters.reports, 2);
+            assert_eq!(
+                health.counters_state(lost, start, &counters),
+                (true, false, false)
+            );
+        }
     }
 
     #[test]

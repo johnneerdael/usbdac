@@ -925,7 +925,7 @@ Closures `Fn(DacEvent) + Send + Sync` are listeners.
 | `LostFrames { frames }` | The DAC did not take queued audio (timed-out or short transfer). It cannot be re-sent. |
 | `BitPerfectChanged(bool)` | `is_bit_perfect()` changed. |
 | `VolumeChanged(VolumeState)` | The hardware volume or mute was changed through this library. |
-| `FeedbackStale` | The feedback source stopped supplying usable timing. The bit-perfect verdict clears. Explicit pacing can recover during a bounded hold of the last good rate. Persistent failure ends the stream. |
+| `FeedbackStale` | The feedback source stopped supplying usable timing. The bit-perfect verdict clears. Explicit pacing holds the last good rate and locks again when valid reports return. Feedback that goes silent never ends the stream; reports that keep arriving outside the plausible rate window end it with a `TRANSFER` failure after the terminal deadline. |
 | `Error(Error)` | The stream failed. Followed by `StateChanged(Failed)`. |
 | `DeviceLost` | The device is gone. Also delivered as `Error(DeviceLost)` for a stream. |
 

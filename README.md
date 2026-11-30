@@ -199,7 +199,10 @@ a feasible PCM carrier; marker decoding still needs device evidence.
 - Pacing: explicit feedback uses the newest valid report in each poll batch
   and checks that the resulting packet fits. A short report gap can recover
   while playback holds the last good rate. Stale feedback clears the
-  bit-perfect verdict, and a persistent outage ends the stream. Implicit
+  bit-perfect verdict. Feedback that stops altogether does not end the
+  stream: it plays on at the last good rate, as Linux does, and locks again
+  when reports return. Reports that keep arriving outside the plausible rate
+  window still end it. Implicit
   feedback uses frame counts from a compatible UAC2 or UAC3 IN stream that
   shares the playback clock, rate and service interval. An otherwise valid asynchronous
   full-speed UAC1 PCM route without a declared feedback pipe can use nominal

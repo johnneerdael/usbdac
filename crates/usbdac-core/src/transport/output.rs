@@ -1338,8 +1338,8 @@ pub(super) fn run_usb_output_loop(
                 endpoint.service_interval_us,
                 candidate.is_uac1.then_some(endpoint.refresh),
             );
-            // ISO-6: filled packets do not follow feedback, so a stopped
-            // feedback pipe is a diagnostic, not a stream end, as on Linux.
+            // ISO-6: filled packets do not follow feedback, so even refused
+            // reports are a diagnostic there, as on Linux.
             if fill_max_frames.is_some() {
                 health.diagnostic_only()
             } else {
@@ -2239,8 +2239,6 @@ pub(super) fn run_usb_output_loop(
                 feedback_per_service,
                 &mut feedback_counters,
                 &stop,
-                feedback_health.expect("selected explicit pipe has health deadlines"),
-                feedback_started_at,
             );
             // Commit the hint only once live timing has accepted a timely
             // report. A conforming report removes an older alternate hint.
@@ -2289,16 +2287,20 @@ pub(super) fn run_usb_output_loop(
                 }
                 feedback_stale_warned = stale;
                 shared.note_bit_perfect();
-                if health.ends_stream(terminal) {
+                if health.ends_stream(terminal, Instant::now(), &feedback_counters) {
                     explicit_feedback_fault = true;
                     fatal_error = Some(
-                        "explicit feedback deadline expired without a valid rate report".into(),
+                        "explicit feedback kept arriving outside the plausible rate window; the DAC is not running at the requested rate".into(),
                     );
                     break;
                 }
                 if terminal && !feedback_deadline_noted {
+                    // Silent feedback: Linux keeps its last rate when
+                    // feedback stops (endpoint.c:1871-1873); so does this
+                    // stream. The verdict stays withheld until a report
+                    // returns.
                     log_warn!(
-                        "[USB] Explicit feedback deadline expired without a valid rate report; MaxPacketsOnly sizes every packet, so the stream continues (diagnostic only)"
+                        "[USB] Explicit feedback lost: no valid rate report within the deadline; playing on at the last valid rate (nominal before the first report), bit-perfect withheld until feedback returns"
                     );
                 }
                 feedback_deadline_noted = terminal;

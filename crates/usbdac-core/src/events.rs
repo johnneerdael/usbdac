@@ -157,7 +157,9 @@ pub enum DacEvent {
     /// or reported change that reads a level ends it. (VOL-10)
     VolumeLevelUnknown(VolumeState),
     /// Feedback pacing lost its live lock. Explicit playback holds its last
-    /// good rate for a bounded grace period, then fails if reports do not recover.
+    /// good rate and keeps playing, bit-perfect withheld, until reports
+    /// return; it fails only if reports keep arriving outside the plausible
+    /// rate window past the terminal deadline.
     /// Emitted once per stale transition after publishing the cleared lock.
     FeedbackStale,
     /// A host-paced asynchronous stream had an empty producer ring for this
