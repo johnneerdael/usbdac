@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/usbdac-core", "crates/usbdac-jni", "crates/usbdac-profiles", "crates/usbdac-validator"]
 
 [workspace.package]
-version = "0.2.3"
+version = "0.2.4"
 edition = "2021"
 license = "MIT"
 

@@ -28,7 +28,7 @@ library never writes preferences, reads files or uses the network.
 Use the same artifact and version as the rest of the SDK:
 
 ```gradle
-implementation("dev.usbdac:usbdac:0.2.3")
+implementation("dev.usbdac:usbdac:0.2.4")
 ```
 
 The catalogue is embedded: about 6,000 recommended headphone models in a 1.5 MB
