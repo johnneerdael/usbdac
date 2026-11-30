@@ -35,6 +35,7 @@ SECTIONS = [
         ("getting-started", "Quickstart"),
         ("validator", "DAC Validator"),
         ("improvements", "What usbdac improves"),
+        ("passage-dac-uac3", "UAC3, BADD and implicit feedback"),
     ]),
     ("Integrate", [
         ("guide-kotlin", "Kotlin guide"),

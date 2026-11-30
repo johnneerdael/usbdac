@@ -54,6 +54,55 @@ and permissions allow, and says which route it opened and what it could verify.
 - **Honest conversion.** Resampling, bit-depth and mono-to-stereo are always labelled, so a limited DAC still plays and is plainly marked as not bit-perfect.
 - **Personalized, not a bit-perfect toggle.** Passage Profiles adds an embedded AutoEq catalogue, bass/treble/max-gain controls and a graph computed from the filters. Bit-perfect appears automatically when nothing is applied; a profile is reported as Personalized.
 
+## The hard half of USB audio
+
+Most Android USB audio code covers one shape of device: UAC1 or UAC2 stereo
+output with explicit feedback. That is enough for a common dongle. It is not
+the whole USB Audio Class, and the devices outside it are where most stacks
+stop.
+
+usbdac also implements the paths those stacks tend to skip:
+
+- **Implicit feedback.** When an asynchronous device has no feedback endpoint,
+  usbdac derives pacing from the frame counts in a compatible UAC2 or UAC3 IN
+  stream that shares the playback clock. Typed timing faults clear the
+  bit-perfect verdict instead of pretending the stream locked.
+- **UAC3 BADD.** It reads the function profile from the Interface Association
+  Descriptor and synthesizes the topology for Generic I/O, Headphone, Speaker,
+  Microphone, Headset, Headset Adapter and Speakerphone, including BADD's fixed
+  48 kHz playback and duplex rules.
+- **UAC3 beyond BADD.** Cluster Descriptors fetched with High Capability
+  requests, two-step header validation before allocation, 32-bit controls,
+  terminals, clock selectors and multipliers, feature units, AS formats, and
+  D0/D1/D2 power domains with wake, verify and hand-back.
+- **A source-backed quirk engine.** 222 exact ALSA `quirk_flags_table` rows
+  pinned to a Linux commit, mapped onto usbdac's own transport under
+  `VerifiedOnly` or opt-in `SourceBacked` policy. Devices lie in repeatable
+  ways; the table is how that knowledge travels.
+
+As of 30 November 2026 we could not find another public Android userspace USB
+audio driver that combines these four. The nearest commercial players ship a
+UAC1/UAC2 path with selected device fixes; their USB drivers are not public,
+and the descriptions we could find are UAC1/UAC2-centric. That is a statement
+about what we could find, not a proof of absence. If you know of one, open an
+issue and we will correct the record.
+
+The concrete case is the **Apple USB-C to 3.5 mm Headphone Jack Adapter**
+(`05ac:110a`): cheap, well measuring, and awkward. It exposes a UAC2
+configuration, a UAC3 BADD configuration and a full UAC3 configuration. Its
+hardware volume defaults to −20 dB, and Android never raises it, so the
+adapter runs at roughly a tenth of its maximum output; that is why the
+headphone community now tells Android users to stop buying it. Linux also once
+selected its BADD configuration and lost 44.1 kHz playback. usbdac reads the
+full UAC3 function, drives the hardware volume the app can set to 0 dB, and
+records the configuration it opened. The adapter is not yet in the measured
+matrix; the validator is how it gets there.
+
+These paths are implemented and covered by host and synthetic USB/IP tests.
+Implicit feedback and UAC3/BADD have not yet run on a physical DAC, and this
+page does not claim otherwise. [UAC3, BADD and implicit feedback](https://johnneerdael.github.io/usbdac/passage-dac-uac3.html)
+has the detail, the evidence table and the fixture commands.
+
 ## Measured on real hardware
 
 Between 27 and 29 November 2026 the Android and macOS validators ran **166
